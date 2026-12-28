@@ -29,6 +29,10 @@ pub(crate) enum Mode {
     CheckPin8,
     Timeline(Box<timeline::Recorder>),
     Parking(crate::gateway::Reference),
+    Heater(
+        crate::capture::heater_ds2::Reference,
+        std::sync::Arc<SurveyControl>,
+    ),
     Listen(Bus),
     Discover(Bus),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
@@ -269,6 +273,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,
             Mode::Identify | Mode::CheckPin8 => unreachable!(),
             Mode::Parking(reference) => self.parking(reference)?,
+            Mode::Heater(reference, control) => self.heater(reference, &control)?,
             Mode::Obd | Mode::Scan | Mode::Monitor(_) => {
                 self.channel = Some(ISO);
                 self.command(ISO, 6, &[0, 0, 0, 0, 0x20, 0xa1, 7, 0])?;
@@ -423,23 +428,24 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     };
     let identity_only = matches!(mode, Mode::Identify | Mode::CheckPin8);
     let label = match &mode {
-        Mode::Parking(r) => Some(r.vin.clone()),
+        Mode::Parking(r) => Some(("PAM", r.vin.clone())),
+        Mode::Heater(r, _) => Some(("AHCM", r.vin.clone())),
         _ => None,
     };
     let result = link.run(mode);
-    if let Some(vin) = &label
+    let failures = link.close();
+    if let Some((module, vin)) = &label
         && !link.log.is_empty()
     {
-        let origin = if result.is_ok() {
+        let origin = if result.is_ok() && failures.is_empty() {
             "recording"
         } else {
             "incomplete"
         };
-        let header = serde_json::json!({"event":"session","version":1,"protocol":"DS2","pin":8,"module":"PAM","vin":vin,"origin":origin});
+        let header = serde_json::json!({"event":"session","version":1,"protocol":"DS2","pin":8,"module":module,"vin":vin,"origin":origin});
         link.log.insert_str(0, &format!("{header}\n"));
     }
     let mut note = result.unwrap_or_else(|e| format!("Incomplete session · {e}"));
-    let failures = link.close();
     if label.is_some() {
         write!(note, " · {} received serial chunks", link.count).unwrap();
     } else if !identity_only {
@@ -454,6 +460,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    mod heater_tests;
     mod pin8_tests;
     mod timeline_tests;
     use super::*;

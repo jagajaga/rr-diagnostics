@@ -1,5 +1,5 @@
 mod heater_can;
-mod heater_ds2;
+pub(crate) mod heater_ds2;
 pub use heater_can::HeaterTrace;
 pub use heater_ds2::HeaterFault;
 mod time_evidence;

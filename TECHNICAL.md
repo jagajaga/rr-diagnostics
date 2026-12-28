@@ -99,6 +99,10 @@ Two different paths are useful for validation.
 
 **Check pin 8 setup** is for a disconnected vehicle end. After the board gate, it requests resource 0301 at 9600 baud, pin 8 and parity parameter 16 hex with value 2. It attempts channel close even on failure. No firmware jump, vehicle power requirement or diagnostic transmission is part of this check. Direct USB includes the normal initial echo. The [public USB serial transcript](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/evidence/mongoose-probe-2026-09-12/kline_probe.txt) shows a successful pin 7 selection, lists 8 in an error and accepts invalid parity. Channel acknowledgement alone says nothing about actual switching or 8E1 on the wire.
 
+### Heater reference
+
+The [AHCM bench experiment](docs/ahcm.md#guarded-bench-read) shares the pin 8 transport. It uses its own identification and counted fault exchanges, with a hard limit of eight records. Its reference and the parking-aid reference cannot be substituted for each other.
+
 ### Parking aid reference
 
 The active bench experiment is limited to 2007–09 L322 profiles. It has **no preset parking-aid address**. Review the [DS2 routing research](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0029-k-line-ds2-and-kwp2000-for-the-legacy-buses.md), [DS2 commands](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/crates/ds2/src/lib.rs) and [PAM block layout](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/crates/ds2/src/fault_memory.rs). The mapping to this vehicle and its firmware is unverified. Only use an independent successful transaction from the exact bench module. Never synthesize missing requests or infer an address from a BMW log. If IDS uses another sequence, retain that evidence for review.

@@ -29,7 +29,7 @@ pub(crate) struct Reference {
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
-// This closed list is the only source of anything sent on pin 8.
+// This closed list is the only source of parking-aid requests sent on pin 8.
 // The recording is evidence of destination and response, never a send buffer.
 pub(crate) fn reads(node: u8) -> [Vec<u8>; 3] {
     [

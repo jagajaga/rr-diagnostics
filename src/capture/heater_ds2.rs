@@ -1,5 +1,5 @@
-//! Offline L322 heater evidence only. See docs/ahcm.md for assumptions.
-//! No default node address, no request builder and no vehicle interaction.
+//! L322 heater evidence and the stricter reference gate for the isolated bench.
+//! See docs/ahcm.md. No assumed address or general-purpose request replay.
 use super::{Analysis, ds2};
 use serde::Deserialize;
 
@@ -33,7 +33,7 @@ struct Row {
 // ds2::read_json has already paired requests with replies, checked lengths,
 // address, XOR, timing within each pair, and at most one optional local echo.
 // Here bind every request to its packet and require one coherent exchange.
-fn parse(log: &str, a: &Analysis) -> Option<(usize, String, Vec<HeaterFault>)> {
+fn parse(log: &str, a: &Analysis, bench: bool) -> Option<(usize, Header, Vec<HeaterFault>)> {
     if log.len() > 65536
         || a.truncated
         || a.damaged != 0
@@ -50,13 +50,13 @@ fn parse(log: &str, a: &Analysis) -> Option<(usize, String, Vec<HeaterFault>)> {
         || h.protocol != "DS2"
         || h.pin != 8
         || !matches!(h.module.as_str(), "AHCM" | "FBH")
-        || !matches!(h.origin.as_str(), "reference" | "synthetic")
+        || !matches!(h.origin.as_str(), "reference" | "synthetic" | "recording")
         || h.vin.len() != 17
         || h.vin.bytes().any(|b| b.is_ascii_lowercase())
     {
         return None;
     }
-    let profile = crate::identify(h.vin)?;
+    let profile = crate::identify(h.vin.clone())?;
     if !(2007..=2009).contains(&profile.year) || profile.engine != "3.6 TDV8" {
         return None;
     }
@@ -71,6 +71,7 @@ fn parse(log: &str, a: &Analysis) -> Option<(usize, String, Vec<HeaterFault>)> {
         if !(last..1e11).contains(&row.t) {
             return None;
         }
+        let previous = last;
         last = row.t;
         match row.dir.as_str() {
             "tx" => {
@@ -81,6 +82,8 @@ fn parse(log: &str, a: &Analysis) -> Option<(usize, String, Vec<HeaterFault>)> {
                     || !ds2::valid(&packet.bytes)
                     || packet.bytes[0] != node
                     || packet.bytes[2] != 0xa0
+                    || (bench
+                        && (packet.time == row.t || (!requests.is_empty() && row.t == previous)))
                     || packet.time < row.t
                     || packet.time - row.t > 5.
                 {
@@ -129,11 +132,87 @@ fn parse(log: &str, a: &Analysis) -> Option<(usize, String, Vec<HeaterFault>)> {
             });
         }
     }
-    Some((start, h.origin, faults))
+    Some((start, h, faults))
+}
+
+const MAX_RECORDS: u8 = 8;
+
+pub(crate) struct Reference {
+    pub node: u8,
+    pub identity: Vec<u8>,
+    pub vin: String,
+    pub max_records: u8,
+}
+
+impl Reference {
+    pub fn load(log: &str, year: u16, engine: &str) -> Result<Self, String> {
+        let missing = "Use an independent, complete pin 8 heater reference with identification.";
+        if log.len() > 65536 {
+            return Err(missing.into());
+        }
+        let a = ds2::read_json(log);
+        let (start, header, faults) = parse(log, &a, true).ok_or(missing)?;
+        if header.origin != "reference" || start != 1 {
+            return Err(missing.into());
+        }
+        let profile = crate::identify(header.vin.clone()).ok_or(missing)?;
+        if profile.year != year || profile.engine != engine {
+            return Err("Select the heater reference’s model year and engine.".into());
+        }
+        if faults.len() > usize::from(MAX_RECORDS) {
+            return Err("Heater reference exceeds the eight-record bench limit.".into());
+        }
+        let identity = &a.packets[0].bytes;
+        // A one-byte answer could be the count itself. Never qualify an
+        // identity that is indistinguishable from a later answer in the file.
+        if identity.len() < 6 || a.packets[1..].iter().any(|p| &p.bytes == identity) {
+            return Err("Ambiguous heater identification reply.".into());
+        }
+        Ok(Self {
+            node: identity[0],
+            identity: identity.clone(),
+            vin: header.vin,
+            max_records: faults.len() as u8,
+        })
+    }
+
+    // The parser verified ID, count and every consecutive record through
+    // max_records. Only reconstruct those exact read forms. The recorded
+    // request buffers never leave parse().
+    pub fn request(&self, step: u8) -> Vec<u8> {
+        if self.max_records > MAX_RECORDS || step > self.max_records + 1 {
+            return Vec::new();
+        }
+        let node = self.node;
+        if step == 0 {
+            vec![node, 4, 0, node ^ 4]
+        } else {
+            let index = step - 1;
+            vec![node, 5, 4, index, node ^ 5 ^ 4 ^ index]
+        }
+    }
+
+    pub fn review(&self) -> String {
+        if self.max_records > MAX_RECORDS {
+            return "Invalid heater reference. No reads permitted.".into();
+        }
+        let reads = (0..=self.max_records + 1)
+            .map(|step| crate::gateway::hex(&self.request(step)))
+            .collect::<Vec<_>>()
+            .join("  ");
+        format!(
+            "VIN {} (file label) · DS2 {:02X} · heater identification, count and up to {} records\nExpected ID reply {}\nPermitted reads {}",
+            self.vin,
+            self.node,
+            self.max_records,
+            crate::gateway::hex(&self.identity),
+            reads
+        )
+    }
 }
 
 pub(super) fn annotate(log: &str, a: &mut Analysis) {
-    let Some((start, origin, faults)) = parse(log, a) else {
+    let Some((start, Header { origin, .. }, faults)) = parse(log, a, false) else {
         return;
     };
     let label = format!(
@@ -159,6 +238,93 @@ mod tests {
     use crate::analyze;
 
     const TRACE: &str = include_str!("../../tests/fixtures/ahcm.jsonl");
+
+    // Synthetic conversations for guard tests only. Never open a transport.
+    fn bench_trace(count: u8) -> String {
+        let header = TRACE
+            .lines()
+            .next()
+            .unwrap()
+            .replace("synthetic", "reference");
+        let mut lines = vec![header];
+        let mut frame = |dir: &str, payload: &[u8]| {
+            let mut bytes = vec![0xed, (payload.len() + 3) as u8];
+            bytes.extend_from_slice(payload);
+            bytes.push(bytes.iter().fold(0u8, |xor, b| xor ^ b));
+            let t = lines.len();
+            lines.push(
+                serde_json::json!({"t":t,"dir":dir,"data":crate::gateway::hex(&bytes)}).to_string(),
+            );
+        };
+        frame("tx", &[0]);
+        frame("rx", &[0xa0, 1, 2]);
+        frame("tx", &[4, 0]);
+        frame("rx", &[0xa0, count]);
+        for i in 1..=count {
+            frame("tx", &[4, i]);
+            frame("rx", &[0xa0, count, 6, 8, i]);
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn bench_reference_bounds_reads_to_evidence() {
+        for count in [0, 2, 8] {
+            let log = bench_trace(count);
+            let r = super::Reference::load(&log, 2008, "3.6 TDV8").unwrap();
+            assert_eq!(r.node, 0xed);
+            assert_eq!(r.max_records, count);
+            assert_eq!(r.vin, "SALLMAM738A123456");
+            assert_eq!(crate::gateway::hex(&r.identity), "ED06A0010248");
+            let review = r.review();
+            assert!(review.contains(&r.vin) && review.contains("ED06A0010248"));
+            let tx = log.lines().skip(1).step_by(2);
+            for (step, row) in tx.enumerate() {
+                let row: super::Row = serde_json::from_str(row).unwrap();
+                assert_eq!(crate::gateway::hex(&r.request(step as u8)), row.data);
+                assert!(review.contains(&row.data));
+            }
+            assert!(r.request(count + 2).is_empty() && r.request(255).is_empty());
+        }
+    }
+
+    #[test]
+    fn refuse_ambiguous_mismatched_and_reused_references() {
+        let log = bench_trace(2);
+        let load = |s: &str| super::Reference::load(s, 2008, "3.6 TDV8");
+        assert!(load(&log.replace("AHCM", "FBH")).is_ok());
+        assert!(load(&TRACE.replace("synthetic", "reference")).is_err());
+        assert!(load(&bench_trace(9)).is_err());
+        assert!(super::Reference::load(&log, 2007, "3.6 TDV8").is_err());
+        assert!(super::Reference::load(&log, 2008, "4.2 V8 SC").is_err());
+        for origin in ["recording", "synthetic"] {
+            let offline = log.replace("reference", origin);
+            assert!(load(&offline).is_err());
+            assert_eq!(analyze(offline).heater_faults.len(), 2);
+        }
+        for (old, new) in [
+            ("reference", "incomplete"),
+            ("AHCM", "PAM"),
+            (r#""pin":8"#, r#""pin":7"#),
+            ("SALLMAM738", "SALLMAM739"),
+            ("SALLMAM738", "SALLMAM338"),
+            ("SALLMAM738", "SALLMAM73I"),
+            ("ED0400E9", "ED0401E8"),
+            ("ED06A0010248", "ED06A0010249"),
+            ("ED06A0010248", "ED06A000004B"),
+            ("ED06A0010248", "ED05A0024A"),
+            ("ED06A0010248", "ED08A00206080148"),
+            ("ED050400EC", "ED050401ED"),
+            ("ED050402EE", "ED050401ED"),
+            (r#""t":2"#, r#""t":1"#),
+            (r#""t":3"#, r#""t":2"#),
+            (r#""t":8"#, r#""t":13"#),
+        ] {
+            let bad = log.replace(old, new);
+            assert_ne!(bad, log, "{old}");
+            assert!(load(&bad).is_err(), "{new}");
+        }
+    }
 
     #[test]
     fn labelled_complete_recording_preserves_candidates_only() {
@@ -233,7 +399,7 @@ mod tests {
     fn no_partial_annotations_or_guessing() {
         for (old, new) in [
             ("AHCM", "PAM"),
-            ("synthetic", "recording"),
+            ("synthetic", "incomplete"),
             ("DS2", "CAN"),
             (r#""pin":8"#, r#""pin":7"#),
             ("SALLMAM738", "SALLMAM338"),

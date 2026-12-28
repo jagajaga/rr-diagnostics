@@ -52,6 +52,26 @@ import SwiftUI
     precondition(AdapterAction.uds.warning(.ms11).contains("726 → 72E"))
     precondition(AdapterAction.board.warning(.hs29, serial: true).contains("USB serial"))
     precondition(!AdapterAction.board.warning(.hs29, serial: true).contains("echo"))
+    precondition(
+      AdapterAction.heater.usesDS2 && AdapterAction.heater.replacesSession
+        && !AdapterAction.heater.usesCAN)
+    let artificial = try String(contentsOfFile: "tests/fixtures/ahcm.jsonl", encoding: .utf8)
+    precondition(heaterReview(log: artificial, year: 2008, engine: "3.6 TDV8") == nil)
+    precondition(
+      heaterCapture(
+        log: artificial, year: 2008, engine: "3.6 TDV8", serial: false, confirmed: false,
+        control: SurveyControl()
+      ).note.contains("confirmation"))
+    let heaterState = Session(loadLibrary: false)
+    let stop = SurveyControl()
+    heaterState.activeHeater = stop
+    heaterState.stopHeater()
+    precondition(heaterState.activeSurvey == nil && heaterState.stopping)
+    precondition(
+      heaterCapture(
+        log: artificial, year: 2008, engine: "3.6 TDV8", serial: false, confirmed: true,
+        control: stop
+      ).note.contains("Stopped by operator"))
     precondition(!AdapterAction.pin8.replacesSession && AdapterAction.parking.replacesSession)
     precondition(
       !AdapterAction.parking.usesCAN

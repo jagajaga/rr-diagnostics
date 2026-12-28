@@ -59,7 +59,7 @@ See [technical notes and evidence](TECHNICAL.md) for VIN coverage, file formats,
 
 ## Auxiliary heater
 
-For the **2008 3.6 TDV8**, search **Code index** for Webasto, FBH or AHCM. The private library has 45 local heater codes and 27 conditional test references. Open an independently recorded [DS2 heater exchange](docs/ahcm.md) as responses. The reader keeps candidate records separate from standard fault counts. There is no live heater read, unlock, reset or activation.
+For the **2008 3.6 TDV8**, search **Code index** for Webasto, FBH or AHCM. The private library has 45 local heater codes and 27 conditional test references. Open an independently recorded [DS2 heater exchange](docs/ahcm.md) as responses. The reader keeps candidate records separate from standard fault counts. The [guarded bench read](docs/ahcm.md#guarded-bench-read) requires an independent recording and explicit confirmation. It has only been tested on a software peer. No unlock, reset or activation is available.
 
 For a **2010 CAN recording**, open raw CAN and use **View channels** on a matched heater exchange. The [TERRANZ comparison](docs/ahcm.md#compare-the-2010-recordings) shows why the app reports raw numbers and two conflicting status interpretations. No flame verdict is available.
 

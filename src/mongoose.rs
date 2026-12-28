@@ -348,6 +348,36 @@ pub fn gateway_capture(
     }
 }
 #[uniffi::export]
+pub fn heater_review(log: String, year: u16, engine: String) -> Option<String> {
+    crate::capture::heater_ds2::Reference::load(&log, year, &engine)
+        .ok()
+        .map(|r| r.review())
+}
+#[uniffi::export]
+pub fn heater_capture(
+    log: String,
+    year: u16,
+    engine: String,
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    let reject = |note| VehicleCapture {
+        note,
+        log: String::new(),
+    };
+    if !confirmed {
+        return reject("Explicit operator confirmation required".into());
+    }
+    if let Err(note) = control.check() {
+        return reject(note);
+    }
+    match crate::capture::heater_ds2::Reference::load(&log, year, &engine) {
+        Ok(reference) => capture(Mode::Heater(reference, control), serial),
+        Err(note) => reject(note),
+    }
+}
+#[uniffi::export]
 pub fn record_networks(
     folder: String,
     seconds: u16,

@@ -9,10 +9,11 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, uds, survey, obd, scan, monitor, parking
+  case bench, board, pin8, listen, timeline, uds, survey, obd, scan, monitor, parking, heater
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
+    case .heater: return "Read heater faults (DS2)"
     case .parking: return "Read parking aid (DS2)"
     case .bench: return "USB self-check"
     case .board: return "Read board identity"
@@ -26,7 +27,8 @@ enum AdapterAction: String, CaseIterable {
     }
   }
   var selectable: Bool { self == .listen || self == .uds }
-  var replacesSession: Bool { usesCAN || self == .parking }
+  var usesDS2: Bool { self == .parking || self == .heater }
+  var replacesSession: Bool { usesCAN || usesDS2 }
   var usesCAN: Bool {
     selectable || self == .survey || self == .obd || self == .scan || self == .monitor
   }
@@ -39,6 +41,9 @@ enum AdapterAction: String, CaseIterable {
     case .pin8:
       return
         "Disconnect the vehicle end. Request pin 8 at 9600 baud with even parity, then close the channel. No diagnostic message is sent."
+    case .heater:
+      return
+        "Isolated bench only · 2007–09 3.6 TDV8. Read identification on pin 8, then fault count and up to eight records. Requires an exact identity match. No reset or activation."
     case .parking:
       return
         "Isolated bench only · 2007–09. Request identification on pin 8. Read two fault blocks only if the reply matches the reference exactly."
@@ -97,7 +102,7 @@ enum AdapterAction: String, CaseIterable {
     let addresses = self == .uds ? " " + jlrTargets(operation: operation(route)) + "." : ""
     return (serial && self != .bench ? "USB serial · " : "Direct USB · ") + details(serial)
       + addresses
-      + (self == .parking
+      + (usesDS2
         ? " Check the file against the bench module. The VIN label cannot confirm its identity. This may start the firmware, wake modules and replace the session."
         : "")
       + (usesCAN
@@ -171,6 +176,11 @@ enum Page: String, CaseIterable {
   @Published var capture: Analysis?
   @Published var usb = "Scan to list USB hardware on this Mac."
   @Published var adapterActive = false
+  @Published var activeHeater: SurveyControl?
+  func stopHeater() {
+    activeHeater?.stop()
+    stopping = true
+  }
   @Published var activeSurvey: SurveyControl?
   @Published var surveyStep = 0
   @Published var stopping = false
@@ -188,10 +198,15 @@ enum Page: String, CaseIterable {
   @Published var request: RelayRequest?
   @Published private(set) var requestedCapture: UUID?
   private var originalLog: String?
-  var gatewayReviewText: String? {
+  var gatewayReviewText: String? { serialReview(.parking) }
+  func serialReview(_ action: AdapterAction) -> String? {
+    guard action.usesDS2 else { return nil }
     guard !raw, !example, captureURL != nil, unsavedLog == nil,
       let originalLog, originalLog.utf8.count <= 65536
     else { return nil }
+    if action == .heater {
+      return heaterReview(log: originalLog, year: profile.year, engine: profile.engine)
+    }
     return gatewayReview(log: originalLog, year: profile.year, engine: profile.engine)
   }
   private var scanningFor: UInt64?
@@ -374,9 +389,12 @@ enum Page: String, CaseIterable {
       if requestID == nil { recordBoth(serial: serial) }
       return
     }
-    let reference = action == .parking ? originalLog : nil
-    guard action != .parking || gatewayReviewText != nil else {
-      notice = "Open a matching independent parking-aid recording first."
+    let reference = action.usesDS2 ? originalLog : nil
+    guard !action.usesDS2 || serialReview(action) != nil else {
+      notice =
+        action == .heater
+        ? "Open an independent heater recording with identification and fault memory first."
+        : "Open a matching independent parking-aid recording first."
       return
     }
     if let requestID {
@@ -400,6 +418,8 @@ enum Page: String, CaseIterable {
       focusMeasurement = nil
       page = .signals
     }
+    let heater = action == .heater ? SurveyControl() : nil
+    activeHeater = heater
     activeSurvey = survey
     surveyStep = 0
     stopping = false
@@ -410,6 +430,7 @@ enum Page: String, CaseIterable {
         busy = false
         adapterActive = false
         activeMonitor = nil
+        activeHeater = nil
         activeSurvey = nil
         scanningFor = nil
       }
@@ -419,6 +440,12 @@ enum Page: String, CaseIterable {
           let saved = annotateScan(
             log: result.log, note: result.note, operation: action.rawValue, year: year)
           return ((header + [result.note]).joined(separator: "\n"), saved)
+        }
+        if let reference, let heater {
+          let result = heaterCapture(
+            log: reference, year: year, engine: engine, serial: serial, confirmed: true,
+            control: heater)
+          return ((header + [result.note]).joined(separator: "\n"), result.log)
         }
         if let reference {
           let result = gatewayCapture(
@@ -451,7 +478,7 @@ enum Page: String, CaseIterable {
         sessionJournal = report
         if recording != nil {
           page = .signals
-        } else if action == .survey || action == .uds || action == .scan || action == .parking {
+        } else if action == .survey || action == .uds || action == .scan || action.usesDS2 {
           page = .systems
         }
         if let requestID, request?.id == requestID {

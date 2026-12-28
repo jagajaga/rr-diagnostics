@@ -460,7 +460,7 @@ struct Desk: View {
     }
   }
   var adapter: some View {
-    let review = action == .parking ? s.gatewayReviewText : nil
+    let review = s.serialReview(action)
     let targets = action == .survey ? surveyRoutes(year: s.profile.year) : []
     return VStack(alignment: .leading, spacing: 16) {
       HStack {
@@ -489,7 +489,7 @@ struct Desk: View {
           Button("Review and run…") { adapterConfirmation = true }
             .disabled(
               (action.replacesSession && s.unsavedLog != nil)
-                || (action == .survey && targets.isEmpty) || (action == .parking && review == nil))
+                || (action == .survey && targets.isEmpty) || (action.usesDS2 && review == nil))
           if s.adapterActive { ProgressView().controlSize(.small) }
         }.disabled(s.busy)
           .alert(action.label + "?", isPresented: $adapterConfirmation) {
@@ -518,10 +518,14 @@ struct Desk: View {
           horizontal: false, vertical: true)
         if action == .timeline {
           TimelinePanel(s: s)
-        } else if action == .parking {
+        } else if action.usesDS2 {
           if let review {
-            Text(review).font(.callout.monospaced()).textSelection(.enabled).fixedSize(
-              horizontal: false, vertical: true)
+            ScrollView {
+              Text(review).font(.callout.monospaced()).textSelection(.enabled).fixedSize(
+                horizontal: false, vertical: true
+              )
+              .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 95)
           } else {
             Text(
               "Requires a labelled pin 8 JSONL from an independent read of the same module. Match the year and engine in the sidebar."
@@ -533,7 +537,9 @@ struct Desk: View {
               "Recording format ↗",
               destination: URL(
                 string:
-                  "https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#parking-aid-reference"
+                  action == .heater
+                  ? "https://github.com/jagajaga/rr-diagnostics/blob/main/docs/ahcm.md"
+                  : "https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#parking-aid-reference"
               )!)
           }
         } else if action == .pin8 {
@@ -565,7 +571,10 @@ struct Desk: View {
           Text("Isolated test bus only · " + (action.selectable ? route : .hs11).wiring)
             .foregroundStyle(amber)
         }
-        if s.activeSurvey != nil && action != .survey {
+        if s.activeHeater != nil {
+          Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopHeater() }.disabled(
+            s.stopping)
+        } else if s.activeSurvey != nil && action != .survey {
           Button("Stop scan after request") { s.stopSurvey() }.disabled(s.stopping)
         }
         if s.unsavedLog != nil {
