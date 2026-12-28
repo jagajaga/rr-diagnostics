@@ -1,0 +1,58 @@
+# Technical scope and evidence
+
+## Design
+
+[IDS/SDD training](https://www.jlridssddmongoose.com/index.php?attachment_id=28&dispatch=attachments.getfile) describes a vehicle communications interface, J2534 pass-through, diagnostic sessions, vehicle identity, DTC collection, symptoms and guided applications. [Working with SDD](https://www.jlridssddmongoose.com/index.php?attachment_id=48&dispatch=attachments.getfile) covers the session workflow. A J2534 API contract does not define the USB wire protocol or the OEM data behind applications. Clearing memory can destroy evidence used by a guided diagnostic session. Preserve a baseline first.
+
+Fell keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records and a mutex-protected simulator object. The imported-data parser has no reference to simulator actions. Nothing in the application sends diagnostic requests. USB calls read device metadata. There is no SDD application runtime, guided diagnosis, programming, security access, CCF writer, real-time transport or verified OEM command database.
+
+## Vehicle selection
+
+[Rimmer Bros catalogue, vehicle identification](https://rimmerbros.com/images/PDFs/Range_Rover_L322_Catalogue_2018.pdf#page=6) gives two position maps. SALLMA uses engine character 8. SALM with body character 1 uses engine character 7. Both use character 10 for year. The parser checks known patterns and consistency with the profile list, not the VIN check digit or actual build record. It rejects unfamiliar variations. DPF indicates the positive factory code 7 or J only. Selecting a profile manually cannot determine the DPF.
+
+| Model year | Available simulation profiles |
+| --- | --- |
+| 2002–05 | 3.0 Td6, BMW 4.4 V8 |
+| 2006 | 3.0 Td6, AJ 4.4 V8, supercharged 4.2 V8 |
+| 2007–09 | 3.6 TDV8, AJ 4.4 V8, supercharged 4.2 V8 |
+| 2010 | 3.6 TDV8, 5.0 V8 naturally aspirated and supercharged |
+| 2011–12 | 4.4 TDV8, 5.0 V8 naturally aspirated and supercharged |
+
+These are broad model-year groups. Equipment, markets and production change points vary. [Blackbox's L322 matrix](https://www.blackbox-solutions.com/site/support/download?id=84) separates DS2, KW2K, MOST and CAN systems and lists diesel V8 management and ride level on 500 kbit/s CAN and gateway on 125 kbit/s CAN. See also [2005–09](https://www.blackbox-solutions.com/site/product?sku=SM131) and [2010–12](https://www.blackbox-solutions.com/site/product?sku=SM136) coverage. None supplies a universal addressing table. Simulator bus labels are illustrative. DS2 and MOST are unsupported. No ECU address is inferred from a module name.
+
+## Index provenance
+
+- data/tdv8.txt contains 475 unique code identifiers from the [L320 3.6 TDV8 ECM index](https://workshop-manuals.com/landrover/range_rover_sport_l320_2007_2013/general_information/oem_general_information/general_information_diagnostic_trouble_code_dtc_index_tdv8_3/diagnostic_trouble_code_dtc_index_tdv8_3_6l_diesel_dtc_engin/engine_control_module_ecm_3_6l_tdv8/). This is a related engine reference only. Short summaries cover selected groups. The rest are identifiers. The [L322 owner discussion](https://www.fullfatrr.com/forum/post511591.html) is anecdotal evidence for P132B and supplies no ECU protocol.
+- The five suspension identifiers appear in [LTB00269 issue 4, indexed under LM 4.4](https://charm.li/Land%20Rover/2008/Range%20Rover%20%28LM%29%20V8-4.4L/Repair%20and%20Diagnosis/Technical%20Service%20Bulletins/All%20Technical%20Service%20Bulletins/Suspension%20-%20Suspension%20%20Lamp%20ON%2FDTC%27s%20Set/). A bulletin mention does not establish applicability to a particular diesel or a diagnosis.
+- data/lm.txt stores chart identifiers by LM petrol year and engine with a link to the corresponding Operation CHARM index. tools/index.py reproduces the extraction. Pages for 2006 lacked direct entries. Subtype separators are normalized. No repair instructions, ECU images or OEM software are bundled. Counts include base codes and variants. There is no complete L322 database.
+
+## Input and verification
+
+Use UTF-8 logs up to 8 MiB. The reader processes at most 100,000 lines. Pre-filter to diagnostic responses. Unrelated broadcasts can look like services. Examples are synthetic.
+
+```
+(0.050) can0 7E8#04410C0C80
+(0.060) can1 18DAF110#0447010401
+(0.070) kwp 85F1105801C14008E8
+```
+
+Classic CAN uses 3 or 8 hex ID digits, normal addressing and at most eight bytes. Each interface and identifier has separate ISO-TP reassembly with sequence rollover, a one-second gap limit and a 256-stream cap. No flow control is generated. The input must already contain the responses. Extended addressing and CAN FD are unsupported. K-line input uses a physical-address ISO 14230 header, optional explicit length and additive checksum.
+
+Recognized candidates include OBD VIN and UDS F190, OBD PIDs 05/0B/0C/0D/10/42, count-prefixed OBD stored/pending/permanent DTCs, KWP 58 count and three-byte records, UDS 59 02 status mask and four-byte records, and negative responses. SAE-style decoding assumes a compatible DTC format. Status bytes appear in brackets. No request matching, format negotiation or VIN authenticity checks occur. Unknown records, partial messages and disconnected streams cannot prove an ECU is healthy.
+
+## Component review
+
+- [ecu_diagnostics](https://github.com/rnd-ash/ecu_diagnostics) 0.108.0 supplies the DTC formatter. The parser uses strict length checks before interpreting records. No dynamic ECU session runs.
+- [OpenVehicleDiag](https://github.com/rnd-ash/OpenVehicleDiag/tree/0d9a6bd) separates ECU data from transport and documents an ECU schema. Its Mercedes parser does not supply L322 definitions.
+- [GenericDiagnosticTool](https://github.com/jakka351/GenericDiagnosticTool) describes a general J2534 tool. The requested repository returned 404 during clone and API retrieval. No code from it was used.
+- [nusb](https://github.com/kevinmehall/nusb) 0.2.11 provides macOS enumeration and descriptor access. Opening a selected device to inspect configurations does not claim an interface or change its configuration.
+- [libj2534_mongoose](https://github.com/roffe/libj2534_mongoose/tree/7900d3a9b6b5b5a5423e72507a1850512f52fdd3) targets MongoosePro GM II 18e1:0107 using USB CDC-ACM. bench/gm contains the C driver, header and fake-port test. On the build Mac a second PTY open succeeded despite TIOCEXCL. The Darwin patch adds flock and tests contention between cooperating clients. Other clients can still ignore it. The bench tests cover virtual CAN paths, ISO-TP and disconnect handling. This is no evidence for JLR firmware or physical bus routing.
+
+## Hardware evidence needed
+
+1. Save USB inventory with the target cable absent and present, then its endpoint descriptors. Include the exact label and revision. Redact unrelated devices and serial numbers. SDD V168 alone cannot identify firmware.
+2. Provide an authorized capture of successful adapter initialization and a read-only identification session using the same unit, with timing, direction, interface and endpoint numbers retained. Remove personal identifiers before sharing. The binary comparison tool accepts up to 4 MiB from one direction starting at a complete GM II frame boundary. It checks the reference envelope and can list candidate raw CAN RX frames. It cannot certify hardware identity.
+3. Validate against an isolated bench and independent CAN monitor before any vehicle traffic. Verify disconnect behavior, power requirements, bus selection, timing and responder identity. For each vehicle variant obtain the correct module part numbers, diagnostic descriptions and known-good read-only traces. Test profiles separately.
+4. Keep writes absent until exact procedures, preconditions, abort and recovery paths, feedback and explicit operation-specific confirmations can be verified on appropriate equipment. No simulator value, address or timing is a service specification.
+
+No physical adapter, vehicle, workshop calibration or interactive desktop was tested. The build host reported no devices. No diagnostic packet was sent to a vehicle.

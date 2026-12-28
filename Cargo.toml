@@ -1,0 +1,16 @@
+[package]
+name = "fell"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+[lib]
+crate-type = ["staticlib","rlib"]
+[features]
+generator = ["uniffi/cli"]
+[[bin]]
+name = "bindings"
+required-features = ["generator"]
+[dependencies]
+ecu_diagnostics = { version = "0.108", default-features = false }
+uniffi = "0.29"
+nusb = "0.2"

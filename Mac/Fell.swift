@@ -1,0 +1,49 @@
+import SwiftUI
+
+@main enum Launch {
+  @MainActor static func main() throws {
+    guard CommandLine.arguments.contains("--verify-package") else {
+      Fell.main()
+      return
+    }
+    // A build account without an Aqua login cannot present a foreground window.
+    _ = NSApplication.shared
+    let session = Session()
+    guard let url = Bundle.main.url(forResource: "sample", withExtension: "log"),
+      let text = try? String(contentsOf: url, encoding: .utf8),
+      analyze(log: text).responders.count == 3,
+      session.live.modules.count == 6,
+      Bundle.main.url(forResource: "Fell", withExtension: "icns") != nil
+    else { exit(1) }
+    for width in [960, 1380] {
+      let host = NSHostingView(rootView: Desk(s: session).frame(width: CGFloat(width), height: 720))
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: width, height: 720), styleMask: [.borderless],
+        backing: .buffered, defer: false)
+      window.appearance = NSAppearance(named: .darkAqua)
+      window.contentView = host
+      window.display()
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+      host.layoutSubtreeIfNeeded()
+      guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds),
+        Int(host.bounds.width) == width else { exit(1) }
+      host.cacheDisplay(in: host.bounds, to: bitmap)
+      if let destination = ProcessInfo.processInfo.environment["FELL_SCREENSHOTS"] {
+        try bitmap.representation(using: .png, properties: [:])?.write(
+          to: URL(fileURLWithPath: destination).appendingPathComponent("Fell-\(width).png"))
+      }
+    }
+    print("Fell · offscreen windows and bundled capture verified")
+  }
+}
+
+struct Fell: App {
+  @StateObject private var session = Session()
+  var body: some Scene {
+    Window("Fell  /  L322", id: "desk") {
+      Desk(s: session).onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) {
+        _ in session.tick()
+      }
+    }.defaultSize(width: 1120, height: 740)
+  }
+}
