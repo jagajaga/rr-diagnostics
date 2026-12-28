@@ -116,6 +116,19 @@ fn describe<K: Eq>(selected: &[&Item<K>]) -> Value {
     report
 }
 
+fn advise(report: &mut Value, stable: bool) {
+    if !stable && report["metadata"]["status"] == "reference_layout_only" {
+        report["metadata"]["status"] = json!("unstable_observation");
+        report["next"] = json!(
+            "Run a USB watch with wait_seconds 90. Two matching samples are required for board review."
+        );
+    } else if report["metadata"]["status"] == "reference_layout_only" {
+        report["next"] = json!(
+            "With the operator present and the vehicle end disconnected, request_session action board asks for local review. Stop after the result. The layout cannot establish firmware or vehicle support."
+        );
+    }
+}
+
 static WATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
     if wait_seconds > 90 {
@@ -138,7 +151,7 @@ pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
             .collect::<Vec<_>>();
         let selected = select(&baseline, &now);
         let expired = start.elapsed() >= Duration::from_secs(wait_seconds.into());
-        let keys = selected.iter().map(|d| d.key).collect::<Vec<_>>();
+        let keys = selected.iter().copied().cloned().collect::<Vec<_>>();
         // Let the device settle for two consecutive samples unless asked for an immediate snapshot.
         let stable = !selected.is_empty() && last.as_ref() == Some(&keys);
         if expired || stable {
@@ -149,11 +162,7 @@ pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
                 && let Some((_, info)) = rows.iter().find(|(d, _)| d.key == only.key)
             {
                 report["metadata"] = inspect(info);
-                if report["metadata"]["status"] == "reference_layout_only" {
-                    report["next"] = json!(
-                        "With the operator present and the vehicle end disconnected, request_session action board asks for local review. Stop after the result. The layout cannot establish firmware or vehicle support."
-                    );
-                }
+                advise(&mut report, stable);
             }
             return Ok(report.to_string());
         }
@@ -166,6 +175,27 @@ pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usb_watch_requires_two_matching_samples_for_board_advice() {
+        for (status, stable, recommend) in [
+            ("reference_layout_only", true, true),
+            ("reference_layout_only", false, false),
+            ("different_layout", true, false),
+            ("unverified_identifier", false, false),
+        ] {
+            let mut r = json!({"metadata":{"status":status},"next":"stop"});
+            advise(&mut r, stable);
+            assert_eq!(
+                r["next"].as_str().unwrap().contains("action board"),
+                recommend
+            );
+            assert_eq!(
+                r["metadata"]["status"] == "reference_layout_only",
+                recommend
+            );
+        }
+    }
+
     #[test]
     fn usb_evidence_excludes_unrelated_baseline_and_rejects_ambiguity() {
         let item = |key, vid, pid| Item {

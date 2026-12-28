@@ -2,9 +2,9 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Code index → Workshop** adds 1,440 links to fault-type pages with no engine qualifier. The app marks these pages and keeps the engine filter on the fault definition. The [XML comparison](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#linked-workshop-checks) checked all 9,890 links. The 2008 3.6 TDV8 profile retains its original 1,079 links.
+The USB watch now waits for two matching observations before suggesting a board check. Serial and direct USB operations check for one matching adapter and recheck its identity and configuration before starting the handshake.
 
-Use **Code index → Fault codes → Update library…** with your authorized SDD 169 installer. Existing libraries still open. Check [MCP library sharing](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#workshop-lookup) before updating. Restart the client to load the new references.
+**Session** compares [recorded I-bus time inputs and display readings](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#i-bus-recordings). These are BMW reference layouts. Clock control on the L322 remains unverified.
 
 [DS2 requests](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#request-a-ds2-fault-read) for the auxiliary heater, parking aid and body controllers still require a matching independent reference and two approvals on the Mac.
 

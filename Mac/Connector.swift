@@ -49,7 +49,7 @@ struct Connection {
   var usbPrompt: String {
     intro
       + ". Check coverage.usb_identification. If disabled, stop and explain how to enable it. "
-      + "Ask me to plug only the Mongoose USB cable into the Mac now, with the vehicle end disconnected. "
+      + "Tell me to wait five seconds for the watch to start, then plug only the Mongoose USB cable into the Mac with the vehicle end disconnected. "
       + "Immediately call collect_usb with wait_seconds 90. Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. "
       + "Stop unless metadata.status is reference_layout_only. Only with me present and the vehicle end still disconnected, call request_session with action board. "
       + "Show me the code. Wait for my approval in RR Diagnostics. Read coverage.app_session.board only when that code is ready. "

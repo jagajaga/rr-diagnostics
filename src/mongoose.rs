@@ -186,20 +186,9 @@ fn validate_configuration(
 }
 
 fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
-    let mut matching = nusb::list_devices()
-        .wait()
-        .map_err(|e| e.to_string())?
-        .filter(|d| d.vendor_id() == 0x18e1 && d.product_id() == 0x0104);
-    let info = matching
-        .next()
-        .ok_or("No 18E1:0104 device found. No control request sent.")?;
-    if matching.next().is_some() {
-        return Err("Multiple matching adapters. Connect only one.".into());
-    }
-    let device = info.open().wait().map_err(|e| e.to_string())?;
-    let config = device.active_configuration().map_err(|e| e.to_string())?;
-    let layout = validate_configuration(&config)?;
+    let (target, device, layout) = board::inspect(false)?;
     let (mut usb, claims, bulk) = claim(&device, layout)?;
+    board::recheck(&target, &device)?;
     let Some(mode) = mode else {
         return run(&mut usb).map(|note| (note, String::new()));
     };

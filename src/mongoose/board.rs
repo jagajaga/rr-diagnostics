@@ -12,14 +12,14 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 #[derive(PartialEq, Eq)]
-struct Target<K = nusb::DeviceId> {
+pub(super) struct Target<K = nusb::DeviceId> {
     id: K,
     release: u16,
     config: Vec<u8>,
-    port: Option<String>,
+    pub(super) port: Option<String>,
 }
 
-fn inspect(serial: bool) -> Result<(Target, Device, UsbLayout), String> {
+pub(super) fn inspect(serial: bool) -> Result<(Target, Device, UsbLayout), String> {
     let info = collection::unique_board()?;
     let device = info
         .open()
@@ -68,29 +68,36 @@ fn checked<K: Eq>(
     read()
 }
 
+// Opening a callout or claiming interfaces can race a disconnect.
+pub(super) fn recheck(expected: &Target, device: &Device) -> Result<(), String> {
+    let info = collection::unique_board()?;
+    let actual = Target {
+        id: info.id(),
+        release: info.device_version(),
+        config: device
+            .active_configuration()
+            .map_err(|_| "USB configuration unavailable.")?
+            .as_bytes()
+            .to_vec(),
+        port: if expected.port.is_some() {
+            Some(serial::path()?)
+        } else {
+            None
+        },
+    };
+    if &actual != expected {
+        return Err(
+            "Adapter changed during setup. Disconnect and review USB identity again.".into(),
+        );
+    }
+    Ok(())
+}
+
 fn run_hardware(expected: &Target) -> Reading {
     let _guard = ACTIVE.try_lock().map_err(|_| Failure::Review)?;
     let (actual, device, layout) = inspect(expected.port.is_some()).map_err(|_| Failure::Review)?;
     checked(expected, &actual, || {
-        let stable = || {
-            let info = collection::unique_board().map_err(|_| Failure::Review)?;
-            if info.id() != expected.id
-                || info.device_version() != expected.release
-                || device
-                    .active_configuration()
-                    .map_err(|_| Failure::Review)?
-                    .as_bytes()
-                    != expected.config
-            {
-                return Err(Failure::Review);
-            }
-            if let Some(name) = &expected.port
-                && serial::path().as_ref() != Ok(name)
-            {
-                return Err(Failure::Review);
-            }
-            Ok(())
-        };
+        let stable = || recheck(expected, &device).map_err(|_| Failure::Review);
         let result = if let Some(port) = &expected.port {
             let mut pipe = serial::open(port).map_err(|_| Failure::Transport)?;
             stable()?;

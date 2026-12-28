@@ -66,8 +66,11 @@ pub(super) fn open(name: &str) -> Result<Cdc, String> {
     Ok(Cdc(port))
 }
 pub(super) fn run(mode: Mode) -> Result<(String, String), String> {
-    let name = path()?;
-    let (note, log) = exchange(&mut open(&name)?, mode);
+    let (target, device, _) = board::inspect(true)?;
+    let name = target.port.as_deref().ok_or("Missing USB callout.")?;
+    let mut pipe = open(name)?;
+    board::recheck(&target, &device)?;
+    let (note, log) = exchange(&mut pipe, mode);
     Ok((format!("USB serial · {name}\n{note}"), log))
 }
 
