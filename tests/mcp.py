@@ -43,13 +43,28 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==14 and all(x['annotations']['readOnlyHint'] for x in tools)
+    assert len(tools)==15 and all(x['annotations']['readOnlyHint'] for x in tools)
     assert json.loads(call('coverage'))['operator_capture']
     assert json.loads(call('coverage'))['sdd169'] == bool(index)
     assert 'sdd_candidates' not in json.loads(call('diagnose_session'))
     assert json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B-22'))['sdd_total'] == int(bool(index))
     profile = dict(year=2008, engine='3.6 TDV8', offset=0)
     assert json.loads(call('coverage'))['measurement_library']==bool(index)
+    guidance = json.loads(call('coverage'))['pinpoint_library']
+    if not guidance:
+        rejected('list_pinpoints', **profile, query='')
+    else:
+        def rules(q, module="PCM"):
+            return json.loads(call('list_pinpoints',**profile,query=q,module=module))['entries']
+        assert rules("P132B-22", "TCM")==[]
+        pair = rules('P132B-22')
+        assert len(pair)==2 and all(r['linked'] and r['unresolved'] and r['subtype'] for r in pair)
+        assert pair[0]['procedure']==pair[1]['procedure']!=rules('P132B-21')[0]['procedure']
+        assert pair[0]['symptom_path']!=pair[1]['symptom_path']
+        assert json.loads(call('list_pinpoints',**profile,query=''))['total']==3484
+        assert not json.loads(call('list_pinpoints',year=2008,engine='4.2 V8 SC',query='P132B',offset=0))['entries']
+        rejected('list_pinpoints',year=2003,engine='3.0 Td6',query='',offset=0)
+        print('Pinpoint module, subtype, symptom and engine checks passed')
     if not index:
         rejected('list_measurements',**profile,query='')
     if index:
@@ -78,6 +93,8 @@ try:
         sample = ''.join(f'({i}) can0 7E8#{f.hex()}\n' for i,f in enumerate(frames))
         result = json.loads(call('analyze_capture',log=sample))
         assert result['sdd_candidates'][0]['candidates']==[hit]
+        if guidance:
+            assert result['sdd_candidates'][0]['pinpoints']==pair
         assert 'sdd_candidates' not in json.loads(call('analyze_capture',log=sample+fixture.read_text()))
         print('Private SDD lookup, VIN selection and ambiguity checks passed')
     assert json.loads(call('identify_vehicle',vin='SALLMAM738A123456'))['candidate']['year']==2008

@@ -177,3 +177,82 @@ struct RecordedMeasurements: View {
     }.textSelection(.enabled).card()
   }
 }
+
+struct TestReferences: View {
+  @ObservedObject var s: Session
+  let db: Sdd
+  @State private var results: [Pinpoint] = []
+  private func refresh() {
+    results = db.pinpoints(year: s.profile.year, engine: s.profile.engine, query: s.query)
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(
+        "Match the reporting module, fault suffix and observed symptom. Each rule points to a possible test. This library contains no test instructions."
+      )
+      .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      HStack {
+        TextField("Code or module prefix", text: $s.query).textFieldStyle(.roundedBorder)
+        Text(results.count == 1 ? "1 rule" : "\(results.count) rules").tagText()
+      }
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 13) {
+          if results.isEmpty {
+            Text(
+              s.profile.year < 2004
+                ? "No SDD group for this year."
+                : "No rule found. Try the base code to see other subtypes."
+            )
+            .foregroundStyle(.secondary)
+          }
+          ForEach(results.indices, id: \.self) { i in
+            row(results[i])
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }.id(s.title + s.query)
+    }
+    .onAppear { refresh() }
+    .onChange(of: s.query) { _, _ in refresh() }
+    .onChange(of: s.title) { _, _ in refresh() }
+  }
+  private func conditionName(_ term: String) -> String {
+    switch term {
+    case "CM_QUAL_NOT_RESTRICTED = FALSE": return "SDD session permissions"
+    case "CM_QUAL_AUDIO_SYS = VAL_HI_LINE_AUDIO_SYS": return "High-line audio fitted"
+    case "CM_RHD = RHD": return "Right-hand drive"
+    case "CM_RHD = LHD": return "Left-hand drive"
+    case "EXP_TCM_A_6_QUAL_COMMON", "EXP_TCM_A_9_QUAL_COMMON": return "Transmission variant"
+    default: return term
+    }
+  }
+  func row(_ r: Pinpoint) -> some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack {
+        Text(r.code).font(.system(.headline, design: .monospaced))
+        Text(r.module).tagText()
+        Spacer()
+        Text(r.group + "  ·  " + r.rule).font(.caption.monospaced()).foregroundStyle(.secondary)
+      }
+      if let type = r.subtype { Text(type).foregroundStyle(.secondary) }
+      Text(r.symptom ?? ("Unresolved symptom " + r.symptomPath)).fontWeight(.medium)
+      Text(r.title + "  ·  " + r.procedure).font(.callout).foregroundStyle(mint)
+      if !r.linked { Text("No matching English catalogue entry").foregroundStyle(amber) }
+      if !r.unresolved.isEmpty {
+        Text("Still to verify   ·   " + r.unresolved.map(conditionName).joined(separator: "  ·  "))
+          .foregroundStyle(amber)
+      }
+      DisclosureGroup("SDD conditions") {
+        VStack(alignment: .leading, spacing: 5) {
+          ForEach(r.profileChecks.indices, id: \.self) { i in
+            Text("Profile match   " + r.profileChecks[i])
+          }
+          ForEach(r.unresolved.indices, id: \.self) { i in
+            Text("Unverified   " + r.unresolved[i])
+          }
+          Text("Symptom path   " + r.symptomPath)
+        }.font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading).padding(
+          .top, 5)
+      }.tint(mint)
+    }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled).card()
+  }
+}

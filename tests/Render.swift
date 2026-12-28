@@ -55,7 +55,7 @@ import SwiftUI
     for w in [960, 1380] {
       for (idx, p)
         in (Page.allCases + [
-          .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader,
+          .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
         ])
         .enumerated()
       {
@@ -74,7 +74,13 @@ import SwiftUI
           s.unsavedLog = nil
           s.usb = "No USB devices reported."
         }
-        s.showMeasurements = idx >= 13
+        s.libraryTab = idx >= 13 ? .measurements : .faults
+        if idx == 16, let db = s.sdd, db.hasGuidance() {
+          s.libraryTab = .pinpoints
+          s.query = "P132B-22"
+          precondition(
+            db.pinpoints(year: s.profile.year, engine: s.profile.engine, query: s.query).count == 2)
+        }
         s.measureRecorded = idx == 13
         s.specificFields = idx == 14
         if idx == 15 {

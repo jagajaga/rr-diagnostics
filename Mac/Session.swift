@@ -117,7 +117,8 @@ struct Change: Identifiable {
   @Published var usb = "Scan to list USB hardware on this Mac."
   @Published var adapterActive = false
   @Published var unsavedLog: String?
-  @Published var showMeasurements = false
+  enum LibraryTab { case faults, pinpoints, measurements }
+  @Published var libraryTab = LibraryTab.faults
   @Published var measureRecorded = false
   @Published var specificFields = false
   @Published var captureRevision = UUID()

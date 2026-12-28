@@ -164,7 +164,7 @@ struct Desk: View {
                 if let code = m.codes.first {
                   Button {
                     s.query = code
-                    s.showMeasurements = false
+                    s.libraryTab = .faults
                     s.page = .library
                   } label: {
                     Text(code).tagText(amber)
@@ -389,7 +389,7 @@ struct Desk: View {
                   }
                   Button("Look up") {
                     s.query = f.code
-                    s.showMeasurements = false
+                    s.libraryTab = .faults
                     s.page = .library
                   }
                 }
@@ -434,16 +434,21 @@ struct Desk: View {
       }
       if let db = s.sdd, db.hasMeasurements() {
         HStack {
-          Picker("Library", selection: $s.showMeasurements) {
-            Text("Fault codes").tag(false)
-            Text("Measurements").tag(true)
-          }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
-          if s.showMeasurements {
+          Picker("Library", selection: $s.libraryTab) {
+            Text("Fault codes").tag(Session.LibraryTab.faults)
+            if db.hasGuidance() { Text("Test references").tag(Session.LibraryTab.pinpoints) }
+            Text("Measurements").tag(Session.LibraryTab.measurements)
+          }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 408)
+          if s.libraryTab == .measurements {
             Spacer()
             Toggle("L322 only", isOn: $s.specificFields)
           }
         }
-        if s.showMeasurements { RecordedMeasurements(s: s, db: db) } else { faults }
+        switch s.libraryTab {
+        case .measurements: RecordedMeasurements(s: s, db: db)
+        case .pinpoints: TestReferences(s: s, db: db)
+        case .faults: faults
+        }
       } else {
         faults
       }
@@ -456,8 +461,8 @@ struct Desk: View {
         HStack {
           Label("SDD 169  /  L322", systemImage: "books.vertical").font(.headline)
           Spacer()
-          if let db = s.sdd, !db.hasMeasurements() && !s.importing {
-            Button("Reimport to add measurements…") { s.selectInstaller() }
+          if let db = s.sdd, !db.hasGuidance() && !s.importing {
+            Button("Update library…") { s.selectInstaller() }
           } else if s.sdd != nil && !s.importing {
             Text("IMPORTED").tagText()
           } else if s.importing {
@@ -472,7 +477,7 @@ struct Desk: View {
         }
         Text(
           s.sdd == nil
-            ? "Select your licensed SDD_169.00.001_FULL.exe to index English fault and measurement data locally. The installer will never run."
+            ? "Select your licensed SDD_169.00.001_FULL.exe to index English faults, test references and measurements locally. The installer will never run."
             : (s.profile.year < 2004
               ? "No year group mapped for this profile. Check the vehicle build date and workshop documentation."
               : "Filtered by year group and engine family. Confirm the responding module and fault suffix before using a match.")
@@ -681,7 +686,7 @@ struct Explorer: View {
           Spacer()
           if s.sdd?.hasMeasurements() == true {
             Button("SDD fields") {
-              s.showMeasurements = true
+              s.libraryTab = .measurements
               s.measureRecorded = true
               s.page = .library
             }

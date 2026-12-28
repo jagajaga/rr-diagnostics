@@ -18,9 +18,15 @@ In **Code index**, choose **Import installer** and select your authorized copy o
 
 Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 candidate records before checking equipment. Expand possible causes where available. Always verify the module, fault suffix and actual build. The separate workshop references include related models. No SDD group is available for 2002–03. Check midyear applicability for 2004 and the two candidate groups for 2006. See the [coverage audit](reports/L322%20diagnostic%20evidence%20and%20gaps.md) and [legacy networks and SDD tables](reports/L322%20legacy%20networks%20and%20SDD%20tables.md).
 
+### Find a test reference
+
+For imports from v0.3.4–6, select **Code index → Fault codes → Update library** and choose the same installer. Older imports remain readable. Choose **Test references** to search by code or module. A fault lookup from a recording carries the query across tabs. Confirm the selected vehicle profile separately. A full suffix narrows the results. Searching the base code also shows other subtypes.
+
+Each result retains the reporting module, symptom path, reference ID and conditions. Expand **SDD conditions** for the source terms. Check the symptom against the vehicle. Different symptoms can lead to one test. Missing English links and unresolved conditions remain visible. The app has no instructions or vehicle controls for these references.
+
 ### Explore measurements
 
-If you imported fault help in v0.3.4, choose **Reimport to add measurements** once. Older caches still work for faults. In **Code index → Measurements**, select **L322 only** for fields explicitly qualified for your selected model group and engine family. The 2008 3.6 TDV8 has 52 such candidates, including 15 specific to V8 diesel. Leaving the filter off includes 6,374 broader references. A table match cannot establish that an ECU supports a particular request.
+In **Code index → Measurements**, select **L322 only** for fields explicitly qualified for your selected model group and engine family. The 2008 3.6 TDV8 has 52 such candidates, including 15 specific to V8 diesel. Leaving the filter off includes 6,374 broader references. A table match cannot establish that an ECU supports a particular request.
 
 For a recording, choose a source in **Session**, then **SDD fields** in **Signal explorer**. Review the matching identifier, source, byte layout and module. Select a field to plot the recorded samples and export their timestamps, raw counts and calculated values to CSV. Uncertain conversions have no calculated value. Check the [interpretation limits](TECHNICAL.md#recorded-measurements) before drawing conclusions.
 

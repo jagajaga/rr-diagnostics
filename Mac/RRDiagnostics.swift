@@ -29,7 +29,7 @@ import SwiftUI
       else { exit(1) }
       session.sdd = db
       session.adopt(test, rawMode: false, synthetic: true)
-      session.showMeasurements = true
+      session.libraryTab = .measurements
       session.measureRecorded = true
       session.specificFields = true
       session.page = .library
@@ -44,6 +44,16 @@ import SwiftUI
       session.adopt(trace, rawMode: false, url: url)
       session.page = .reader
       print("DS2 · packaged external reference scan verified")
+    }
+    if let db = session.sdd, db.hasGuidance() {
+      session.page = .library
+      session.libraryTab = .pinpoints
+      session.query = "P132B-22"
+      let rows = db.pinpoints(year: 2008, engine: "3.6 TDV8", query: session.query)
+      guard rows.count == 2, rows[0].linked, rows[0].procedure == rows[1].procedure,
+        rows[0].symptom != rows[1].symptom
+      else { exit(1) }
+      print("SDD · packaged pinpoint references verified")
     }
     for width in [960, 1380] {
       let host = NSHostingView(rootView: Desk(s: session).frame(width: CGFloat(width), height: 720))

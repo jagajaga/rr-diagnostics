@@ -1,7 +1,10 @@
 //! Private, offline SDD 169 English fault and measurement library. No installer code is executed.
 //! Only the exact verified distribution and its read-only data tables are supported.
+mod guidance;
 mod measurements;
 use flate2::read::DeflateDecoder;
+use guidance::Guidance;
+pub use guidance::Pinpoint;
 use measurements::Tables;
 pub use measurements::{Measurement, MeasurementPoint};
 use roxmltree::{Document, Node};
@@ -18,7 +21,8 @@ const SIZE: u64 = 3_497_211_865;
 const SHA: &str = "b56b0d8426f532f3c217d3d481aa97a218c0b902c77b986fedf561df3ef48cb8";
 // Deterministic sorted export from the independently checked 169 build.
 const CACHE_SHA: &str = "6c95deb177eda8296788a287aa90dc58894711b8b20c4602f55cbe8e0b620661";
-const NEW_SHA: &str = "5cf576ee66c346129cc2fbb0bee1662afb5a830c94cfb5abb5eaf48806686663";
+const GUIDANCE_SHA: &str = "699bbddbc3908b939d99fb07e04df4ac7541a0dc46bc1569eaae01f8c3c84bdd";
+const MEASUREMENTS_SHA: &str = "5cf576ee66c346129cc2fbb0bee1662afb5a830c94cfb5abb5eaf48806686663";
 const MAX_CACHE: u64 = 48 * 1024 * 1024;
 const EXPECTED: usize = 11524;
 const HELP: std::ops::RangeInclusive<usize> = 11646..=17816;
@@ -38,6 +42,8 @@ pub struct Sdd {
     entries: Vec<Definition>,
     #[serde(default, skip_serializing_if = "Tables::empty")]
     tables: Tables,
+    #[serde(default, skip_serializing_if = "Guidance::empty")]
+    guidance: Guidance,
     #[serde(skip)]
     error: String,
 }
@@ -80,7 +86,7 @@ fn inflate(blocks: &[u8], size: usize) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
-fn load(path: &Path) -> Result<(Vec<Definition>, Tables), String> {
+fn load(path: &Path) -> Result<(Vec<Definition>, Tables, Guidance), String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() != SIZE {
@@ -120,7 +126,7 @@ fn load(path: &Path) -> Result<(Vec<Definition>, Tables), String> {
             entries.len()
         ));
     }
-    Ok((entries, Tables::read(&mut f)?))
+    Ok((entries, Tables::read(&mut f)?, Guidance::read(&mut f)?))
 }
 
 fn archive(
@@ -322,6 +328,7 @@ impl Sdd {
         Self {
             entries: vec![],
             tables: Tables::default(),
+            guidance: Guidance::default(),
             source: String::new(),
             error,
         }
@@ -334,7 +341,7 @@ impl Sdd {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        if hash != CACHE_SHA && hash != NEW_SHA {
+        if hash != CACHE_SHA && hash != MEASUREMENTS_SHA && hash != GUIDANCE_SHA {
             return Err("Invalid or outdated library. Reimport SDD 169.".into());
         }
         let value: Self = serde_json::from_slice(data).map_err(|e| e.to_string())?;
@@ -349,7 +356,8 @@ impl Sdd {
     #[uniffi::constructor]
     pub fn import_installer(path: String) -> Self {
         match load(Path::new(&path)) {
-            Ok((entries, tables)) => Self {
+            Ok((entries, tables, guidance)) => Self {
+                guidance,
                 tables,
                 source: SHA.to_string(),
                 entries,
@@ -413,6 +421,7 @@ mod tests {
             source: String::new(),
             entries,
             tables: Tables::default(),
+            guidance: Guidance::default(),
             error: String::new(),
         };
         assert_eq!(
@@ -461,6 +470,11 @@ mod tests {
         let mut loaded = Sdd::from_bytes(&encoded).unwrap();
         assert!(loaded.export_index() == encoded);
         measurements::verify(&loaded);
+        assert!(loaded.has_guidance());
+        guidance::verify(&loaded);
+        loaded.guidance = Guidance::default();
+        let old = Sdd::from_bytes(&loaded.export_index()).unwrap();
+        assert!(!old.has_guidance() && old.has_measurements());
         loaded.tables = Tables::default();
         let legacy = Sdd::from_bytes(&loaded.export_index()).unwrap();
         assert!(!legacy.has_measurements());

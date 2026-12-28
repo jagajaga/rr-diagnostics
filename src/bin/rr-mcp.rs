@@ -13,6 +13,8 @@ macro_rules! params {
  struct $name{$($f:$t),*}
  }
 }
+params!(GuidanceQuery{year:u16,engine:String,query:String,module:Option<String>,offset:usize});
+const GUIDANCE_NOTE: &str = "Candidate references only. Verify the reporting module, suffix, symptom, equipment and session requirements. Linked means the ID appears in the English catalogue. No procedure, authorization or confirmed cause.";
 params!(Vin { vin: String });
 params!(Measurements{year:u16,engine:String,query:String,source:Option<String>,l322_only:Option<bool>,offset:usize});
 params!(Plot {
@@ -114,7 +116,16 @@ impl Diagnostics {
                                 .strip_prefix(&f.code)
                                 .is_some_and(|tail| tail.starts_with('-'))
                     });
-                    records.push(json!({"code":f.code,"total":matches.len(),"candidates":matches.iter().take(8).collect::<Vec<_>>()}));
+                    let mut record = json!({"code":f.code,"total":matches.len(),"candidates":matches.iter().take(8).collect::<Vec<_>>()});
+                    if db.has_guidance() {
+                        let mut rows =
+                            db.pinpoints(profile.year, profile.engine.clone(), f.code.clone());
+                        rows.retain(|p| p.code == f.code);
+                        record["pinpoint_total"] = json!(rows.len());
+                        record["pinpoints"] = json!(rows.iter().take(8).collect::<Vec<_>>());
+                        result["pinpoint_note"] = json!(GUIDANCE_NOTE);
+                    }
+                    records.push(record);
                     if records.len() == 25 {
                         break;
                     }
@@ -127,6 +138,29 @@ impl Diagnostics {
 }
 #[tool_router]
 impl Diagnostics {
+    #[tool(
+        description = "Look up SDD symptom and pinpoint test references by fault or module prefix, optionally filtered by exact module. Use a full fault suffix for a subtype-specific match. Unknown conditions remain unresolved. No test execution.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_pinpoints(&self, Parameters(p): Parameters<GuidanceQuery>) -> Result<String, String> {
+        let db = self
+            .sdd
+            .as_deref()
+            .filter(|d| d.has_guidance())
+            .ok_or("Reimport SDD 169 and enable library sharing.")?;
+        if p.year < 2004
+            || !profiles()
+                .iter()
+                .any(|v| v.year == p.year && v.engine == p.engine)
+        {
+            return Err("No SDD group for this profile".into());
+        }
+        let mut rows = db.pinpoints(p.year, p.engine, p.query);
+        if let Some(module) = p.module {
+            rows.retain(|x| x.module.eq_ignore_ascii_case(module.trim()));
+        }
+        Ok(json!({"breakpoint_note":breakpoint_note(p.year),"note":GUIDANCE_NOTE,"total":rows.len(),"entries":rows.iter().skip(p.offset).take(50).collect::<Vec<_>>()}).to_string())
+    }
     #[tool(
         description = "Search the shared SDD measurement library by name, module or hex DID prefix. Supply query as empty for all. Set l322_only to true to exclude general and module-only definitions. Optional exact source from diagnose_session limits results to matching recorded 62 responses. Up to 50 entries per page. Never use as a list of supported commands.",
         annotations(read_only_hint = true)
@@ -182,7 +216,7 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn coverage(&self) -> String {
-        json!({"scope":SCOPE,"profiles":profiles(),"operator_capture":self.capture.is_some(),"raw_can":self.raw,"sdd169":self.sdd.is_some(),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
+        json!({"scope":SCOPE,"profiles":profiles(),"operator_capture":self.capture.is_some(),"raw_can":self.raw,"sdd169":self.sdd.is_some(),"pinpoint_library":self.sdd.as_ref().is_some_and(|db|db.has_guidance()),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
     }
 
     #[tool(
