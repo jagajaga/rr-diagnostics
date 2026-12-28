@@ -117,6 +117,10 @@ struct Change: Identifiable {
   @Published var usb = "Scan to list USB hardware on this Mac."
   @Published var adapterActive = false
   @Published var unsavedLog: String?
+  @Published var showMeasurements = false
+  @Published var measureRecorded = false
+  @Published var specificFields = false
+  @Published var captureRevision = UUID()
   @Published var query = ""
   @Published var sdd: Sdd?
   @Published var importing = false
@@ -147,7 +151,7 @@ struct Change: Identifiable {
     guard !importing else { return }
     let panel = NSOpenPanel()
     panel.title = "Choose your licensed copy of SDD_169.00.001_FULL.exe"
-    panel.prompt = "Import fault data"
+    panel.prompt = "Import SDD data"
     guard panel.runModal() == .OK, let url = panel.url else { return }
     importing = true
     let dest = libraryURL
@@ -325,6 +329,7 @@ struct Change: Identifiable {
     unsavedLog = log
     input = url?.lastPathComponent ?? (rawMode ? "Raw CAN · unsaved" : "Responses · unsaved")
     capture = result
+    captureRevision = UUID()
   }
   func scan() {
     busy = true

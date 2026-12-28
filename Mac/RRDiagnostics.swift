@@ -8,13 +8,33 @@ import SwiftUI
     }
     // A build account without an Aqua login cannot present a foreground window.
     _ = NSApplication.shared
-    let session = Session()
+    let session = Session(loadLibrary: false)
     guard let url = Bundle.main.url(forResource: "sample", withExtension: "log"),
       let text = try? String(contentsOf: url, encoding: .utf8),
       analyze(log: text).responders.count == 3,
       session.live.modules.count == 6,
       Bundle.main.url(forResource: "RRDiagnostics", withExtension: "icns") != nil
     else { exit(1) }
+    if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
+      let db = Sdd.open(path: path)
+      guard db.hasMeasurements() else { exit(1) }
+      let test = analyze(log: "(0.1) can0 701#056205040064\n(0.2) can0 701#0562050400C8")
+      let fields = db.observedMeasurements(
+        year: 2008, engine: "3.6 TDV8", source: "can0 701", raw: false, packets: test.packets)
+      guard let m = fields.first(where: { $0.group == "MY07" && $0.module == "PCM" }),
+        db.measurementSeries(
+          year: 2008, engine: "3.6 TDV8", key: m.key, source: "can0 701", raw: false,
+          packets: test.packets
+        ).map({ $0.value }) == [36, 72]
+      else { exit(1) }
+      session.sdd = db
+      session.adopt(test, rawMode: false, synthetic: true)
+      session.showMeasurements = true
+      session.measureRecorded = true
+      session.specificFields = true
+      session.page = .library
+      print("SDD · packaged synthetic TDV8 conversion verified")
+    }
     for width in [960, 1380] {
       let host = NSHostingView(rootView: Desk(s: session).frame(width: CGFloat(width), height: 720))
       let window = NSWindow(

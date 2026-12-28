@@ -1,6 +1,9 @@
-//! Private, offline SDD 169 English fault library. No installer code is executed.
-//! Only the exact verified distribution and its read-only help group are supported.
+//! Private, offline SDD 169 English fault and measurement library. No installer code is executed.
+//! Only the exact verified distribution and its read-only data tables are supported.
+mod measurements;
 use flate2::read::DeflateDecoder;
+use measurements::Tables;
+pub use measurements::{Measurement, MeasurementPoint};
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,6 +18,7 @@ const SIZE: u64 = 3_497_211_865;
 const SHA: &str = "b56b0d8426f532f3c217d3d481aa97a218c0b902c77b986fedf561df3ef48cb8";
 // Deterministic sorted export from the independently checked 169 build.
 const CACHE_SHA: &str = "6c95deb177eda8296788a287aa90dc58894711b8b20c4602f55cbe8e0b620661";
+const NEW_SHA: &str = "5cf576ee66c346129cc2fbb0bee1662afb5a830c94cfb5abb5eaf48806686663";
 const MAX_CACHE: u64 = 48 * 1024 * 1024;
 const EXPECTED: usize = 11524;
 const HELP: std::ops::RangeInclusive<usize> = 11646..=17816;
@@ -32,6 +36,8 @@ pub struct Definition {
 pub struct Sdd {
     source: String,
     entries: Vec<Definition>,
+    #[serde(default, skip_serializing_if = "Tables::empty")]
+    tables: Tables,
     #[serde(skip)]
     error: String,
 }
@@ -74,7 +80,7 @@ fn inflate(blocks: &[u8], size: usize) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
-fn load(path: &Path) -> Result<Vec<Definition>, String> {
+fn load(path: &Path) -> Result<(Vec<Definition>, Tables), String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() != SIZE {
@@ -98,36 +104,13 @@ fn load(path: &Path) -> Result<Vec<Definition>, String> {
     {
         return Err("Installer SHA-256 mismatch. No data imported.".into());
     }
-    // Offsets verified from the UTF-16 Disk1 file records and data1.hdr table.
-    const TABLE: u64 = 11765800 + 0x200 + 0x51e35 + 0x4e08;
-    const DATA2: u64 = 27918041;
-    let descriptors = read_exact_at(
-        &mut f,
-        TABLE + (*HELP.start() * 87) as u64,
-        HELP.count() * 87,
-    )?;
     let mut entries = Vec::new();
-    for (index, d) in HELP.zip(descriptors.chunks_exact(87)) {
-        let field = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap());
-        let (size, n, pos) = (field(2), field(10), field(18));
-        if d[..2] != [4, 0]
-            || d[85..] != [2, 0]
-            || d[62..64] != 1947u16.to_le_bytes()
-            || size > 8_388_608
-            || n > 8_388_608
-            || pos > 3_465_227_656 - n
-        {
-            return Err(format!("Unexpected help descriptor {index}"));
-        }
-        let bytes = inflate(
-            &read_exact_at(&mut f, DATA2 + pos, n as usize)?,
-            size as usize,
-        )?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| format!("Invalid UTF-8 at {index}"))?;
+    archive(&mut f, HELP, 1947, |index, text| {
         if text.contains("L322") {
             parse_help(text, &mut entries).map_err(|e| format!("Help entry {index} · {e}"))?;
         }
-    }
+        Ok(())
+    })?;
     entries.sort_by(|a, b| {
         (&a.code, &a.module, &a.group, &a.engine).cmp(&(&b.code, &b.module, &b.group, &b.engine))
     });
@@ -137,7 +120,40 @@ fn load(path: &Path) -> Result<Vec<Definition>, String> {
             entries.len()
         ));
     }
-    Ok(entries)
+    Ok((entries, Tables::read(&mut f)?))
+}
+
+fn archive(
+    f: &mut File,
+    range: std::ops::RangeInclusive<usize>,
+    directory: u16,
+    mut process: impl FnMut(usize, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    // Offsets verified from the UTF-16 Disk1 file records and data1.hdr table.
+    const TABLE: u64 = 11765800 + 0x200 + 0x51e35 + 0x4e08;
+    const DATA2: u64 = 27918041;
+    let descriptors = read_exact_at(
+        f,
+        TABLE + (*range.start() * 87) as u64,
+        range.clone().count() * 87,
+    )?;
+    for (index, d) in range.zip(descriptors.chunks_exact(87)) {
+        let field = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap());
+        let (size, n, pos) = (field(2), field(10), field(18));
+        if d[..2] != [4, 0]
+            || d[85..] != [2, 0]
+            || d[62..64] != directory.to_le_bytes()
+            || size > 8_388_608
+            || n > 8_388_608
+            || pos > 3_465_227_656 - n
+        {
+            return Err(format!("Unexpected data descriptor {index}"));
+        }
+        let bytes = inflate(&read_exact_at(f, DATA2 + pos, n as usize)?, size as usize)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| format!("Invalid UTF-8 at {index}"))?;
+        process(index, text)?;
+    }
+    Ok(())
 }
 fn qualification<'a>(n: Node<'a, '_>) -> Option<(&'a str, &'a str)> {
     if n.attribute("model") != Some("L322") {
@@ -297,6 +313,7 @@ impl Sdd {
     fn invalid(error: String) -> Self {
         Self {
             entries: vec![],
+            tables: Tables::default(),
             source: String::new(),
             error,
         }
@@ -305,12 +322,11 @@ impl Sdd {
         if data.len() > MAX_CACHE as usize {
             return Err("Library too large".into());
         }
-        if Sha256::digest(data)
+        let hash = Sha256::digest(data)
             .iter()
             .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-            != CACHE_SHA
-        {
+            .collect::<String>();
+        if hash != CACHE_SHA && hash != NEW_SHA {
             return Err("Invalid or outdated library. Reimport SDD 169.".into());
         }
         let value: Self = serde_json::from_slice(data).map_err(|e| e.to_string())?;
@@ -325,7 +341,8 @@ impl Sdd {
     #[uniffi::constructor]
     pub fn import_installer(path: String) -> Self {
         match load(Path::new(&path)) {
-            Ok(entries) => Self {
+            Ok((entries, tables)) => Self {
+                tables,
                 source: SHA.to_string(),
                 entries,
                 error: String::new(),
@@ -387,6 +404,7 @@ mod tests {
         let db = Sdd {
             source: String::new(),
             entries,
+            tables: Tables::default(),
             error: String::new(),
         };
         assert_eq!(
@@ -425,7 +443,23 @@ mod tests {
                 .filter(|e| !e.possible_causes.is_empty())
                 .count()
         );
-        assert!(Sdd::from_bytes(&encoded).is_ok());
+        println!(
+            "index digest {}",
+            Sha256::digest(&encoded)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let mut loaded = Sdd::from_bytes(&encoded).unwrap();
+        assert!(loaded.export_index() == encoded);
+        measurements::verify(&loaded);
+        loaded.tables = Tables::default();
+        let legacy = Sdd::from_bytes(&loaded.export_index()).unwrap();
+        assert!(!legacy.has_measurements());
+        assert_eq!(
+            legacy.search(2008, "3.6 TDV8".into(), "".into()).len(),
+            2337
+        );
         let mut modified = encoded.clone();
         modified[500] ^= 1;
         assert!(Sdd::from_bytes(&modified).is_err());

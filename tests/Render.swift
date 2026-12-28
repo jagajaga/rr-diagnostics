@@ -53,7 +53,8 @@ import SwiftUI
     s.usb = usbInventory()
     s.vin = "SALLMAM738A123456"
     for w in [960, 1380] {
-      for (idx, p) in (Page.allCases + [.adapter, .reader, .adapter, .adapter, .reader])
+      for (idx, p)
+        in (Page.allCases + [.adapter, .reader, .adapter, .adapter, .reader, .library, .library])
         .enumerated()
       {
         let demo = idx >= Page.allCases.count
@@ -71,7 +72,10 @@ import SwiftUI
           s.unsavedLog = nil
           s.usb = "No USB devices reported."
         }
-        if idx == 12 {
+        s.showMeasurements = idx >= 13
+        s.measureRecorded = idx == 13
+        s.specificFields = idx == 14
+        if idx >= 12 {
           let path = ProcessInfo.processInfo.environment["RR_2010_CSV"]
           let raw =
             try path.map { try String(contentsOfFile: $0, encoding: .utf8) }
@@ -80,6 +84,22 @@ import SwiftUI
             inspectLog(log: raw, raw: true), rawMode: true,
             url: URL(fileURLWithPath: path ?? "synthetic.csv"), synthetic: path == nil)
           precondition(s.capture?.sequenceGaps == (path == nil ? 1 : 45))
+          if idx == 13, path != nil, let db = s.sdd {
+            s.profile = s.options.first { $0.year == 2010 && $0.engine == "3.6 TDV8" }!
+            s.selectedSource = "csv0 0000073B"
+            let frames = s.capture!.packets.filter { $0.source == s.selectedSource }
+            let found = db.observedMeasurements(
+              year: 2010, engine: s.profile.engine, source: s.selectedSource, raw: true,
+              packets: frames)
+            precondition(found.count == 12 && found.filter { !$0.warning.isEmpty }.count == 1)
+            precondition(
+              db.measurementSeries(
+                year: 2010, engine: s.profile.engine, key: found[0].key, source: s.selectedSource,
+                raw: true, packets: frames
+              ).count == 128)
+          } else {
+            s.profile = s.options.first { $0.year == 2008 && $0.engine == "3.6 TDV8" }!
+          }
         }
         if p == .reader { s.query = "P132B" }
         let host = NSHostingView(

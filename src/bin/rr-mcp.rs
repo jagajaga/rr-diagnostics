@@ -14,6 +14,15 @@ macro_rules! params {
  }
 }
 params!(Vin { vin: String });
+params!(Measurements{year:u16,engine:String,query:String,source:Option<String>,l322_only:Option<bool>,offset:usize});
+params!(Plot {
+    year: u16,
+    engine: String,
+    source: String,
+    key: u32,
+    offset: usize
+});
+const MEASUREMENT_NOTE: &str = "Candidate SDD snapshot layouts. Check source, ECU, profile, unit and request independently. Blank group means no L322-specific restriction. A raw single frame can be a broadcast. Null value means raw counts only.";
 params!(Source{source:Option<String>,offset:usize});
 params!(Extract {
     field: Field,
@@ -53,6 +62,31 @@ fn short_log(log: String) -> Result<Analysis, String> {
     Ok(analyze(log))
 }
 impl Diagnostics {
+    fn measurement_db(&self, year: u16, engine: &str, recorded: bool) -> Result<&Sdd, String> {
+        let db = self
+            .sdd
+            .as_deref()
+            .filter(|x| x.has_measurements())
+            .ok_or("Import SDD 169 with measurements and explicitly enable library sharing.")?;
+        if year < 2005
+            || !profiles()
+                .iter()
+                .any(|p| p.year == year && p.engine == engine)
+        {
+            return Err("No SDD group for this profile".into());
+        }
+        if recorded {
+            let a = self.capture.as_ref().ok_or("No operator-selected log")?;
+            if !a.vins.is_empty()
+                && (a.vins.len() != 1
+                    || !identify(a.vins[0].clone())
+                        .is_some_and(|p| p.year == year && p.engine == engine))
+            {
+                return Err("Ambiguous, unknown or mismatched capture VIN".into());
+            }
+        }
+        Ok(db)
+    }
     fn report(&self, a: &Analysis) -> String {
         let mut result = summary(a);
         if let Some(db) = &self.sdd {
@@ -90,6 +124,49 @@ impl Diagnostics {
 #[tool_router]
 impl Diagnostics {
     #[tool(
+        description = "Search the shared SDD measurement library by name, module or hex DID prefix. Supply query as empty for all. Set l322_only to true to exclude general and module-only definitions. Optional exact source from diagnose_session limits results to matching recorded 62 responses. Up to 50 entries per page. Never use as a list of supported commands.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_measurements(&self, Parameters(p): Parameters<Measurements>) -> Result<String, String> {
+        let db = self.measurement_db(p.year, &p.engine, p.source.is_some())?;
+        let mut fields = db.fields(p.year, &p.engine, &p.query);
+        if p.l322_only.unwrap_or(false) {
+            fields.retain(|f| !f.group.is_empty());
+        }
+        if let Some(source) = &p.source {
+            let capture = self.capture.as_ref().ok_or("No operator-selected log")?;
+            let found: BTreeSet<_> = db
+                .observed(p.year, &p.engine, source, self.raw, &capture.packets)
+                .iter()
+                .map(|m| m.key)
+                .collect();
+            fields.retain(|m| found.contains(&m.key))
+        }
+        Ok(json!({"total":fields.len(),"source":p.source,"note":MEASUREMENT_NOTE,"entries":fields.iter().skip(p.offset).take(50).collect::<Vec<_>>(), "capture_incomplete":p.source.is_some() && self.capture.as_ref().is_some_and(|a|a.damaged>0 || a.truncated || a.sequence_gaps>0)}).to_string())
+    }
+    #[tool(
+        description = "Extract time, raw counts, converted value and state for one recorded SDD candidate. Use the same year, engine, exact source and numeric key returned by list_measurements. Up to 500 points per page. No commands.",
+        annotations(read_only_hint = true)
+    )]
+    fn measurement_series(&self, Parameters(p): Parameters<Plot>) -> Result<String, String> {
+        let db = self.measurement_db(p.year, &p.engine, true)?;
+        let capture = self.capture.as_ref().ok_or("No operator-selected log")?;
+        let m = db
+            .observed(p.year, &p.engine, &p.source, self.raw, &capture.packets)
+            .into_iter()
+            .find(|m| m.key == p.key)
+            .ok_or("No matching measurement for this profile and source")?;
+        let series = db.series(
+            p.year,
+            &p.engine,
+            p.key,
+            &p.source,
+            self.raw,
+            &capture.packets,
+        );
+        Ok(json!({"total":series.len(),"source":p.source,"field":m,"note":MEASUREMENT_NOTE,"capture_incomplete":capture.damaged>0 || capture.truncated || capture.sequence_gaps>0,"points":series.iter().skip(p.offset).take(500).collect::<Vec<_>>()}).to_string())
+    }
+    #[tool(
         description = "Discover candidate signals by comparing four independent off/on raw candump logs. At least three samples per bus, ID and length in every log. Correlation only.",
         annotations(read_only_hint = true)
     )]
@@ -101,7 +178,7 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn coverage(&self) -> String {
-        json!({"scope":SCOPE,"profiles":profiles(),"operator_capture":self.capture.is_some(),"raw_can":self.raw,"sdd169":self.sdd.is_some(),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
+        json!({"scope":SCOPE,"profiles":profiles(),"operator_capture":self.capture.is_some(),"raw_can":self.raw,"sdd169":self.sdd.is_some(),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
     }
 
     #[tool(

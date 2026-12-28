@@ -9,6 +9,8 @@ After importing SDD 169 in **Code index**, enable **Allow lookups in the importe
 
 `coverage` reports `sdd169`. With it enabled, `lookup_code` adds up to 50 matching definitions by module or code prefix under `sdd_matches`, separate from workshop references. With exactly one recognized VIN, `diagnose_session` and `analyze_capture` add candidate definitions for the first 25 distinct codes, up to eight matches per code. Check ECU and subtype before reasoning from possible causes. Raw logger CSV reports sequence discontinuities in `sequence_gaps` and `read_events`.
 
+For measurements, check `coverage.measurement_library`. If false, reimport the installer in the current app, enable library sharing and restart the helper. Select the profile and first search with `l322_only` enabled. Broader results can refer to other vehicles. A missing module or year condition means SDD did not narrow that field by that condition. A field key is local to this library version. Never convert it into a vehicle request.
+
 For a USB capture, first select **View and save capture** and **Save CAN log**. The server sees received data only. It cannot initiate a USB operation. In `diagnose_session`, `obd_last_reported_counts` includes only categories with decoded replies. An absent category is unknown. A zero is an explicit reported count.
 
 **Test server** checks the bundled helper with an actual MCP initialization and tool listing. It does not confirm that an external client is running. Codex setup uses the [Codex CLI](https://developers.openai.com/codex/mcp/). For the other clients, setup updates only the named server entry in the standard user JSON file. Settings with comments or symbolic links require manual setup. Close the client before updating its settings.
@@ -49,6 +51,8 @@ A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Reso
 | analyze_capture | log as inline UTF-8 response data up to 256 KiB |
 | compare_scans | before and after logs, with changed fault records and responder coverage |
 | lookup_code | year, engine as listed by coverage, and prefix |
+| list_measurements | year, engine, query and offset. Optional l322_only excludes broader tables. Optional source selects matching recorded 62 replies. Up to 50 fields. |
+| measurement_series | year, engine, source, key from list_measurements and offset. Up to 500 points with time, raw counts, value and state. Null values indicate unverified scaling or interpretation. |
 | inspect_packets | offset, optional source. Up to 50 records with timestamps, length, first 128 payload bytes and available interpretation |
 | extract_field | offset and field definition. Returns up to 500 time and value pairs. Always a hypothesis. |
 | compare_series | reference and observed arrays of 2 to 10,000 aligned measurements in the same units. Returns delta statistics. |

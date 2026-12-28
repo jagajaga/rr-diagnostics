@@ -164,6 +164,7 @@ struct Desk: View {
                 if let code = m.codes.first {
                   Button {
                     s.query = code
+                    s.showMeasurements = false
                     s.page = .library
                   } label: {
                     Text(code).tagText(amber)
@@ -384,6 +385,7 @@ struct Desk: View {
                   }
                   Button("Look up") {
                     s.query = f.code
+                    s.showMeasurements = false
                     s.page = .library
                   }
                 }
@@ -421,13 +423,34 @@ struct Desk: View {
     }.card()
   }
   var library: some View {
+    VStack(alignment: .leading, spacing: 15) {
+      if let db = s.sdd, db.hasMeasurements() {
+        HStack {
+          Picker("Library", selection: $s.showMeasurements) {
+            Text("Fault codes").tag(false)
+            Text("Measurements").tag(true)
+          }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 300)
+          if s.showMeasurements {
+            Spacer()
+            Toggle("L322 only", isOn: $s.specificFields)
+          }
+        }
+        if s.showMeasurements { RecordedMeasurements(s: s, db: db) } else { faults }
+      } else {
+        faults
+      }
+    }
+  }
+  var faults: some View {
     let rows = s.sdd?.search(year: s.profile.year, engine: s.profile.engine, query: s.query) ?? []
     return VStack(alignment: .leading, spacing: 15) {
       VStack(alignment: .leading, spacing: 10) {
         HStack {
           Label("SDD 169  /  L322", systemImage: "books.vertical").font(.headline)
           Spacer()
-          if s.sdd != nil {
+          if let db = s.sdd, !db.hasMeasurements() && !s.importing {
+            Button("Reimport to add measurements…") { s.selectInstaller() }
+          } else if s.sdd != nil && !s.importing {
             Text("IMPORTED").tagText()
           } else if s.importing {
             ProgressView().controlSize(.small)
@@ -441,7 +464,7 @@ struct Desk: View {
         }
         Text(
           s.sdd == nil
-            ? "Select your licensed SDD_169.00.001_FULL.exe to index English fault descriptions locally. The installer will never run."
+            ? "Select your licensed SDD_169.00.001_FULL.exe to index English fault and measurement data locally. The installer will never run."
             : (s.profile.year < 2005
               ? "No year group mapped for this profile. Check the vehicle build date and workshop documentation."
               : "Filtered by year group and engine family. Confirm the responding module and fault suffix before using a match.")
@@ -648,6 +671,13 @@ struct Explorer: View {
             }
           }
           Spacer()
+          if s.sdd?.hasMeasurements() == true {
+            Button("SDD fields") {
+              s.showMeasurements = true
+              s.measureRecorded = true
+              s.page = .library
+            }
+          }
           Button("Export CSV") {
             s.save(
               (["time,value"] + series.map { "\($0.time),\($0.value)" }).joined(separator: "\n"),

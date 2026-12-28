@@ -257,7 +257,7 @@ struct ConnectionView: View {
           + " the rr-diagnostics entry in \(client.rawValue). "
           + (!removing && sharing ? "The selected file will be read at every startup. " : "")
           + (!removing && shareSDD
-            ? "The AI provider may receive fault descriptions and possible causes. Share only if authorized."
+            ? "The AI provider may receive fault and measurement data. Share only if authorized."
             : ""))
     }.onChange(of: client) { _, _ in status = "" }.onChange(of: shareSDD) { _, _ in status = "" }
       .onChange(of: sharing) { _, _ in status = "" }

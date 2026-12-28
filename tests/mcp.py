@@ -43,12 +43,29 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==12 and all(x['annotations']['readOnlyHint'] for x in tools)
+    assert len(tools)==14 and all(x['annotations']['readOnlyHint'] for x in tools)
     assert json.loads(call('coverage'))['operator_capture']
     assert json.loads(call('coverage'))['sdd169'] == bool(index)
     assert 'sdd_candidates' not in json.loads(call('diagnose_session'))
     assert json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B-22'))['sdd_total'] == int(bool(index))
+    profile = dict(year=2008, engine='3.6 TDV8', offset=0)
+    assert json.loads(call('coverage'))['measurement_library']==bool(index)
+    if not index:
+        rejected('list_measurements',**profile,query='')
     if index:
+        matches = json.loads(call('list_measurements',**profile,query=''))
+        assert matches['total']==6426 and len(matches['entries'])==50
+        specific=json.loads(call('list_measurements',**profile,query='',l322_only=True))
+        assert specific['total']==52 and all(x['group']=='MY07' for x in specific['entries'])
+        for year, engine, subtype in [(2010,'3.6 TDV8','3.6L'),(2011,'4.4 TDV8','4.4L')]:
+            subset=[]
+            for offset in range(0,150,50):
+                subset.extend(json.loads(call('list_measurements',year=year,engine=engine,offset=offset,query='',l322_only=True))['entries'])
+            assert len(subset)==55+17+20 and [x['subtype'] for x in subset if x['subtype']]==[subtype]*20
+        pcm = json.loads(call('list_measurements',**profile,query='0504'))
+        assert any(x['group']=='MY07' and x['engine']=='V8DIESEL' and x['unit']=='kg/h' for x in pcm['entries'])
+        rejected('measurement_series',**profile,key=0,source='can0 7E8')
+        rejected('list_measurements',**profile,query='',source='can0 7E8')
         hit = json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B-22'))['sdd_matches'][0]
         assert hit['module']=='PCM' and len(hit['possible_causes'])==5
         assert json.loads(call('lookup_code',year=2008,engine='4.2 V8 SC',prefix='P132B-22'))['sdd_total']==0
@@ -90,7 +107,7 @@ finally:
         raise
 
 if os.getenv('RR_2010_CSV'):
-    with subprocess.Popen([helper, '--raw', os.environ['RR_2010_CSV']], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    with subprocess.Popen([helper, '--raw', os.environ['RR_2010_CSV']] + (['--sdd', index] if index else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
         rpc('notifications/initialized',{},True)
         sample = json.loads(call('diagnose_session'))
@@ -98,4 +115,19 @@ if os.getenv('RR_2010_CSV'):
         assert sample['packet_count']==51695 and sample['fault_count']==sample['responder_count']==0
         assert json.loads(call('inspect_packets',source="csv0 0000073B",offset=380))['total']==382
         assert "sequence discontinuity" in call('read_events',offset=0)
+        if index:
+            source=dict(year=2010,engine='3.6 TDV8',source='csv0 0000073B',offset=0)
+            fields=json.loads(call('list_measurements',**source,query=''))
+            assert fields['total']==12 and fields['capture_incomplete']
+            assert all(x['group']=='' and x['identifier']=='9A06' for x in fields['entries'])
+            disputed=next(x for x in fields['entries'] if x['warning'].startswith('Disputed'))
+            result=json.loads(call('measurement_series',**source,key=disputed['key']))
+            assert result['total']==128 and result['capture_incomplete']
+            assert all(p['state']==p['value']==None for p in result['points'])
+            assert sum(p['raw'] for p in result['points'])==93
+            other=next(x for x in fields['entries'] if x['start']==0 and x['shift']==4)
+            second=json.loads(call('measurement_series',**source,key=other['key']))
+            assert len(second['points'])==128 and all(x['state'] for x in second['points'])
+            assert sum(a['raw']!=b['raw'] for a,b in zip(result['points'],second['points']))==28
+            print('SDD measurements matched 128 frames and preserved 28 disagreements')
         print("2010 L322 raw capture passed")

@@ -11,6 +11,7 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 | Identity | Two catalogue VIN layouts, 2002–12 model-year profiles | Actual build sheet, market variations, verified VIN request |
 | Mongoose | USB inventory, endpoint descriptors, experimental 18E1:0104 handshake and board check, direct USB replay and virtual macOS CDC peer in tests | Target hardware revision, firmware, USB transport, wiring and independently verified read-only traffic |
 | HS/MS CAN | Separate log interfaces, experimental 11/29-bit JLR recording and fixed UDS probes on 6/14 and 3/11, offline 2010 MS-CAN capture | Physical verification, MS-CAN routing and manufacturer addressing |
+| Recorded measurements | Optional SDD 169 snapshot layouts, plots and CSV from recorded responses, model-specific filter, 2010 raw frame comparison | Verified source-to-module mapping, live read capability, paired workshop measurements |
 | ECM | Experimental two-address OBD reads on an isolated bench, generic response parsing, optional L322 fault help, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, freeze frames, verified live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
 | Twin turbos | Related-model references, generic signal comparisons on supplied samples | Native actuator feedback, sweep, calibration, boost control, ECU tuning |
 | Suspension | Five bulletin references, simulated offsets and compressor | Real sensor values, operating conditions, calibration and rollback |

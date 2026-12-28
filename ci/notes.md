@@ -2,6 +2,6 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-Import English L322 fault help locally from your licensed SDD 169.00.001 installer. Share lookups with MCP by separate opt-in. The release contains no installer or extracted JLR library. Raw CAN supports logger CSV with sequence gap reporting.
+Import fault help and snapshot measurements from your authorized SDD 169.00.001 installer. Reimport a v0.3.4 library once for measurements. Search by vehicle group, inspect plots and export recorded values. MCP now has 14 tools including optional measurement lookup and series extraction. The release contains no installer or extracted JLR library. Raw CAN supports logger CSV with sequence gap reporting.
 
 Direct USB and macOS USB serial, both CAN routes, VIN discovery and fault reads remain experimental. Tests used replay, a virtual serial port and offline data. No physical adapter or L322 validation, full module scan, ECU writes or tuning. [Isolated bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).

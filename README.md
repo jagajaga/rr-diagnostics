@@ -12,11 +12,17 @@ Native macOS capture reader, experimental MongoosePro JLR driver, MCP server and
 
 On Apple Silicon with macOS 14 or newer, expand RRDiagnostics-arm64.zip and drag RRDiagnostics.app into Applications. This build has an ad hoc signature and no Apple notarization. Gatekeeper may block downloaded copies. Building from reviewed source is an option. No background service, kernel extension or Windows runtime is needed.
 
-## Add the local JLR fault library
+## Add the local JLR library
 
 In **Code index**, choose **Import installer** and select your authorized copy of [SDD_169.00.001_FULL.exe](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe) from [JLR](https://topix.jaguar.jlrext.com/topix/ui/mylinks). The app checks the full file hash without launching the installer. It saves a private English index at `~/Library/Application Support/RRDiagnostics/SDD169.json`. To remove it, turn off library sharing in connected clients, quit the app and clients, and delete that file.
 
 Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 candidate records before checking equipment. Expand possible causes where available. Always verify the module, fault suffix and actual build. The separate workshop references include related models. There is no SDD mapping for 2002–04 in the app. See [the full research report](reports/L322%20diagnostic%20evidence%20and%20gaps.md).
+
+### Explore measurements
+
+If you imported fault help in v0.3.4, choose **Reimport to add measurements** once. Older caches still work for faults. In **Code index → Measurements**, select **L322 only** for fields explicitly qualified for your selected model group and engine family. The 2008 3.6 TDV8 has 52 such candidates, including 15 specific to V8 diesel. Leaving the filter off includes 6,374 broader references. A table match cannot establish that an ECU supports a particular request.
+
+For a recording, choose a source in **Session**, then **SDD fields** in **Signal explorer**. Review the matching identifier, source, byte layout and module. Select a field to plot the recorded samples and export their timestamps, raw counts and calculated values to CSV. Uncertain conversions have no calculated value. Check the [interpretation limits](TECHNICAL.md#recorded-measurements) before drawing conclusions.
 
 ## Investigate a capture
 
@@ -56,7 +62,7 @@ On an Apple Silicon Mac with Xcode, a recent stable Rust toolchain supporting ed
 ./build.sh
 cargo test --locked --test reader
 cargo test --locked --lib mongoose::
-cargo test --locked --lib sdd::tests
+cargo test --locked --lib sdd::
 cargo test --locked --lib wire::tests
 ./check-ui.sh
 ./verify.sh
