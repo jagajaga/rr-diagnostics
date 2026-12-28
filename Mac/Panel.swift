@@ -67,7 +67,7 @@ struct Desk: View {
           case .reader: reader
           case .explore: Explorer(s: s)
           case .library: library
-          case .assistant: assistant
+          case .assistant: ConnectionView(s: s)
           case .adapter: adapter
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -414,34 +414,6 @@ struct Desk: View {
             Divider()
           }
         }
-      }
-    }
-  }
-  var assistant: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        VStack(alignment: .leading, spacing: 12) {
-          Text("Connect a local MCP client").font(.title3.bold())
-          Text(
-            "Copy a server configuration for your AI client. Choose a log to share its decoded readings and VINs on each launch. Remove the file argument and restart to stop sharing."
-          ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          HStack {
-            Button("Copy configuration") { s.copyConfiguration(withFile: false) }
-            Button("Response log…") { s.copyConfiguration(withFile: true) }
-            Button("Raw CAN…") { s.copyConfiguration(withFile: true, rawMode: true) }
-          }
-          Text("Offline analysis only. No live ECU access or writes.").foregroundStyle(amber)
-        }.card()
-        VStack(alignment: .leading, spacing: 14) {
-          Text("Session access").font(.headline)
-          Text(
-            "The client starts a local process. It reads only the file selected in the configuration, independently of the session displayed here. Use diagnose_session for a summary, inspect_packets for evidence and extract_field to test a signal definition."
-          ).fixedSize(horizontal: false, vertical: true).lineSpacing(3)
-          Link(
-            "Sources and coverage ↗",
-            destination: URL(
-              string: "https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md")!)
-        }.card()
       }
     }
   }

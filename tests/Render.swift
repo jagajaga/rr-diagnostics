@@ -3,6 +3,7 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    try testConnection()
     let s = Session()
     print(usbInventory())
     precondition(s.live.modules[0].name == "3.6 TDV8")

@@ -1,6 +1,17 @@
 # Connecting an AI client
 
-RR Diagnostics includes a local stdio server built with the [official Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk). Install the app before copying its configuration. Choose **AI connection → Copy configuration** or **Response log…** or **Raw CAN…** for a specific file. Merge the entry into a compatible local client's settings and restart the connection. For clients that use a command and argument list directly, use the same fields.
+1. Move RRDiagnostics.app into Applications. Open **AI connection** and select Codex, Cursor, Claude Desktop or VS Code.
+2. To include a vehicle file, first open it in **Session**, then enable **Share this session on launch** in AI connection. Sharing defaults to off. This stores a file path in the client configuration. Each launch reopens the path even after you switch sessions in the app.
+3. Choose **Set up** and confirm. Restart the client. Ask it to call `coverage`, then `diagnose_session` if you shared a file.
+4. To stop sharing, run setup again with sharing off or choose **Remove**. Restart the client. The toggle controls the next setup, not existing installations.
+
+**Test server** checks the bundled helper with an actual MCP initialization and tool listing. It does not confirm that an external client is running. Codex setup uses the [Codex CLI](https://developers.openai.com/codex/mcp/). For the other clients, setup updates only the named server entry in the standard user JSON file. Settings with comments or symbolic links require manual setup. Close the client before updating its settings.
+
+![Client setup](docs/connection.png)
+
+## Manual configuration
+
+RR Diagnostics includes a local stdio server built with the [official Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk). Copy the JSON from the app or use the following configuration. VS Code uses `servers` as its top-level key. Clients that only accept hosted HTTP servers cannot launch this local command directly.
 
 ```json
 {

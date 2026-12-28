@@ -47,6 +47,7 @@ struct Change: Identifiable {
   @Published var recording = false
   @Published var selected = 0
   @Published var offsets: [Int32] = [0, 0, 0, 0]
+  @Published var captureURL: URL?
   @Published var capture: Analysis?
   @Published var usb = "Scan to list USB hardware on this Mac."
   @Published var query = ""
@@ -178,31 +179,11 @@ struct Change: Identifiable {
         example = synthetic
         counts = result.packets.reduce(into: [:]) { $0[$1.source, default: 0] += 1 }
         selectedSource = counts.keys.sorted().first ?? ""
+        captureURL = url
         input = url.lastPathComponent
         capture = result
       } catch { notice = error.localizedDescription }
     }
-  }
-  func copyConfiguration(withFile: Bool, rawMode: Bool = false) {
-    var args = [String]()
-    if withFile {
-      let picker = NSOpenPanel()
-      picker.message =
-        "Only select a diagnostic log you intend to share with your AI client. This may include VINs. The file is read again each time the server starts."
-      picker.prompt = "Include in configuration"
-      guard picker.runModal() == .OK, let url = picker.url else { return }
-      args = [rawMode ? "--raw" : "--capture", url.path]
-    }
-    let path = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rr-mcp").path
-    let config: [String: Any] = ["mcpServers": ["rr-diagnostics": ["command": path, "args": args]]]
-    do {
-      let json = try JSONSerialization.data(
-        withJSONObject: config, options: [.prettyPrinted, .withoutEscapingSlashes])
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(String(decoding: json, as: UTF8.self), forType: .string)
-      notice =
-        "Configuration copied. Merge it into your local MCP client and restart the connection."
-    } catch { notice = error.localizedDescription }
   }
   func open(rawMode: Bool = false) {
     let p = NSOpenPanel()
