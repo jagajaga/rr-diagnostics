@@ -13,7 +13,7 @@ A single snapshot or a watch that expires on first detection cannot establish st
 
 ### Optional board check with any supported client
 
-After installing v0.3.51, quit and reopen RR Diagnostics and your AI client so the app and MCP helper use the same board format. The app rejects the older request before approval. A rejected or expired request needs a new USB watch.
+After updating the app, quit and reopen RR Diagnostics and your AI client so the app and MCP helper use the same board format. The app rejects the older request before approval. A rejected or expired request needs a new USB watch.
 
 In **AI connection**, select your client, **Ask in app** and **Allow USB identification on request**. Apply the setup, restart the client and turn on **Allow until quit**. **Copy USB request** supplies a prompt for the selected client. Keep the vehicle end disconnected throughout. Close other diagnostic tools. Disconnecting the vehicle is a physical check the operator must make.
 

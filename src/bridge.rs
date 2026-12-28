@@ -1137,8 +1137,9 @@ mod tests {
                 },
             })
         };
-        for &kind in b"CSVIAFB" {
+        for kind in b"CSVIDAFKEJLP".iter().copied().chain([BOARD_REQUEST]) {
             let (_socket, req) = open(kind);
+            assert_eq!(req.board, kind == BOARD_REQUEST);
             assert!(!req.timeline && !relay.share_timeline(req.id, true, review(req.id)));
             relay.dismiss(req.id);
         }
