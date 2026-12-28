@@ -4,11 +4,12 @@ enum ModuleRead {
   case archive(String)
   case parts(String)
   case snapshot(Fault)
+  case extended(Fault)
 
   var source: String {
     switch self {
     case .archive(let id), .parts(let id): return id
-    case .snapshot(let fault): return fault.source
+    case .snapshot(let fault), .extended(let fault): return fault.source
     }
   }
   var label: String {
@@ -16,6 +17,7 @@ enum ModuleRead {
     case .archive: return "Faults & snapshots"
     case .parts: return "Part numbers"
     case .snapshot(let fault): return "Stored conditions · " + fault.code
+    case .extended(let fault): return "Extended records · " + fault.code
     }
   }
 }
@@ -75,6 +77,84 @@ private struct SnapshotCoverageCard: View {
         Text("See the report for \(details.count - 6) more entries.").foregroundStyle(.secondary)
       }
     }.textSelection(.enabled).card()
+  }
+}
+
+extension ExtendedRecord {
+  var statusLabel: String { String(format: "Status %02X", status) }
+
+  var counters: [(label: String, value: Int)] {
+    guard matched, issue.isEmpty else { return [] }
+    var rows = [(String, Int)]()
+    if let occurrences { rows.append(("Occurrences", Int(occurrences))) }
+    if let cyclesSinceFirst { rows.append(("Cycles since first fault", Int(cyclesSinceFirst))) }
+    if let cyclesSinceLast { rows.append(("Cycles since last fault", Int(cyclesSinceLast))) }
+    if let passedSinceLast { rows.append(("Passed cycles since last fault", Int(passedSinceLast))) }
+    if let testNow { rows.append(("Test counter", Int(testNow))) }
+    return rows
+  }
+
+  var caution: String {
+    if !issue.isEmpty { return issue }
+    return counters.isEmpty
+      ? "No confirmed counter layout."
+      : "Candidate values · Counter layout unverified for this ECU."
+  }
+}
+
+extension Analysis {
+  func extendedHistory(source: String, code: String? = nil) -> [ExtendedRecord] {
+    extendedRecords.filter { $0.source == source && (code == nil || code == $0.code) }
+  }
+
+  var extendedLines: [String] {
+    guard !extendedRecords.isEmpty else { return [] }
+    var lines = ["", "Extended fault records · 59 06"]
+    for row in extendedRecords {
+      lines += [
+        "\(row.source) · \(row.code) · \(row.statusLabel)",
+        row.matched ? "Fault list rechecked unchanged" : "Fault match unconfirmed",
+        row.caution,
+      ]
+      lines += row.counters.map { "\($0.label) · \($0.value)" }
+      if !row.raw.isEmpty { lines.append("Data · " + row.raw) }
+    }
+    return lines
+  }
+}
+
+struct ExtendedRecords: View {
+  let records: [ExtendedRecord]
+  var body: some View {
+    ForEach(records.prefix(20).indices, id: \.self) { i in
+      let record = records[i]
+      let counters = record.counters
+      VStack(alignment: .leading, spacing: 7) {
+        HStack {
+          Text("Extended records").font(.headline)
+          Spacer()
+          Text(record.statusLabel).font(.callout.monospaced()).foregroundStyle(.secondary)
+          Text(record.code).tagText(record.matched ? mint : amber)
+        }
+        Text(record.caution).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        ForEach(counters.indices, id: \.self) { j in
+          HStack {
+            Text(counters[j].label)
+            Spacer()
+            Text(String(counters[j].value)).font(.headline.monospacedDigit())
+          }
+        }
+        if !record.raw.isEmpty {
+          Divider()
+          Text("Data · " + record.raw).font(.callout.monospaced()).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }.textSelection(.enabled).card()
+    }
+    if records.count > 20 {
+      Text("Showing 20 of \(records.count) records. See the report for the rest.")
+        .foregroundStyle(.secondary)
+    }
   }
 }
 
@@ -249,7 +329,7 @@ struct SnapshotRecords: View {
 struct ModuleReadRequest: View {
   @ObservedObject var s: Session
   let target: ModuleRead
-  @State private var showParts = false
+  @State private var showAlternate = false
   @State private var review: ReadApproval?
   @State private var confirm = false
 
@@ -257,9 +337,14 @@ struct ModuleReadRequest: View {
     if !s.example && s.cleanUDSSource(target.source) {
       VStack(alignment: .leading, spacing: 10) {
         if case .archive(let source) = target {
-          Picker("Module read", selection: $showParts) {
+          Picker("Module read", selection: $showAlternate) {
             Text(target.label).tag(false)
             Text(ModuleRead.parts(source).label).tag(true)
+          }.labelsHidden().pickerStyle(.segmented)
+        } else if case .snapshot = target {
+          Picker("Fault read", selection: $showAlternate) {
+            Text("Stored conditions").tag(false)
+            Text("Extended records").tag(true)
           }.labelsHidden().pickerStyle(.segmented)
         } else {
           Text(target.label).font(.headline)
@@ -275,7 +360,9 @@ struct ModuleReadRequest: View {
             var selection = target
             if case .archive(let source) = target {
               s.focusSystem = source
-              if showParts { selection = .parts(source) }
+              if showAlternate { selection = .parts(source) }
+            } else if showAlternate, case .snapshot(let fault) = target {
+              selection = .extended(fault)
             }
             guard let checked = s.reviewRead(selection) else {
               s.notice = "No eligible request. Check the VIN, source and recorded responses."

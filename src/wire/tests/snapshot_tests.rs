@@ -79,6 +79,22 @@ impl Peer {
                     _ => hex("5903132b2203132b2302132b2201"),
                 }
             }
+            [6, 0x19, 6, 0x13, 0x2b, 0x22, 0xff, 0] => {
+                self.services.push(6);
+                match fault {
+                    "wrong code" => hex("5906132b2309010c"),
+                    "record status" => hex("5906132b2208010c"),
+                    "short record" => hex("5906132b22"),
+                    "unknown layout" => hex("5906132b22097e1234"),
+                    "empty" => hex("5906132b2209"),
+                    "oversize" => vec![0x59, 6, 0x13, 0x2b, 0x22, 9]
+                        .into_iter()
+                        .chain([0; 193])
+                        .collect(),
+                    "negative record" => hex("7f1931"),
+                    _ => hex("5906132b2209010c020b03c804021080"),
+                }
+            }
             [6, 0x19, 4, 0x13, 0x2b, suffix, record, 0]
                 if *suffix == 0x22 || (self.collecting && *suffix == 0x23) =>
             {
@@ -151,7 +167,7 @@ impl Pipe for Peer {
         let mut frames = vec![];
         if !self.pending.is_empty() {
             assert_eq!(b[32..], hex("3000000000000000"));
-            if self.services.last() == Some(&4) {
+            if matches!(self.services.last(), Some(4 | 6)) {
                 match fault {
                     "lost continuation" => {
                         self.pending.pop();
@@ -161,6 +177,13 @@ impl Pipe for Peer {
                 }
             }
             frames.append(&mut self.pending);
+            if self.services.last() == Some(&6) {
+                match fault {
+                    "stop after record" => self.control.stop(),
+                    "power after record" => self.fake.power_lost = true,
+                    _ => {}
+                }
+            }
             if self.services.last() == Some(&3) {
                 match fault {
                     "stop after index" => self.control.stop(),
@@ -174,7 +197,7 @@ impl Pipe for Peer {
                 "Unexpected retry"
             );
             let reply = self.response(&b[32..]);
-            if self.services.last() == Some(&4) && fault == "pending" {
+            if matches!(self.services.last(), Some(4 | 6)) && fault == "pending" {
                 frames.push(hex("037f1978"));
             }
             if reply.len() <= 7 {
@@ -211,10 +234,16 @@ impl Pipe for Peer {
 }
 
 fn run(route: Route, fault: &'static str) -> (String, String, Peer) {
-    exercise(route, fault, false)
+    exercise(route, fault, Operation::Snapshot)
 }
 
-fn exercise(route: Route, fault: &'static str, collecting: bool) -> (String, String, Peer) {
+enum Operation {
+    Snapshot,
+    Archive,
+    Extended,
+}
+fn prepare(route: Route, fault: &'static str, operation: Operation) -> (Peer, Mode) {
+    let collecting = matches!(operation, Operation::Archive);
     let source = route.3;
     let vin = if route.1 > 0x7ff {
         "4C4D414D373338"
@@ -225,7 +254,7 @@ fn exercise(route: Route, fault: &'static str, collecting: bool) -> (String, Str
         "(0.0) {source}#101462F19053414C\n(0.1) {source}#21{vin}\n(0.2) {source}#2241313233343536\n(0.3) {source}#075902AF132B2209\n"
     );
     let control = Arc::new(SurveyControl::default());
-    let mut peer = Peer {
+    let peer = Peer {
         collecting,
         route,
         fake: Fake {
@@ -238,14 +267,26 @@ fn exercise(route: Route, fault: &'static str, collecting: bool) -> (String, Str
         services: vec![],
         records: vec![],
     };
-    let mode = if collecting {
-        Mode::Archive(archive::plan_read(&reference, source).unwrap(), control)
-    } else {
-        Mode::Snapshot(
+    let mode = match operation {
+        Operation::Archive => {
+            Mode::Archive(archive::plan_read(&reference, source).unwrap(), control)
+        }
+        Operation::Snapshot => Mode::Fault(
             snapshot::plan_read(&reference, source, "P132B-22").unwrap(),
             control,
-        )
+            snapshot::Kind::Snapshot,
+        ),
+        Operation::Extended => Mode::Fault(
+            snapshot::plan_read(&reference, source, "P132B-22").unwrap(),
+            control,
+            snapshot::Kind::Extended,
+        ),
     };
+    (peer, mode)
+}
+
+fn exercise(route: Route, fault: &'static str, operation: Operation) -> (String, String, Peer) {
+    let (mut peer, mode) = prepare(route, fault, operation);
     let (note, log) = exchange(&mut peer, mode);
     assert_eq!(peer.fake.ops.iter().filter(|n| **n == 13).count(), 1);
     assert_eq!(peer.fake.ops.iter().filter(|n| **n == 14).count(), 1);
@@ -344,7 +385,7 @@ fn bad_record_aborts_without_retry_and_keeps_received_data() {
 // These are checks of the read-only archive sequence. The peer never accepts
 // an erase service, even after both rechecks agree.
 fn complete_archive(route: Route, fault: &'static str, count: u32) -> (crate::Analysis, Peer) {
-    let (note, log, peer) = exercise(route, fault, true);
+    let (note, log, peer) = exercise(route, fault, Operation::Archive);
     assert!(!note.contains("Incomplete"), "{fault} {note}");
     let a = crate::analyze(log);
     assert_eq!((a.damaged, a.skipped), (0, 0), "{fault} {note}");
@@ -392,7 +433,7 @@ fn archive_allows_empty_index_reused_numbers_and_iso_tp_wraparound() {
 }
 
 fn failed_archive(fault: &'static str, sent: &[u8]) -> crate::Analysis {
-    let (note, log, peer) = exercise(PCM, fault, true);
+    let (note, log, peer) = exercise(PCM, fault, Operation::Archive);
     assert!(note.contains("Incomplete"), "{fault} {note}");
     assert_eq!(peer.services, sent, "{fault} {note}");
     let a = crate::analyze(log);
@@ -475,4 +516,174 @@ fn archive_requires_both_rechecks_including_status_mask_and_order() {
         let a = failed_archive(fault, &[2, 3, 4, 4, 4, 3, 2]);
         assert_eq!(a.freeze_frames.len(), 3);
     }
+}
+
+fn check_extended(note: String, log: String, route: Route) {
+    assert!(!note.contains("Incomplete"), "{note}");
+    let tagged = crate::annotate_scan(
+        log,
+        note,
+        "extended".into(),
+        if route.1 > 0x7ff { 2008 } else { 2010 },
+    );
+    let a = crate::analyze(tagged.clone());
+    assert_eq!(a.faults.len(), 1, "{tagged}");
+    assert_eq!(a.extended_records.len(), 1);
+    let r = &a.extended_records[0];
+    assert!(r.matched && r.issue.is_empty(), "{}\n{tagged}", r.issue);
+    assert_eq!((r.occurrences, r.test_now), (Some(2), Some(-128)));
+    assert_eq!(r.source, route.3);
+    assert!(snapshot::plan_read(&tagged, route.3, "P132B-22").is_ok());
+}
+
+#[test]
+fn extended_checks_status_and_repeats_fault_list_on_all_routes() {
+    for route in ROUTES {
+        let (note, log, peer) = exercise(route, "pending", Operation::Extended);
+        assert_eq!(peer.services, [2, 6, 2]);
+        assert!(peer.pending.is_empty());
+        check_extended(note, log, route);
+    }
+    for fault in ["unknown layout", "empty"] {
+        let (note, log, peer) = exercise(PCM, fault, Operation::Extended);
+        assert!(!note.contains("Incomplete"), "{note}");
+        assert_eq!(peer.services, [2, 6, 2]);
+        let a = crate::analyze(log);
+        let row = &a.extended_records[0];
+        assert!(row.matched && !row.issue.is_empty() && row.occurrences.is_none());
+    }
+}
+
+#[test]
+fn extended_withholds_flow_control_and_rejects_mismatches() {
+    for (fault, sent) in [
+        ("different vehicle", 0),
+        ("silent", 0),
+        ("stop after vin", 0),
+        ("duplicate fault", 1),
+        ("no faults", 1),
+        ("extra response", 1),
+        ("suffix changed", 1),
+        ("negative faults", 1),
+        ("stop after faults", 1),
+        ("negative record", 2),
+        ("wrong code", 2),
+        ("record status", 2),
+        ("oversize", 2),
+        ("short record", 2),
+        ("lost continuation", 2),
+        ("bad sequence", 2),
+        ("stop after record", 2),
+        ("power after record", 2),
+        ("fault changed", 3),
+        ("status changed", 3),
+        ("mask changed", 3),
+        ("refused fault recheck", 3),
+    ] {
+        let (note, log, peer) = exercise(PCM, fault, Operation::Extended);
+        assert!(note.contains("Incomplete"), "{fault} {note}");
+        assert_eq!(peer.services.len(), sent, "{fault} {note}");
+        if matches!(fault, "wrong code" | "record status" | "oversize") {
+            assert!(!peer.pending.is_empty(), "Unexpected CTS for {fault}");
+        }
+        let a = crate::analyze(crate::annotate_scan(log, note, "extended".into(), 2008));
+        assert!(
+            a.extended_records
+                .iter()
+                .all(|r| !r.matched && r.occurrences.is_none())
+        );
+    }
+}
+
+#[test]
+fn extended_authorization_and_rechecked_inputs() {
+    let source = PCM.3;
+    let code = "P132B-22";
+    let survey = include_str!("../../../tests/survey.log");
+    for log in [
+        survey,
+        include_str!("../../../tests/fixtures/archive.log"),
+        include_str!("../../../tests/fixtures/inspection.log"),
+        include_str!("../../../tests/fixtures/extended.log"),
+    ] {
+        let msg = crate::extended_review(log.into(), source.into(), code.into());
+        assert!(crate::snapshot_review(log.into(), source.into(), code.into()).contains("19 03"));
+        assert!(
+            msg.contains("19 06 13 2B 22 FF") && msg.contains("123456"),
+            "{msg}"
+        );
+        assert!(snapshot::plan_read(log, source, "P132B-23").is_err());
+        assert!(snapshot::plan_read(log, "hs0 18DAF118", code).is_err());
+    }
+    let first = survey.lines().take(4).collect::<Vec<_>>().join("\n");
+    let repeated = format!("{first}\n(3) {source}#075902AF132B2209");
+    let parsed = crate::analyze(repeated.clone());
+    assert_eq!(
+        (
+            parsed.damaged,
+            parsed.skipped,
+            parsed.uds_sources[0].fault_reply_count
+        ),
+        (0, 0, 2)
+    );
+    assert!(targeted::plan_read(&repeated, source).is_ok());
+    assert!(snapshot::plan_read(&repeated, source, code).is_err());
+    for confirmed in [false, true] {
+        let c = Arc::new(SurveyControl::default());
+        if confirmed {
+            c.stop();
+        }
+        let rejected = crate::extended_capture(
+            survey.into(),
+            source.into(),
+            code.into(),
+            false,
+            confirmed,
+            c,
+        );
+        assert!(
+            rejected.log.is_empty()
+                && rejected
+                    .note
+                    .contains(if confirmed { "Stopped" } else { "confirmation" })
+        );
+    }
+}
+
+#[test]
+fn extended_virtual_serial() {
+    use serialport::{SerialPort, TTYPort};
+    use std::io::{Read, Write};
+    let (mut tty, host) = TTYPort::pair().unwrap();
+    tty.set_timeout(Duration::from_secs(4)).unwrap();
+    let (mut peer, mode) = prepare(PCM, "pending", Operation::Extended);
+    let other = std::thread::spawn(move || {
+        for _ in 0..50 {
+            let mut h = [0; 4];
+            tty.read_exact(&mut h).unwrap();
+            let n = word(&h, 0);
+            assert!((12..=48).contains(&n));
+            assert_eq!(word(&h, 2), n ^ 0x51e6);
+            let mut b = h.to_vec();
+            b.resize(n as usize + 4, 0);
+            tty.read_exact(&mut b[4..]).unwrap();
+            peer.send(&b).unwrap();
+            for chunk in peer.fake.queue.drain(..) {
+                tty.write_all(&chunk).unwrap()
+            }
+            if word(&b, 8) == 5 {
+                break;
+            }
+        }
+        assert_eq!(peer.services, [2, 6, 2]);
+        assert!(
+            peer.fake.ops.ends_with(&[14, 12, 7, 5]),
+            "{:?}",
+            peer.fake.ops
+        );
+        tty
+    });
+    let (note, log) = crate::mongoose::serial_survey_test(host, mode);
+    drop(other.join().unwrap());
+    check_extended(note, log, PCM);
 }

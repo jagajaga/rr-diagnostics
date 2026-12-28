@@ -70,6 +70,7 @@ pub(super) enum Read {
     Faults,
     Part(u16),
     Measurement(u16, u16),
+    Extended([u8; 4]),
     SnapshotIndex,
     Snapshot([u8; 3], u8),
 }
@@ -79,6 +80,7 @@ impl Read {
             Self::Part(id) | Self::Measurement(id, _) => {
                 [3, 0x22, (id >> 8) as u8, id as u8, 0, 0, 0, 0]
             }
+            Self::Extended([a, b, c, _]) => [6, 0x19, 6, a, b, c, 0xff, 0],
             Self::SnapshotIndex => [2, 0x19, 3, 0, 0, 0, 0, 0],
             Self::Snapshot([a, b, c], record) => [6, 0x19, 4, a, b, c, record, 0],
             Self::Vin => [3, 0x22, 0xf1, 0x90, 0, 0, 0, 0],
@@ -92,6 +94,11 @@ impl Read {
             }
             Self::Measurement(id, len) => {
                 size == usize::from(len) + 3 && data.starts_with(&[0x62, (id >> 8) as u8, id as u8])
+            }
+            // The six bytes in a classic first frame already identify the
+            // complete DTC and status. Check them before authorizing CTS.
+            Self::Extended([a, b, c, status]) => {
+                (6..=198).contains(&size) && data.starts_with(&[0x59, 6, a, b, c, status])
             }
             Self::SnapshotIndex => size >= 2 && (size - 2) % 4 == 0 && data.starts_with(&[0x59, 3]),
             Self::Snapshot([a, b, c], _) => size >= 11 && data.starts_with(&[0x59, 4, a, b, c]),

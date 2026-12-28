@@ -763,7 +763,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Review approved UDS replies only. Start at offset 0 without source to list responders. Use an exact source for faults, parts and snapshot headers. Follow next_offset. Optional snapshot selects one full payload by its zero-based index within that source. No vehicle requests.",
+        description = "Review approved UDS replies only. Start at offset 0 without source to list responders. Use an exact source for faults, parts, extended records and snapshot headers. Follow next_offset. Optional snapshot selects one full payload by its zero-based index within that source. No vehicle requests.",
         annotations(read_only_hint = true)
     )]
     fn module_evidence(&self, Parameters(p): Parameters<ModulePage>) -> Result<String, String> {
@@ -802,15 +802,22 @@ impl Diagnostics {
             .filter(|f| f.source == source && f.service == 0x59);
         let parts = a.module_parts.iter().filter(|v| v.source == source);
         let frames = a.freeze_frames.iter().filter(|v| v.source == source);
+        let extended = a.extended_records.iter().filter(|v| v.source == source);
         let counts = [
             faults.clone().count(),
             parts.clone().count(),
             frames.clone().count(),
+            extended.clone().count(),
         ];
         result["fault_count"] = json!(counts[0]);
         result["part_count"] = json!(counts[1]);
         result["snapshot_count"] = json!(counts[2]);
-        result["next_offset"] = json!(next(counts[0].max(counts[1]).max(counts[2])));
+        result["extended_record_count"] = json!(counts[3]);
+        result["extended_records"] = json!(extended.skip(at).take(PAGE).collect::<Vec<_>>());
+        result["extended_limits"] = json!(
+            "Up to 192 raw bytes per record. Matched means the code and status agree across the read and recheck. Counter meanings are unverified candidates. Null means unknown."
+        );
+        result["next_offset"] = json!(next(counts.into_iter().max().unwrap_or_default()));
         result["faults"] = json!(faults.skip(at).take(PAGE).collect::<Vec<_>>());
         result["parts"] = json!(parts.skip(at).take(PAGE).collect::<Vec<_>>());
         result["coverage"] = json!(a.snapshot_coverage.iter().find(|c| c.source == source));

@@ -45,3 +45,30 @@ The initial scan needs one recognized VIN and one matching-source F190 response 
 The decoder expects a single record per response with two-byte big-endian identifiers. A complete multi-record response to an external wildcard request may appear as a first header and an opaque remainder. Keep the original packets. Conversion requires a clean recording, same-source VIN evidence and the matching [private SDD 169 measurements](../TECHNICAL.md#manufacturer-monitor). The app also checks the selected year and engine. Conversion uses at most 32 distinct identifiers of known lengths for one module and profile. Unrecognized or duplicate identifiers, overlaps, truncation or bytes left over suppress conversion of the whole record. The original bytes remain available.
 
 The [synthetic test capture](../tests/fixtures/snapshot.log) uses a 2008 3.6 TDV8 profile and two PCM fields. It illustrates how a record could contain readings for both banks. It supplies no evidence that these fields occur together on a real vehicle. The private library tests exercise 589 profile and identifier combinations producing 901 fields in simulated data. The [independent check](../tests/verify_snapshot.py) uses udsoncan 1.26.1 to check the request bytes, DTC, status, record number and raw values. The physical response, meanings, scaling and sensor accuracy still require comparison with a known-good reference.
+
+## Extended fault records
+
+**Fault codes → Extended records** is a separate, read-only experiment for one selected UDS fault. A snapshot holds conditions recorded with a fault. An extended record may hold counters. The two can be available independently.
+
+On an isolated test bench, save the original responses first. Select the fault, including its suffix, and choose **Extended records** under the fault details. Select the transport and choose **Review read…**. Check the vehicle, module, source, code and exact request before confirming. The new recording replaces the open session and includes the VIN. Save the original adapter output separately. The app can only review a compiled [CAN route](../TECHNICAL.md#two-bus-survey) with one recognized VIN reply and an unambiguous fault list from that source. It accepts a second identical list only when the corresponding archive, inspection or extended read passes the sequence checks.
+
+1. Read the selected module's VIN again with `22 F1 90`. Require the entire VIN to match.
+2. Read faults with `19 02 AF`. Require the original three-byte code, including its suffix, and an eligible status. Other stored faults may not appear under that mask.
+3. Request `19 06`, those three bytes and `FF` for all extended records **of that code only**. Before sending ISO-TP flow control, check the response service, subfunction, code, current status and total length. Allow at most 192 data bytes after status. An empty positive response supplies no counters.
+4. Repeat the fault read. Require exactly the same bytes as in step 2, including status mask, order and all records. Stop on missing, conflicting or negative replies. A matching response-pending indication may precede the final answer.
+
+The [request test in jlr-scanner](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/crates/uds-execution/tests/f10_uds_execution.rs#L528-L533) and [udsoncan's UDS implementation](https://udsoncan.readthedocs.io/en/latest/_modules/udsoncan/services/ReadDTCInformation.html) agree on the request. Record lengths and meanings depend on the controller. Our [independent decoder check](../tests/verify_extended.py) uses udsoncan 1.26.1 with the one-byte lengths defined for the [synthetic test](../tests/fixtures/extended.log). The [upstream evidence](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0052-when-a-code-was-set-as-its-module-wrote-it-down.md) also describes fixture testing only.
+
+### How to read the result
+
+The report preserves the source, full fault code, status and up to 192 raw bytes per record. Keep the original file for longer imported replies. A matched result means the response sequence and fault lists agree. It cannot authenticate the file or establish the ECU's layout. Only a separate, intact recording with a matching sequence can produce the following [candidate interpretations](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/crates/diagnostic-session/src/fault_records.rs#L219-L252).
+
+| Record number in hex | Possible one-byte value |
+| --- | --- |
+| 01 | Operation cycles since last occurrence |
+| 02 | Passed cycles since last occurrence |
+| 03 | Operation cycles since first occurrence |
+| 04 | Occurrence count |
+| 10 | Signed test counter |
+
+An unknown number, a repeated number or an incomplete pair suppresses **all** candidate values. Each missing value remains unknown. No calendar date, odometer value, severity, present failure or cause follows from a counter. Compare the raw payload with a known-good read from the same ECU and software revision. No live L322 response has been verified.

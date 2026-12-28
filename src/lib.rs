@@ -19,6 +19,7 @@ pub use mongoose::{
 use nusb::MaybeFuture;
 pub use wire::{CandidateRoute, SurveyControl, media_routes, survey_routes};
 pub use wire::{archive_capture, archive_review};
+pub use wire::{extended_capture, extended_review};
 pub use wire::{module_capture, module_review};
 pub use wire::{snapshot_capture, snapshot_review};
 pub use wire::{vehicle_match, vehicle_search, vin_search_routes};

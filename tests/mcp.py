@@ -630,6 +630,34 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/parts.log'], stdin=s
     print("MCP module parts, identity gates, conflicting and missing replies passed")
 # Module identification end
 
+# Extended records start
+with subprocess.Popen([helper, '--capture', 'tests/fixtures/extended.log'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize', dict(protocolVersion='2025-11-25', capabilities={}, clientInfo=dict(name='rr-check',version='1')))
+    rpc('notifications/initialized', {}, True)
+    base = Path("tests/fixtures/extended.log").read_text()
+    report = json.loads(call("diagnose_session"))
+    assert report["fault_count"] == 1 and report["extended_record_count"] == 1 and report["freeze_frame_count"] == 0
+    record, = report["extended_records"]
+    assert record["matched"] and not record["issue"] and record["code"] == "P132B-22"
+    assert record["occurrences"] == 2 and record["test_now"] == -128 and record["cycles_since_first"] == 200
+    assert record["status"] == 9 and record["raw"] == "010C020B03C804021080"
+    page = json.loads(call("module_evidence", source="hs0 18DAF110", offset=0))
+    assert page["extended_records"] == [record] and page["extended_record_count"] == 1
+    assert page["response"]["fault_reply_count"] == 2 and page["next_offset"] is None
+    assert "unverified" in report["extended_limits"] and "unverified" in page["extended_limits"]
+    rejected("module_evidence", source="hs0 18DAF118", offset=0)
+    for malformed, matched in [
+        (base.replace("021080", "020180"), True),
+        (base.replace("5906132B2209", "5906132B2208"), False),
+        (base.replace('"cleanup_uncertain":false', '"cleanup_uncertain":true'), False),
+        ("\n".join(base.splitlines()[:-1]), False),
+    ]:
+        other, = json.loads(call("analyze_capture", log=malformed))["extended_records"]
+        assert other["matched"] is matched and other["issue"] and other["raw"]
+        assert other["occurrences"] is None and other["test_now"] is None
+    print("MCP extended records, provisional counters, status rechecks and unmatched replies passed")
+# Extended records end
+
 # Archive start
 with subprocess.Popen([helper, '--capture', 'tests/fixtures/archive.log'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
     rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
@@ -1063,6 +1091,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     rows = ["(0) hs0 18DAF110#075902AF132B2209"] * 103 + ["(1) hs0 18DAF110#0762F11154313031"] * 101
     for i in range(35):
         rows += ["(2) hs0 18DAF110#100B5904132B2209",f"(2) hs0 18DAF110#21{i:02X}010504{i:02X}"]
+    for i in range(111):
+        rows += ["(3) hs0 18DAF110#10085906132B2209", f"(3) hs0 18DAF110#2104{i:02X}"]
     long_log.write_text("\n".join(rows))
     for mode in ["--capture","--raw"]:
         with subprocess.Popen([helper, mode, str(long_log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
@@ -1071,17 +1101,19 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
                 rejected("module_evidence",offset=0)
                 continue
             offset=0
-            counts=[0,0,0]
+            counts=[0,0,0,0]
             while offset is not None:
                 page=json.loads(call("module_evidence",source="hs0 18DAF110",offset=offset))
-                for i,key in enumerate(["faults","parts","snapshots"]):
+                for i,key in enumerate(["faults","parts","snapshots","extended_records"]):
                     assert len(page[key])<=10
                     counts[i]+=len(page[key])
                 assert page["next_offset"] in [offset+10,None]
                 offset=page["next_offset"]
-            assert counts==[103,101,35]
+            assert counts==[103,101,35,111]
+            assert page["extended_records"][-1]["raw"] == "046E"
+            assert not page["extended_records"][-1]["matched"]
             assert module(source="hs0 18DAF110",snapshot=34)["selected"]["data_hex"]=="050422"
-    print("Module evidence reached all faults, parts and snapshots beyond the summary caps")
+    print("Module evidence reached all faults, parts, snapshots and extended records beyond the summary caps")
 
     search = Path('tests/fixtures/identify.log')
     evidence = search.read_bytes()

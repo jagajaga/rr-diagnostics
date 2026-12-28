@@ -20,7 +20,7 @@ mod survey;
 pub use media::media_routes;
 use survey::Scan;
 mod vin;
-pub use snapshot::{snapshot_capture, snapshot_review};
+pub use snapshot::{extended_capture, extended_review, snapshot_capture, snapshot_review};
 pub(crate) use vin::match_search;
 pub use vin::{vehicle_match, vehicle_search, vin_search_routes};
 pub(crate) mod timeline;
@@ -56,7 +56,11 @@ pub(crate) enum Mode {
     Discover(Bus),
     Archive(targeted::Request, std::sync::Arc<SurveyControl>),
     Parts(targeted::Request, std::sync::Arc<SurveyControl>),
-    Snapshot(snapshot::Request, std::sync::Arc<SurveyControl>),
+    Fault(
+        snapshot::Request,
+        std::sync::Arc<SurveyControl>,
+        snapshot::Kind,
+    ),
     Media(u16, String, std::sync::Arc<SurveyControl>),
     Inspection(u16, String, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
@@ -350,7 +354,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Discover(bus) => self.open_raw(bus, false)?,
             Mode::Archive(request, control) => self.read_archive(request, &control)?,
             Mode::Parts(request, control) => self.read_parts(request, &control)?,
-            Mode::Snapshot(request, control) => self.snapshot(request, &control)?,
+            Mode::Fault(request, control, kind) => self.read_fault(request, &control, kind)?,
             Mode::VinSearch(control) => self.find_vehicle(&control)?,
             Mode::Survey(year, engine, control) => {
                 self.survey(year, &engine, &control, Scan::Quick)?

@@ -19,6 +19,8 @@ pub(crate) mod parts;
 pub use parts::ModulePart;
 pub(crate) mod archive;
 pub use archive::SnapshotCoverage;
+mod extended;
+pub use extended::ExtendedRecord;
 mod obd;
 mod telemetry;
 pub(crate) use telemetry::TELEMETRY_LIMIT;
@@ -42,6 +44,7 @@ pub struct Analysis {
     pub telemetry_sources: Vec<TelemetrySource>,
     pub configuration_broadcasts: Vec<ConfigurationBroadcast>,
     pub vin_search: Option<VinSearchEvidence>,
+    pub extended_records: Vec<ExtendedRecord>,
     pub snapshot_coverage: Vec<SnapshotCoverage>,
     pub module_parts: Vec<ModulePart>,
     pub freeze_frames: Vec<FreezeFrame>,
@@ -184,6 +187,7 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
+        [0x59, 6, ..] if !source.starts_with("K-line ") => extended::describe(data),
         [0x59, 3 | 4, ..] if !source.starts_with("K-line ") => {
             uds::snapshot(data, source, time, out)
         }
@@ -421,7 +425,7 @@ impl ScanOutcome {
         let survey = matches!(self.operation.as_str(), "survey" | "inspection" | "media");
         let uds = matches!(
             self.operation.as_str(),
-            "identify" | "uds" | "measurement" | "snapshot" | "parts" | "archive"
+            "identify" | "uds" | "measurement" | "snapshot" | "parts" | "archive" | "extended"
         );
         if !matches!(
             self.operation.as_str(),
@@ -438,6 +442,7 @@ impl ScanOutcome {
                 | "snapshot"
                 | "parts"
                 | "archive"
+                | "extended"
         ) || (!self.incomplete && !self.routes_not_reached.is_empty())
             || (self.operation != "uds" && self.discovery_fault_reads_skipped != 0)
             || (!survey && !uds && self.unanswered_windows != 0)
@@ -853,6 +858,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         telemetry::summarize(&log, &mut out);
         out.uds_sources = uds::summarize(&out);
         archive::summarize(&mut out);
+        extended::summarize(&log, &mut out);
     } else {
         time_evidence::detect(&mut out);
         broadcast::detect(&mut out);

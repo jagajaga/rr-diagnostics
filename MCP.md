@@ -122,11 +122,17 @@ With **Ask in app** and the listener enabled, `request_session` with `{"action":
 After the matching request reaches `ready`, use the same helper process throughout.
 
 1. Call `module_evidence` with `{"offset":0}` to list recorded UDS sources. For each page repeat with the returned `next_offset` until null. A null fault count on a source means no decoded list.
-2. For each source, call the tool with its exact name and offset zero. For the [test recording](tests/fixtures/inspection.log) one example is `{"source":"hs0 18DAF110","offset":0}`. Each page returns up to ten entries each from faults, parts and snapshot headers. Advance with `next_offset`. Check the source’s `coverage`, missing records and `incomplete_or_damaged`. A false flag does not establish a complete vehicle scan.
+2. For each source, call the tool with its exact name and offset zero. For the [test recording](tests/fixtures/inspection.log) one example is `{"source":"hs0 18DAF110","offset":0}`. Each page returns up to ten entries each from faults, parts, extended records and snapshot headers. Advance with `next_offset`. Check the source’s `coverage`, missing records and `incomplete_or_damaged`. A false flag does not establish a complete vehicle scan.
 3. Add `"snapshot":0` for the first complete stored payload on that source. This is the zero-based index in the source list, separate from the ECU record number. `selected.data_hex` preserves the payload beyond the summary limit. SDD conversion candidates require separately granted library access and a matching recording.
 4. Cross-check the full log via `diagnose_session`, including missed routes and failed rechecks. Preserve unresolved sources in the report. Release the session with `request_session` and action `release`.
 
 `module_evidence` also works on an approved existing diagnostic recording. It never initiates hardware access. Raw CAN recordings use the packet tools instead.
+
+## Read extended fault records
+
+After the operator collects [extended records](docs/snapshots.md#extended-fault-records) on the Mac, request the current recording and wait for approval. The dedicated hardware read is local to the app. It is separate from the detailed scan. For a saved log use `analyze_capture`.
+
+Check `extended_record_count` and the first 32 entries in `extended_records`. Use `module_evidence` with the exact source and follow `next_offset` for the rest. Retain the full code, status and `raw` hex. A true `matched` means the code and status match both fault lists. Review `issue` before using any candidate. The one-byte interpretations remain unconfirmed for L322s. A null count is unknown. A zero value is an observed byte. Never infer a fault date or a required repair from those values alone.
 
 ## Identify ECU parts
 

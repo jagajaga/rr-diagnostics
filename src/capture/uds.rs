@@ -41,7 +41,7 @@ pub(super) fn summarize(a: &Analysis) -> Vec<UdsSource> {
             [0x62, 0xf1, low, ..] if super::parts::role(0xf100 | u16::from(*low)).is_some() => {
                 sources.entry(&p.source).or_insert_with(entry);
             }
-            [0x59, 3 | 4, ..] => {
+            [0x59, 3 | 4 | 6, ..] => {
                 sources.entry(&p.source).or_insert_with(entry);
             }
             [0x7f, sid @ (0x19 | 0x22), nrc] => {

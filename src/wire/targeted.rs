@@ -17,7 +17,10 @@ pub(super) fn plan_read(log: &str, source: &str) -> Result<Request, String> {
     if log.len() > 8 * 1024 * 1024 || source.len() > 16 {
         return Err(INVALID.into());
     }
-    let a = analyze(log.into());
+    from_analysis(&analyze(log.into()), source)
+}
+
+pub(super) fn from_analysis(a: &crate::Analysis, source: &str) -> Result<Request, String> {
     if a.truncated
         || a.vin_search.as_ref().is_some_and(|r| r.profile.is_none())
         || a.skipped != 0

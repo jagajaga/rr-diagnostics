@@ -1158,10 +1158,15 @@ extension Session {
       } else {
         details = moduleReview(log: originalLog, source: source)
       }
-    case .snapshot(let fault):
-      guard page == .faults, fault.service == 0x59, capture?.faults.contains(fault) == true
+    case .snapshot(let fault), .extended(let fault):
+      guard page == .faults, fault.service == 0x59, capture?.faults.contains(fault) == true,
+        focusFaultSource == nil || focusFaultSource == fault.source
       else { return nil }
-      details = snapshotReview(log: originalLog, source: fault.source, code: fault.code)
+      if case .extended = target {
+        details = extendedReview(log: originalLog, source: fault.source, code: fault.code)
+      } else {
+        details = snapshotReview(log: originalLog, source: fault.source, code: fault.code)
+      }
     }
     guard !details.isEmpty else { return nil }
     return ReadApproval(
@@ -1212,6 +1217,10 @@ extension Session {
         case .parts:
           result = moduleCapture(
             log: originalLog, source: source, serial: approved.serial, confirmed: true, control: control)
+        case .extended(let fault):
+          result = extendedCapture(
+            log: originalLog, source: source, code: fault.code, serial: approved.serial,
+            confirmed: true, control: control)
         case .snapshot(let fault):
           result = snapshotCapture(
             log: originalLog, source: source, code: fault.code, serial: approved.serial,
@@ -1239,7 +1248,8 @@ extension Session {
         if result.moduleParts.isEmpty {
           notice = "No part numbers decoded. Check the session report for the ECU response."
         }
-      case .snapshot(let fault):
+      case .snapshot(let fault), .extended(let fault):
+        focusSystem = source
         if result.faults.contains(where: {
           $0.service == 0x59 && $0.source == source && $0.code == fault.code
         }) {
@@ -1247,7 +1257,12 @@ extension Session {
           focusSnapshotCode = fault.code
           page = .faults
         }
-        if result.freezeFrames.isEmpty {
+        if case .extended = approved.target {
+          let records = result.extendedHistory(source: source, code: fault.code)
+          if records.count != 1 || records.first?.matched != true {
+            notice = "Extended record unconfirmed. Review the replies and adapter output."
+          }
+        } else if result.freezeFrames.isEmpty {
           notice = "No stored conditions decoded. See the session report for the ECU response."
         }
       }

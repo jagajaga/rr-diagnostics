@@ -168,6 +168,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Scan both CAN buses | Year-specific HS then MS candidates with per-target VIN and gated fault reads | One log and an adapter journal, including incomplete operations |
 | Media module scan | 2010–12 MS-CAN gateway and ten optional destinations with VIN and conditional fault reads | [Read sequence and limits](#media-module-scan) |
 | Detailed two-bus scan | Survey routes with 19 03, indexed 19 04, rechecks and six fixed 22 identifiers after matching VIN and valid fault list | [Per-source coverage](#detailed-two-bus-scan), raw replies, part numbers and journal |
+| Extended records | [One selected fault](docs/snapshots.md#extended-fault-records) on a survey route, VIN, 19 02 AF, 19 06 for that DTC and a fault recheck | Up to 192 bytes following the DTC status, candidate counters and adapter journal |
 | Record SDD measurement | One candidate route, VIN check and individual 22 reads for one to six identifiers | Up to 30 replies total and all eligible fields in the selected identifiers |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
 | Read OBD freeze frame | [Service 02](#obd-freeze-frames) on 0601 to 7DF. Frame 00 only. | 7E8 and 7E9, up to nine requests |

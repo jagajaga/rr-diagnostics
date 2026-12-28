@@ -1785,3 +1785,120 @@ fn telemetry_checks_the_full_recording_before_sharing() {
         assert!(summary(&analyze(invalid))["obd_telemetry"].is_null());
     }
 }
+
+#[test]
+fn extended_record_checks_exact_fault_and_keeps_repeated_packets() {
+    let log = include_str!("fixtures/extended.log");
+    let bare = log.split_once('\n').unwrap().1;
+    let pending = log
+        .replace("(1.200)", "(1.190) hs0 18DAF110#037F2278\n(1.200)")
+        .replace("(1.240)", "(1.235) hs0 18DAF110#037F1978\n(1.240)");
+    let later = log.replace("18DAF110", "7E8").replace("373338", "373341");
+    for rows in [log, bare, &pending, &later] {
+        let a = analyze(rows.into());
+        assert_eq!((a.skipped, a.damaged, a.faults.len()), (0, 0, 1));
+        assert!(a.freeze_frames.is_empty() && a.samples.is_empty());
+        assert_eq!(a.uds_sources[0].fault_reply_count, 2);
+        let [record] = a.extended_records.as_slice() else {
+            panic!("{rows}")
+        };
+        assert_eq!(record.source, a.faults[0].source);
+        assert!(record.matched && record.issue.is_empty(), "{record:?}");
+        assert_eq!(record.code, "P132B-22");
+        assert_eq!(record.status, 9);
+        assert_eq!(record.raw, "010C020B03C804021080");
+        assert_eq!(record.occurrences, Some(2));
+        assert_eq!(record.cycles_since_last, Some(12));
+        assert_eq!(record.passed_since_last, Some(11));
+        assert_eq!(record.cycles_since_first, Some(200));
+        assert_eq!(record.test_now, Some(-128));
+    }
+    assert!(inspect_log(bare.into(), true).extended_records.is_empty());
+    let partial = analyze(
+        log.replace("10105906", "10085906")
+            .replace("21010C020B03C804", "210400")
+            .replace("(1.260) hs0 18DAF110#22021080\n", ""),
+    );
+    let one = &partial.extended_records[0];
+    assert_eq!(one.occurrences, Some(0));
+    assert!(one.cycles_since_first.is_none() && one.test_now.is_none());
+}
+
+#[test]
+fn extended_record_rejects_spliced_or_unconfirmed_replies() {
+    let log = include_str!("fixtures/extended.log");
+    for bad in [
+        log.replace("18DAF110", "18DAF111"),
+        log.replace("53414C", "57414C"),
+        log.replace("1.240", "1.225"),
+        log.replace("5906132B22", "5906132B23"),
+        log.replace("5906132B2209", "5906132B2208"),
+        log.replace("132B22", "000000"),
+        log.replace("5902AF", "590200"),
+        log.replace("18DAF110#0759", "18DAF118#0759"),
+        log.replacen("5902AF", "5902FF", 1),
+        log.replace("(1.240)", "(1.235) hs0 18DAF110#037F2278\n(1.240)"),
+        log.replace("(1.240)", "(1.235) hs0 18DAF110#037F1931\n(1.240)"),
+        log.replace("\"operation\":\"extended\"", "\"operation\":\"inspection\""),
+        log.replace("\"incomplete\":false", "\"incomplete\":true"),
+        log.replace("\"cleanup_uncertain\":false", "\"cleanup_uncertain\":true"),
+        log.replace("\"unanswered_windows\":0", "\"unanswered_windows\":1"),
+        log.lines().take(8).collect::<Vec<_>>().join("\n"),
+        format!("{log}(1.280) hs0 18DAF110#037F1978\n"),
+        format!("{log}corruption\n"),
+    ] {
+        assert_ne!(bad, log);
+        let a = analyze(bad.clone());
+        let [r] = a.extended_records.as_slice() else {
+            panic!("{bad}")
+        };
+        assert!(!r.matched && !r.issue.is_empty(), "{bad}");
+        assert!(r.occurrences.is_none() && r.cycles_since_last.is_none() && r.test_now.is_none());
+        assert_eq!(r.raw, "010C020B03C804021080");
+        assert_eq!(
+            a.faults.len(),
+            a.packets
+                .iter()
+                .filter(|p| p.bytes.starts_with(&[0x59, 2]))
+                .count()
+        );
+    }
+}
+
+#[test]
+fn extended_record_unknown_or_duplicate_layout_stays_raw() {
+    let log = include_str!("fixtures/extended.log");
+    for other in [
+        log.replace("021080", "020180"),
+        log.replace("021080", "020080"),
+        log.replace("021080", "02FF80"),
+        log.replace("021080", "022880"),
+        log.replace("10105906", "100F5906"),
+        log.replace("10105906", "065906").replace(
+            "(1.250) hs0 18DAF110#21010C020B03C804\n(1.260) hs0 18DAF110#22021080\n",
+            "",
+        ),
+    ] {
+        let a = analyze(other);
+        let r = &a.extended_records[0];
+        assert!(r.matched && !r.issue.is_empty());
+        assert!(r.occurrences.is_none() && r.cycles_since_last.is_none() && r.test_now.is_none());
+        assert_eq!(a.faults.len(), 1);
+    }
+    let raw = log.lines().skip(5).take(3).collect::<Vec<_>>().join("\n") + "\n";
+    let a = analyze(raw.repeat(35));
+    assert!(a.uds_sources[0].module_candidate.is_none() && a.faults.is_empty());
+    let report = summary(&a);
+    assert_eq!(report["extended_record_count"], 35);
+    assert_eq!(report["extended_records"].as_array().unwrap().len(), 32);
+
+    // 6-byte header followed by 28 ISO-TP chunks of 7 bytes, including sequence rollover.
+    let mut huge = String::from("(1) hs0 18DAF110#10CA5906132B2209\n");
+    for i in 1..=28 {
+        huge.push_str(&format!("(1) hs0 18DAF110#2{:X}11223344556677\n", i % 16));
+    }
+    let a = analyze(huge);
+    let r = &a.extended_records[0];
+    assert_eq!(r.raw.len(), 384);
+    assert!(r.issue.contains("192 bytes") && !r.matched);
+}

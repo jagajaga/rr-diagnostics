@@ -251,6 +251,7 @@ extension Session {
     lines += a.partLines
     lines += a.coverageLines
     lines += snapshotLines(a.freezeFrames)
+    lines += a.extendedLines
     lines += a.obdFrameLines
     if a.scanOutcome?.operation == "monitor" {
       lines += ["", "OBD telemetry · Mode 01"]
@@ -646,6 +647,7 @@ struct SystemsView: View {
         }
       }.card()
       if let parts = index.parts[id] { ModulePartCard(parts: parts) }
+      ExtendedRecords(records: a.extendedHistory(source: id))
       SnapshotRecords(s: s, source: id)
       if let frames = index.obdFrames[id] {
         ObdRecords(s: s, frames: Array(frames.prefix(20)), showPackets: false)
@@ -928,6 +930,7 @@ struct FaultsView: View {
         }
       }.textSelection(.enabled).card()
       if f.service == 0x59 {
+        ExtendedRecords(records: s.capture?.extendedHistory(source: f.source, code: f.code) ?? [])
         SnapshotRecords(s: s, source: f.source, code: f.code)
         ModuleReadRequest(s: s, target: .snapshot(f))
       }

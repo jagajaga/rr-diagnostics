@@ -1,0 +1,9 @@
+# rr-scan-v1 {"operation":"extended","incomplete":false,"operator_stop":false,"cleanup_uncertain":false,"routes_not_reached":[],"survey_fault_reads_skipped":[],"discovery_fault_reads_skipped":0,"unanswered_windows":0,"missing_primary":0,"missing_secondary":0}
+(1.200) hs0 18DAF110#101462F19053414C
+(1.210) hs0 18DAF110#214C4D414D373338
+(1.220) hs0 18DAF110#2241313233343536
+(1.230) hs0 18DAF110#075902AF132B2209
+(1.240) hs0 18DAF110#10105906132B2209
+(1.250) hs0 18DAF110#21010C020B03C804
+(1.260) hs0 18DAF110#22021080
+(1.270) hs0 18DAF110#075902AF132B2209

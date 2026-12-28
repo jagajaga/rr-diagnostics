@@ -262,6 +262,33 @@ import SwiftUI
       session.page = .faults
       print("OBD · packaged synthetic freeze frame and report verified")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_EXTENDED_REVIEW_FIXTURE"] {
+      let url = URL(fileURLWithPath: path)
+      let log = try String(contentsOf: url, encoding: .utf8)
+      let analysis = inspectLog(log: log, raw: false)
+      session.adopt(analysis, rawMode: false, url: url, sourceText: log)
+      session.page = .faults
+      guard let fault = analysis.faults.first, fault.source == "hs0 18DAF110",
+        let read = session.reviewRead(.extended(fault)), session.stillCurrent(read),
+        read.details.contains("19 06 13 2B 22 FF"),
+        session.reviewRead(.snapshot(fault))?.details.contains("19 03") == true
+      else { exit(1) }
+      print("UDS · packaged fault selection and separate review paths verified")
+    }
+    if let path = ProcessInfo.processInfo.environment["RR_EXTENDED_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = inspectLog(log: log, raw: false)
+      session.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+      guard analysis.scanOutcome?.operation == "extended", analysis.extendedRecords.count == 1,
+        let record = analysis.extendedRecords.first, record.matched, record.occurrences == 2,
+        record.testNow == -128, record.source == "hs0 18DAF110", record.code == "P132B-22",
+        let fault = analysis.faults.first, fault.source == record.source, fault.code == record.code,
+        session.diagnosticReport.contains("Candidate values"),
+        session.diagnosticReport.contains("Occurrences · 2"), session.diagnosticReport.contains(record.raw)
+      else { exit(1) }
+      session.page = .faults
+      print("UDS · packaged synthetic extended record, candidate counters and report verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_SNAPSHOT_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = inspectLog(log: log, raw: false)

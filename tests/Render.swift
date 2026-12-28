@@ -42,6 +42,8 @@ import SwiftUI
       try testRelay(telemetryOnly: true)
       return
     }
+    try testExtendedRecords()
+    if CommandLine.arguments.contains("--extended") { return }
     try testObdFrame()
     try testRelay(freezeOnly: true)
     if CommandLine.arguments.contains("--obd-freeze") { return }
@@ -617,6 +619,82 @@ import SwiftUI
   s.adopt(clean, rawMode: true, synthetic: true, sourceText: unmarked)
   precondition(!s.diagnosticReport.contains("marker #1"))
   print("Calendar · synthetic jump, marker, report and source isolation verified")
+}
+
+@MainActor private func testExtendedRecords() throws {
+  let s = Session(loadLibrary: false)
+  let url = URL(fileURLWithPath: "tests/survey.log")
+  let survey = try String(contentsOf: url, encoding: .utf8)
+  let scan = analyze(log: survey)
+  let fault = scan.faults.first!
+  s.page = .faults
+  s.adopt(scan, rawMode: false, url: url, sourceText: survey)
+  let target = ModuleRead.extended(fault)
+  guard let approved = s.reviewRead(target) else { preconditionFailure("Missing extended review") }
+  precondition(s.stillCurrent(approved) && approved.warning.contains("Extended records"))
+  precondition(approved.warning.contains(fault.code) && approved.details.contains("19 06"))
+  precondition(s.reviewRead(.snapshot(fault))?.details != approved.details)
+  let rejected = extendedCapture(
+    log: survey, source: fault.source, code: fault.code, serial: false, confirmed: false,
+    control: SurveyControl())
+  precondition(rejected.log.isEmpty)
+  s.page = .systems
+  precondition(!s.stillCurrent(approved))
+  s.page = .faults
+  s.focusFaultSource = "hs0 18DAF12B"
+  precondition(!s.stillCurrent(approved))
+  s.focusFaultSource = fault.source
+  s.transportSerial = true
+  precondition(!s.stillCurrent(approved))
+  precondition(s.reviewRead(target)?.warning.contains("USB serial") == true)
+  s.transportSerial = false
+  s.busy = true
+  precondition(!s.stillCurrent(approved))
+  s.busy = false
+  s.example = true
+  precondition(!s.stillCurrent(approved))
+  s.example = false
+  s.unsavedLog = survey
+  precondition(!s.stillCurrent(approved))
+  s.unsavedLog = nil
+  s.sessionJournal = "Cleanup incomplete"
+  precondition(!s.stillCurrent(approved))
+  s.sessionJournal = ""
+  precondition(s.stillCurrent(approved))
+  s.adopt(scan, rawMode: false, url: url, sourceText: survey)
+  precondition(!s.stillCurrent(approved))
+
+  let log = try String(contentsOfFile: "tests/fixtures/extended.log", encoding: .utf8)
+  let analysis = analyze(log: log)
+  for path in ["tests/fixtures/extended.log", "tests/fixtures/inspection.log", "tests/fixtures/archive.log"] {
+    let source = URL(fileURLWithPath: path)
+    let data = try String(contentsOf: source, encoding: .utf8)
+    let saved = analyze(log: data)
+    s.adopt(saved, rawMode: false, url: source, sourceText: data)
+    let chosen = saved.faults.first { $0.source == fault.source && $0.code == fault.code }!
+    precondition(s.reviewRead(.extended(chosen))?.details.contains("19 06 13 2B 22 FF") == true, path)
+    precondition(s.reviewRead(.snapshot(chosen))?.details.contains("19 03") == true, path)
+  }
+  s.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+  let history = analysis.extendedHistory(source: fault.source, code: fault.code)
+  precondition(history.count == 1 && history[0].matched && history[0].statusLabel == "Status 09")
+  precondition(history[0].raw == "010C020B03C804021080")
+  precondition(history[0].counters.map { $0.value } == [2, 200, 12, 11, -128])
+  precondition(analysis.extendedHistory(source: "hs0 18DAF12B", code: fault.code).isEmpty)
+  precondition(analysis.extendedHistory(source: fault.source, code: "P132B-23").isEmpty)
+  let report = s.diagnosticReport
+  precondition(report.contains(history[0].raw) && report.contains(history[0].caution))
+  for row in history[0].counters {
+    precondition(report.contains("\(row.label) · \(row.value)"))
+  }
+  let unknown = log.replacingOccurrences(of: "22021080", with: "22027E80")
+  let unsupported = analyze(log: unknown)
+  s.adopt(unsupported, rawMode: false, synthetic: true, sourceText: unknown)
+  let raw = unsupported.extendedRecords.first!
+  precondition(raw.counters.isEmpty && !raw.issue.isEmpty)
+  precondition(s.diagnosticReport.contains(raw.raw) && s.diagnosticReport.contains(raw.issue))
+  precondition(!s.diagnosticReport.contains("Occurrences · 2"))
+  print("UDS · extended record approval, candidate values, unknown layout and source isolation verified")
 }
 
 @MainActor private func testSnapshots() throws {
