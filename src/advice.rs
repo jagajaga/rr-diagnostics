@@ -70,6 +70,7 @@ fn network_evidence(
     };
     json!({
         "year":year, "can_by_log_interface":buses,
+        "ibus_packets":serial("I-bus "),
         "ds2_packets":serial("DS2 "), "k_line_packets":serial("K-line "),
         "legacy":legacy,"audio":audio,
         "limits":"Only recognized UDS records on exact survey sources are counted. A missing match cannot prove a request was made, a module is fitted or a fault exists. Serial counts do not identify modules. No full vehicle verdict.",
@@ -106,6 +107,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     let mut replies = BTreeMap::<&str, BTreeMap<&str, u8>>::new();
     for pkt in &a.packets {
         if !pkt.source.starts_with("DS2 ")
+            && !pkt.source.starts_with("I-bus ")
             && let [sid @ (0x43 | 0x47 | 0x4a), n, ..] = pkt.bytes.as_slice()
             && pkt.description.is_some()
         {
@@ -128,7 +130,29 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         _ => None,
     };
     let routes = year.map(crate::survey_routes).unwrap_or_default();
-    json!({"network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
+    let pam = a
+        .packets
+        .iter()
+        .filter(|p| p.source.starts_with("DS2 "))
+        .filter_map(|p| p.description.as_deref())
+        .filter(|d| d.starts_with("PAM candidate"))
+        .collect::<Vec<_>>();
+    let mut display = a
+        .packets
+        .iter()
+        .filter(|p| p.source.starts_with("I-bus "))
+        .filter_map(|p| p.description.as_deref())
+        .filter(|d| d.starts_with("BMW display time candidate"));
+    let first = display.next();
+    let last = display.last().or(first);
+    let windows = a
+        .packets
+        .iter()
+        .filter_map(|p| p.description.as_deref())
+        .filter(|d| d.starts_with("Pin 8 window"))
+        .take(50)
+        .collect::<Vec<_>>();
+    json!({"first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."},"network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
     "uds_source_count":a.uds_sources.len(),"route_candidates":routes,
     "uds_limits":"Candidate routes only. No request history. Zero means an explicit empty 59 02 response under its filter. Null means no decoded fault reply. Counts use the last valid positive response. Negative replies include pending responses. Confirm module identity separately.",
     "obd_last_reported_counts":replies.into_iter().take(100).collect::<BTreeMap<_,_>>(),"obd_limits":"Missing categories or sources are unknown. Counts reflect the last decoded reply in capture order.","scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),
@@ -177,7 +201,7 @@ impl Field {
         let mut points = vec![];
         for p in packets
             .iter()
-            .filter(|p| p.source == self.source && p.bytes.starts_with(&prefix))
+            .filter(|p| p.time >= 0. && p.source == self.source && p.bytes.starts_with(&prefix))
         {
             let start = self.start_bit as usize;
             let width = self.bits as usize;

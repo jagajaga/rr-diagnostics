@@ -384,3 +384,98 @@ fn survey_source_evidence() {
     );
     assert_eq!(summary(&mixed)["route_candidates"], serde_json::json!([]));
 }
+
+#[test]
+fn ibus_separate_from_diagnostic_responses() {
+    // Recorded BMW E53 example. See the report for the source and exclusions.
+    let msg = "800CE724010031373A343920207F";
+    let a = analyze(format!(
+        "(?) ibus {msg}\n(12) ibus 3B0580410101FF\n(13) ibus 43038001C1"
+    ));
+    assert_eq!(a.packets.len(), 3);
+    assert_eq!(a.packets[0].time, -1.);
+    assert_eq!(a.packets[1].time, 12.);
+    assert!(a.responders.is_empty() && a.uds_sources.is_empty() && a.faults.is_empty());
+    let r = summary(&a);
+    assert!(
+        r["display_time_candidates"]["first"]
+            .as_str()
+            .unwrap()
+            .ends_with("17:49")
+    );
+    assert!(
+        r["obd_last_reported_counts"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    for line in [
+        format!("(-1) ibus {msg}"),
+        format!("(?) ds2 {msg}"),
+        format!("(1) ibus {msg}00"),
+        format!("(1) ibus {msg} trailing"),
+        "(1) ibus 800CE724010031373A343920207E".into(),
+        "(1) ibus 4304A0E7".into(),
+    ] {
+        let a = analyze(line);
+        assert!(a.packets.is_empty() && a.damaged == 1);
+    }
+    if let Ok(path) = std::env::var("RR_E53") {
+        let log = std::fs::read_to_string(path).unwrap();
+        let a = analyze(log);
+        assert_eq!((a.packets.len(), a.damaged), (299, 0));
+        assert_eq!(
+            a.events.iter().filter(|e| e.contains("time query")).count(),
+            3
+        );
+        assert_eq!(
+            a.events
+                .iter()
+                .filter(|e| e.contains("display time"))
+                .count(),
+            4
+        );
+        assert!(
+            summary(&a)["display_time_candidates"]["last"]
+                .as_str()
+                .unwrap()
+                .ends_with("17:50")
+        );
+    }
+}
+
+#[test]
+fn ibus_paired_never_authorizes_transmission() {
+    let log = "seconds,channel,frame\n0,ibus,3B0580410101FF\n0.1,pin8-tx,43040047\n0.2,ibus,800CE724010031373A343920207F\n0.3,pin8-rx,4304A0E7\n0.4,ibus,3B0580410101FF";
+    let a = analyze(log.into());
+    assert_eq!(a.packets.len(), 5);
+    assert_eq!(a.responders, ["DS2 43"]);
+    assert!(a.faults.is_empty() && a.uds_sources.is_empty());
+    assert!(
+        a.packets[3]
+            .description
+            .as_ref()
+            .unwrap()
+            .contains("I-bus frames in file order · 1")
+    );
+    assert_eq!(
+        summary(&a)["first_50_pin8_windows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(gateway_review(log.into(), 2008, "3.6 TDV8".into()).is_none());
+    for bad in [
+        "0.3,pin8-rx,43040047",
+        "0.3,pin8-rx,4404A0E0",
+        "0.1,pin8-rx,4304A0E7",
+        "6,pin8-rx,4304A0E7",
+        "0.3,pin8-rx,4304A0E0",
+        "0.3,unknown,4304A0E7",
+    ] {
+        let a = analyze(log.replace("0.3,pin8-rx,4304A0E7", bad));
+        assert!(a.damaged > 0 && a.responders.is_empty());
+        assert_eq!(summary(&a)["first_50_pin8_windows"], serde_json::json!([]));
+    }
+}

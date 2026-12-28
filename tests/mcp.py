@@ -141,6 +141,29 @@ try:
     legacy=json.loads(call('analyze_capture',log='(0.5) ds2 4304A0E7'))
     assert legacy['network_evidence']['ds2_packets']==1
     assert legacy['candidate_ids']==['DS2 43'] and legacy['fault_count']==0 and not legacy['obd_last_reported_counts']
+    paired = "seconds,channel,frame\n0.1,pin8-tx,43040047\n0.2,ibus,800CE724010031373A343920207F\n0.3,pin8-rx,4304A0E7"
+    observed = json.loads(call("analyze_capture", log=paired))
+    assert observed["network_evidence"]["ibus_packets"] == 1
+    assert observed["first_50_pin8_windows"][0].endswith("timing only · status A0")
+    assert observed["display_time_candidates"]["last"].endswith("17:49")
+    assert observed["candidate_ids"] == ["DS2 43"] and not observed["obd_last_reported_counts"]
+    assert not observed["parking_aid_candidates"] and not observed["profile_candidates"]
+    # Synthetic peer only. The inline tool has no connection to the adapter.
+    def frame(s):
+        check = 0
+        for b in bytes.fromhex(s):
+            check ^= b
+        return s + f'{check:02X}'
+    parts = [dict(event="session",version=1,pin=8,protocol="DS2",module="PAM",
+                  vin="SALLMAM738A123456",origin="recording")]
+    for t, (q, response) in enumerate([("430400","4307A0112233"),
+                                        ("43050401","4320A000008000"+"00"*24),
+                                        ("43050402","4320A000"+"00"*24+"004000")]):
+        parts.extend([dict(t=t,dir="tx",data=frame(q)),dict(t=t+.1,dir="rx",data=frame(response))])
+    pam = json.loads(call("analyze_capture",log="\n".join(map(json.dumps,parts))))
+    assert pam["parking_aid_candidates"][2].endswith("slot 18 · 40 · present bit")
+    assert not pam["fault_count"] and not pam["profile_candidates"]
+    print("Paired observations, untied VIN labels and candidate fault blocks passed")
     if os.getenv('RR_D4_SESSION'):
         # Public Discovery 4 read replies only. CAN segmentation and timing are synthetic.
         external = json.loads(Path(os.environ['RR_D4_SESSION']).read_text())

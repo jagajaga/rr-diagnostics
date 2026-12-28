@@ -53,6 +53,14 @@ For a recording, choose a source in **Session**, then **SDD fields** in **Signal
 
 See [technical notes and evidence](TECHNICAL.md) for VIN coverage, file formats, protocol assumptions, sources and validation gaps.
 
+## Cluster and I-bus
+
+For the **2008 3.6 TDV8**, the [wiring and service evidence](reports/L322%20I%20bus%20through%20OBD.md) shows the cluster mediating diagnostics to an internal I-bus device. **USB devices → Check pin 8 setup** requests adapter settings with the vehicle end disconnected. Save the output. Acknowledgement cannot verify the electrical route.
+
+**Read parking aid (DS2)** is an isolated bench experiment for 2007–09. It requires a matching [independent reference](TECHNICAL.md#parking-aid-reference) and explicit confirmation. No parking-aid address is assumed. The software peer exercises the read sequence. The actual Mongoose and vehicle have yet to be tested.
+
+**Session → Open responses** also accepts [I-bus recordings and paired pin 8 CSV](TECHNICAL.md#i-bus-recordings). Review the latest observations in Systems and individual packets in Signal explorer. Obtaining internal I-bus traffic requires a separate observer. No raw forwarding, clock setting or cluster display changes are available.
+
 ## Experimental adapter tests
 
 Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V168 does not identify a USB revision. Only a single matching 18E1:0104 device can run these tests. Each operation requires confirmation. Close other diagnostic software first.
@@ -62,7 +70,7 @@ Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V1
 3. **Scan both CAN buses** checks 20 candidate routes for 2007–09 or 16 for 2010–12. Select the matching year and engine first. Review the [address table and limitations](TECHNICAL.md#two-bus-survey). This checks HS first, then MS. Each fault request requires a matching VIN at that address. **Stop after request** preserves partial results. The model-year table excludes legacy and optical modules.
 4. **Read OBD identity** requests supported PIDs and VIN. **Scan OBD responses** requests ECU names, stored, pending and permanent emissions codes, and single readings of coolant temperature, engine speed and vehicle speed. These operations transmit functional requests and enable automatic flow control. See [the exact requests and limits](TECHNICAL.md#bounded-can-sessions).
 5. In **Telemetry**, choose a USB transport and **Review recording** for the [bounded OBD monitor](TECHNICAL.md#obd-monitor). After confirmation, it checks advertised PIDs and attempts up to 36 reads across RPM, coolant, speed, engine load, manifold pressure and airflow. Stop after a request to keep partial data.
-6. **Save output** preserves adapter status and request results. If any frames were received, choose **View and save capture** and **Save CAN log**. Incomplete sessions may contain partial data. Check the output first. Save before quitting. An operator can also approve an unsaved snapshot through AI connection.
+6. **Save output** preserves adapter status and request results. If any frames were received, choose **View and save capture** and **Save log**. Incomplete sessions may contain partial data. Check the output first. Save before quitting. An operator can also approve an unsaved snapshot through AI connection.
 
 To inspect the expected display without a cable, open [the synthetic two-bus recording](tests/survey.log) in **Session → Open responses**. Each source shows available evidence, including the last valid UDS fault reply and last negative reply. A candidate module name is an address hint. Confirm identity independently.
 

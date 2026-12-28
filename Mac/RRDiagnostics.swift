@@ -86,7 +86,11 @@ import SwiftUI
     if ProcessInfo.processInfo.environment["RR_MCP_VIEW"] == "1" { session.page = .assistant }
     for width in [960, 1380] {
       let host = NSHostingView(
-        rootView: Desk(s: session, initialClient: .persist, initialUSB: true).frame(
+        rootView: Desk(
+          s: session,
+          action: AdapterAction(rawValue: ProcessInfo.processInfo.environment["RR_OPERATION"] ?? "")
+            ?? .bench, initialClient: .persist, initialUSB: true
+        ).frame(
           width: CGFloat(width), height: 720))
       let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: width, height: 720), styleMask: [.borderless],

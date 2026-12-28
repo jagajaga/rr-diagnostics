@@ -1,4 +1,6 @@
-mod ds2;
+pub(crate) mod ds2;
+mod ibus;
+mod paired;
 mod uds;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 use std::collections::{BTreeSet, HashMap};
@@ -307,8 +309,13 @@ fn logger_row(line: &str) -> Option<(u32, u32, u32, String, Vec<u8>)> {
 
 #[uniffi::export]
 pub fn inspect_log(log: String, raw: bool) -> Analysis {
+    if !raw && log.lines().next() == Some(paired::HEADER) {
+        return paired::read(&log);
+    }
     if !raw && log.lines().next().is_some_and(ds2::json_header) {
-        return ds2::read_json(&log);
+        let mut a = ds2::read_json(&log);
+        crate::gateway::annotate(&log, &mut a);
+        return a;
     }
     let mut out = Analysis::default();
     let mut pending = HashMap::<String, Pending>::new();
@@ -349,6 +356,10 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
             } else {
                 out.damaged += 1
             }
+            continue;
+        }
+        if !raw && line.split_whitespace().nth(1) == Some("ibus") {
+            ibus::line(line, &mut out);
             continue;
         }
         if !raw && line.split_whitespace().nth(1) == Some("ds2") {

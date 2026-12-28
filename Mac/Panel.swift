@@ -163,7 +163,7 @@ struct Desk: View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
         if s.unsavedLog != nil {
-          Button("Save CAN log…") { s.saveLog() }
+          Button("Save log…") { s.saveLog() }
           Button("Discard…") { discardConfirmation = true }
             .alert("Discard the unsaved capture?", isPresented: $discardConfirmation) {
               Button("Cancel", role: .cancel) {}
@@ -187,7 +187,8 @@ struct Desk: View {
         HStack {
           metric("Sources", s.counts.count)
           metric("Packets", a.packets.count)
-          if !s.raw && !s.counts.keys.allSatisfy({ $0.hasPrefix("DS2 ") && $0.count == 6 }) {
+          if !s.raw && !s.counts.keys.allSatisfy({ $0.hasPrefix("DS2 ") || $0.hasPrefix("I-bus ") })
+          {
             metric("DTC records", a.faults.count)
           }
           if !s.raw { metric("Unknown", Int(a.skipped)) }
@@ -195,6 +196,10 @@ struct Desk: View {
         }
         if s.counts.keys.contains(where: { $0.hasPrefix("DS2 ") && $0.count == 6 }) {
           Text("DS2 · complete frames only. Module identity and fault meanings are unverified.")
+            .foregroundStyle(amber)
+        }
+        if s.counts.keys.contains(where: { $0.hasPrefix("I-bus ") }) {
+          Text("I-bus · a timing match alone cannot prove forwarding through the cluster.")
             .foregroundStyle(amber)
         }
         if a.sequenceGaps > 0 {
@@ -284,7 +289,7 @@ struct Desk: View {
             mint)
           Text("Start a session").font(.title2.bold())
           Text(
-            "Use responses for ISO-TP, KWP or DS2 recordings. Choose raw CAN for candump traffic or a logger CSV (epoch,seq,ms,id,dlc,data)."
+            "Open responses for ISO-TP, KWP, DS2, I-bus or paired pin 8 recordings. Choose raw CAN for candump traffic or a logger CSV (epoch,seq,ms,id,dlc,data)."
           ).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
             .fixedSize(horizontal: false, vertical: true)
           Button("Inspect a USB adapter") { s.page = .adapter }
@@ -419,6 +424,7 @@ struct Desk: View {
     }
   }
   var adapter: some View {
+    let review = action == .parking ? s.gatewayReviewText : nil
     let targets = action == .survey ? surveyRoutes(year: s.profile.year) : []
     return VStack(alignment: .leading, spacing: 16) {
       HStack {
@@ -446,18 +452,20 @@ struct Desk: View {
           }
           Button("Review and run…") { adapterConfirmation = true }
             .disabled(
-              (action.usesCAN && s.unsavedLog != nil) || (action == .survey && targets.isEmpty))
+              (action.replacesSession && s.unsavedLog != nil)
+                || (action == .survey && targets.isEmpty) || (action == .parking && review == nil))
           if s.adapterActive { ProgressView().controlSize(.small) }
         }.disabled(s.busy)
           .alert(action.label + "?", isPresented: $adapterConfirmation) {
             Button("Cancel", role: .cancel) {}
-            Button(action.usesCAN ? "Run on test bus" : "Vehicle disconnected · Run") {
+            Button(action.replacesSession ? "Run on test bus" : "Vehicle disconnected · Run") {
               s.runAdapter(action, route: route, serial: action != .bench && s.transportSerial)
             }
           } message: {
             Text(
               (action == .survey ? s.profile.engine + " · " : "")
-                + action.warning(route, serial: s.transportSerial, year: s.profile.year))
+                + action.warning(route, serial: s.transportSerial, year: s.profile.year)
+                + (review.map { "\n\n" + $0 } ?? ""))
           }
         if action.selectable {
           Picker("Network", selection: $route) {
@@ -466,7 +474,28 @@ struct Desk: View {
         }
         Text(action.details(s.transportSerial)).foregroundStyle(.secondary).fixedSize(
           horizontal: false, vertical: true)
-        if action == .survey {
+        if action == .parking {
+          if let review {
+            Text(review).font(.callout.monospaced()).textSelection(.enabled).fixedSize(
+              horizontal: false, vertical: true)
+          } else {
+            Text(
+              "Requires a labelled pin 8 JSONL from an independent read of the same module. Match the year and engine in the sidebar."
+            ).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          }
+          HStack {
+            Button("Open reference…") { s.open() }.disabled(s.busy || s.unsavedLog != nil)
+            Link(
+              "Recording format ↗",
+              destination: URL(
+                string:
+                  "https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#parking-aid-reference"
+              )!)
+          }
+        } else if action == .pin8 {
+          Text("An acknowledgement cannot verify the wiring, parity or I-bus access.")
+            .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        } else if action == .survey {
           if targets.isEmpty {
             Text("Two-bus scan available for 2007–12 only.").foregroundStyle(amber)
           } else {
@@ -617,7 +646,7 @@ struct Explorer: View {
               let p = packets[i]
               VStack(alignment: .leading, spacing: 4) {
                 Text(
-                  String(format: "%.4f   ", p.time)
+                  (p.time < 0 ? "Untimed   " : String(format: "%.4f   ", p.time))
                     + p.bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
                 ).font(.body.monospaced()).textSelection(.enabled)
                 if let d = p.description { Text(d).foregroundStyle(.secondary) }

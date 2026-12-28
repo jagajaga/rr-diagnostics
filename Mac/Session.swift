@@ -9,9 +9,11 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, listen, uds, survey, obd, scan, monitor
+  case bench, board, pin8, listen, uds, survey, obd, scan, monitor, parking
   var label: String {
     switch self {
+    case .pin8: return "Check pin 8 setup"
+    case .parking: return "Read parking aid (DS2)"
     case .bench: return "USB self-check"
     case .board: return "Read board identity"
     case .listen: return "Record CAN traffic"
@@ -23,6 +25,7 @@ enum AdapterAction: String, CaseIterable {
     }
   }
   var selectable: Bool { self == .listen || self == .uds }
+  var replacesSession: Bool { usesCAN || self == .parking }
   var usesCAN: Bool {
     selectable || self == .survey || self == .obd || self == .scan || self == .monitor
   }
@@ -32,6 +35,12 @@ enum AdapterAction: String, CaseIterable {
   }
   var detail: String {
     switch self {
+    case .pin8:
+      return
+        "Disconnect the vehicle end. Request pin 8 at 9600 baud with even parity, then close the channel. No diagnostic message is sent."
+    case .parking:
+      return
+        "Isolated bench only · 2007–09. Request identification on pin 8. Read two fault blocks only if the reply matches the reference exactly."
     case .bench:
       return
         "Disconnect from the vehicle. Open the USB interface, check for an interrupt and close."
@@ -80,6 +89,9 @@ enum AdapterAction: String, CaseIterable {
     let addresses = self == .uds ? " " + jlrTargets(operation: operation(route)) + "." : ""
     return (serial && self != .bench ? "USB serial · " : "Direct USB · ") + details(serial)
       + addresses
+      + (self == .parking
+        ? " Check the file against the bench module. The VIN label cannot confirm its identity. This may start the firmware, wake modules and replace the session."
+        : "")
       + (usesCAN
         ? " Isolated test bus only · \(path.label) · \(path.wiring). This may start the adapter firmware and affect the bus. The capture will replace the open session."
         : "") + " Close other adapter tools first. Hardware support is unverified."
@@ -163,6 +175,12 @@ enum Page: String, CaseIterable {
   @Published var request: RelayRequest?
   @Published private(set) var requestedCapture: UUID?
   private var originalLog: String?
+  var gatewayReviewText: String? {
+    guard !raw, !example, captureURL != nil, unsavedLog == nil,
+      let originalLog, originalLog.utf8.count <= 65536
+    else { return nil }
+    return gatewayReview(log: originalLog, year: profile.year, engine: profile.engine)
+  }
   private var scanningFor: UInt64?
   func allowRequests(_ enabled: Bool, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
     if enabled {
@@ -337,7 +355,12 @@ enum Page: String, CaseIterable {
       surveyCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     }
   ) {
-    guard !busy && (!action.usesCAN || unsavedLog == nil) else { return }
+    guard !busy && (!action.replacesSession || unsavedLog == nil) else { return }
+    let reference = action == .parking ? originalLog : nil
+    guard action != .parking || gatewayReviewText != nil else {
+      notice = "Open a matching independent parking-aid recording first."
+      return
+    }
     if let requestID {
       refreshRequest()
       guard let request, request.id == requestID, request.survey, !request.shared,
@@ -374,6 +397,11 @@ enum Page: String, CaseIterable {
       }
       let (report, log) = await Task.detached {
         let header = [action.label, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104")]
+        if let reference {
+          let result = gatewayCapture(
+            log: reference, year: year, engine: engine, serial: serial, confirmed: true)
+          return ((header + [result.note]).joined(separator: "\n"), result.log)
+        }
         if action == .bench {
           return ((header + [mongooseBench(confirmed: true)]).joined(separator: "\n"), "")
         }
@@ -400,14 +428,14 @@ enum Page: String, CaseIterable {
         sessionJournal = report
         if recording != nil {
           page = .signals
-        } else if action == .survey || action == .uds || action == .scan {
+        } else if action == .survey || action == .uds || action == .scan || action == .parking {
           page = .systems
         }
         if let requestID, request?.id == requestID {
           requestedCapture = captureRevision
           page = .reader
         }
-      } else if action.usesCAN {
+      } else if action.replacesSession {
         if let requestID {
           decline(requestID)
           notice = "No new data to share. Review USB devices for details."
@@ -480,8 +508,9 @@ enum Page: String, CaseIterable {
         + a.udsSources.map { $0.source + "  " + $0.evidence }
         + a.packets.map { packet in
           let hex = packet.bytes.map { String(format: "%02X", $0) }.joined()
+          let stamp = packet.time < 0 ? "Untimed" : String(packet.time)
           return
-            "\(packet.time)  \(packet.source)  \(hex)  \(packet.description ?? "Uninterpreted")"
+            "\(stamp)  \(packet.source)  \(hex)  \(packet.description ?? "Uninterpreted")"
         }).joined(separator: "\n"), "Decoded.txt")
   }
 }

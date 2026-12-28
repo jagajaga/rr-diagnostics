@@ -3,7 +3,7 @@
 use super::{Analysis, Packet};
 use std::collections::BTreeSet;
 
-fn octets(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn octets(s: &str) -> Option<Vec<u8>> {
     if s.is_empty()
         || s.len() > 1020
         || s.len() % 2 != 0
@@ -16,10 +16,10 @@ fn octets(s: &str) -> Option<Vec<u8>> {
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
         .collect()
 }
-fn valid(b: &[u8]) -> bool {
+pub(crate) fn valid(b: &[u8]) -> bool {
     b.len() >= 4 && usize::from(b[1]) == b.len() && b.iter().fold(0u8, |a, b| a ^ b) == 0
 }
-fn record(t: f64, b: Vec<u8>, out: &mut Analysis, sources: &mut BTreeSet<String>) {
+pub(super) fn record(t: f64, b: Vec<u8>, out: &mut Analysis, sources: &mut BTreeSet<String>) {
     let source = format!("DS2 {:02X}", b[0]);
     let msg = format!(
         "DS2 response candidate · status {:02X} · {} payload bytes · module unverified",

@@ -5,6 +5,7 @@ import SwiftUI
 struct SourceIndex {
   var groups = [String: [Int]]()
   var packets = [String: Int]()
+  var serialEvidence = [String: [String]]()
   var uds = [String: UdsSource]()
   var signals = [String: Set<String>]()
   var replyCounts = [String: [UInt8: UInt8]]()
@@ -24,8 +25,18 @@ struct SourceIndex {
     if a.sequenceGaps > 0 { warnings.append("\(a.sequenceGaps) sequence gaps") }
     for p in a.packets {
       packets[p.source, default: 0] += 1
+      if p.source.hasPrefix("I-bus ") || p.source.hasPrefix("DS2 ") {
+        if let text = p.description {
+          if text.hasPrefix("PAM candidate") {
+            serialEvidence[p.source, default: []].append(text)
+          } else if text.hasPrefix("Pin 8 window") || text.hasPrefix("BMW display time candidate") {
+            serialEvidence[p.source] = ["Last in file · " + text]
+          }
+        }
+        continue
+      }
       // Only count positives already validated by the response decoder.
-      guard p.description != nil, !p.source.hasPrefix("DS2 "), p.bytes.count >= 2 else { continue }
+      guard p.description != nil, p.bytes.count >= 2 else { continue }
       let service = p.bytes[0]
       if [0x43, 0x47, 0x4A, 0x58].contains(service) {
         replyCounts[p.source, default: [:]][service] = p.bytes[1]
@@ -43,6 +54,7 @@ struct SourceIndex {
     }
   }
   func reported(_ source: String) -> [String] {
+    if let evidence = serialEvidence[source] { return evidence }
     guard let counts = replyCounts[source] else { return [] }
     var lines = [String]()
     let obd: [(UInt8, String)] = [(0x43, "Stored"), (0x47, "Pending"), (0x4a, "Permanent")]
@@ -433,7 +445,10 @@ struct SystemsView: View {
         } else if s.raw {
           Text("Raw traffic · no diagnostic interpretation").foregroundStyle(amber)
         } else if id.hasPrefix("DS2 ") {
-          Text("DS2 framing only. Module and fault format unverified.").foregroundStyle(amber)
+          Text("DS2 · module and fault format unverified.").foregroundStyle(amber)
+        } else if id.hasPrefix("I-bus ") {
+          Text("Passive recording · BMW framing. L322 compatibility unverified.").foregroundStyle(
+            amber)
         } else {
           Text("Recorded source · module identity unknown").foregroundStyle(.secondary)
         }

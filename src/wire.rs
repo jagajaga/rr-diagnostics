@@ -2,6 +2,7 @@
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
 mod jlr;
 mod monitor;
+mod pin8;
 pub use monitor::MonitorControl;
 mod survey;
 pub(crate) use jlr::Bus;
@@ -24,6 +25,8 @@ pub(crate) trait Pipe {
 }
 pub(crate) enum Mode {
     Identify,
+    CheckPin8,
+    Parking(crate::gateway::Reference),
     Listen(Bus),
     Discover(Bus),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
@@ -61,6 +64,7 @@ struct Link<'a, T: Pipe> {
     extended: bool,
     discovering: bool,
     inbox: jlr::Inbox,
+    line: pin8::Line,
 }
 
 impl<T: Pipe> Link<'_, T> {
@@ -104,8 +108,15 @@ impl<T: Pipe> Link<'_, T> {
                 ));
             }
             10 if b.len() >= 20 && long(b, 12) == 0x106 && word(b, 6) == self.seq => {
+                if self.channel == Some(pin8::LINE) && (self.tx_done || self.line.start.is_none()) {
+                    return Err("Unexpected serial confirmation".into());
+                }
                 self.tx_done = true
             }
+            10 if self.channel == Some(pin8::LINE) && (b.len() < 20 || long(b, 12) != 0x108) => {
+                return Err("Unexpected serial status or stale confirmation".into());
+            }
+            9 if self.channel == Some(pin8::LINE) => self.receive_line(b)?,
             9 => {
                 if b.len() < 28 || b.len() != 24 + word(b, 22) as usize || b.len() > 36 {
                     return Err("Invalid CAN packet size".into());
@@ -227,8 +238,12 @@ impl<T: Pipe> Link<'_, T> {
         }
         if kind != 5 || fw != 0x01011000 || !matches!(state, 1 | 2) {
             return Err(format!(
-                "{info}. No matching capture reference. CAN blocked."
+                "{info}. No matching capture reference. CAN and serial blocked."
             ));
+        }
+        if matches!(mode, Mode::CheckPin8) {
+            self.select_pin8()?;
+            return Ok(format!("{info}. No diagnostic payload sent."));
         }
         if state == 2 {
             self.command(DEVICE, 0x103, &[])?;
@@ -244,7 +259,8 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Listen(bus) => self.open_raw(bus, true)?,
             Mode::Discover(bus) => self.open_raw(bus, false)?,
             Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,
-            Mode::Identify => unreachable!(),
+            Mode::Identify | Mode::CheckPin8 => unreachable!(),
+            Mode::Parking(reference) => self.parking(reference)?,
             Mode::Obd | Mode::Scan | Mode::Monitor(_) => {
                 self.channel = Some(ISO);
                 self.command(ISO, 6, &[0, 0, 0, 0, 0x20, 0xa1, 7, 0])?;
@@ -388,13 +404,30 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
         extended: false,
         discovering: false,
         inbox: jlr::Inbox::default(),
+        line: pin8::Line::default(),
     };
-    let identity_only = matches!(mode, Mode::Identify);
-    let mut note = link
-        .run(mode)
-        .unwrap_or_else(|e| format!("Incomplete session · {e}"));
+    let identity_only = matches!(mode, Mode::Identify | Mode::CheckPin8);
+    let label = match &mode {
+        Mode::Parking(r) => Some(r.vin.clone()),
+        _ => None,
+    };
+    let result = link.run(mode);
+    if let Some(vin) = &label
+        && !link.log.is_empty()
+    {
+        let origin = if result.is_ok() {
+            "recording"
+        } else {
+            "incomplete"
+        };
+        let header = serde_json::json!({"event":"session","version":1,"protocol":"DS2","pin":8,"module":"PAM","vin":vin,"origin":origin});
+        link.log.insert_str(0, &format!("{header}\n"));
+    }
+    let mut note = result.unwrap_or_else(|e| format!("Incomplete session · {e}"));
     let failures = link.close();
-    if !identity_only {
+    if label.is_some() {
+        write!(note, " · {} received serial chunks", link.count).unwrap();
+    } else if !identity_only {
         write!(note, " · {} received frames", link.count).unwrap();
     }
     if !failures.is_empty() {
@@ -406,6 +439,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    mod pin8_tests;
     use super::*;
     use std::collections::VecDeque;
     fn hex(s: &str) -> Vec<u8> {

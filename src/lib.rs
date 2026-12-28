@@ -11,7 +11,9 @@ mod advice;
 pub use advice::*;
 mod capture;
 pub use capture::*;
-pub use mongoose::monitor_capture;
+pub use mongoose::{gateway_capture, monitor_capture};
+mod gateway;
+pub use gateway::gateway_review;
 pub use wire::MonitorControl;
 uniffi::setup_scaffolding!();
 

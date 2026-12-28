@@ -2,9 +2,11 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Systems, Fault codes and Telemetry** work from session data. Inspect recorded sources, filter codes, review UDS status flags and export a report or channel CSV. The app starts empty. The simulator screens, example recording and MCP simulation tool have been removed from the package.
+**Cluster diagnostics** adds a disconnected pin 8 setup check and an isolated parking-aid bench experiment. The read requires an independent reference, matching module identification and explicit confirmation. The pin 8 path has passed software peer checks only. Keep the vehicle disconnected.
 
-**OBD recording** checks the supported PID mask per source and polls up to six standard measurements for up to 36 reads. It requires operator confirmation and an isolated test bus. No cable or vehicle has been verified.
+**I-bus analysis** accepts passive recordings and synchronized pin 8 observations. Systems and MCP show timing and candidate evidence. The reader was checked against a public BMW recording. No raw I-bus forwarding, clock setting, display editing, configuration or tuning.
+
+[Wiring research](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/L322%20I%20bus%20through%20OBD.md) · [Recording formats and safeguards](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#pin-8-and-the-cluster)
 
 **Claude-Persist for Mac** is available in AI connection. Enable optional USB identification during setup and use Copy USB request for a 90-second cable check. Leave the vehicle end disconnected. The helper can inspect numeric USB details while RR Diagnostics is closed. Disable that permission through setup.
 

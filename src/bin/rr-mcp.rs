@@ -329,7 +329,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Analyze inline response-only candump, KWP, DS2 or version 1 serial JSONL up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
+        description = "Analyze inline response candump, KWP, DS2, I-bus, paired pin 8 CSV or version 1 serial JSONL up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
         annotations(read_only_hint = true)
     )]
     fn analyze_capture(&self, Parameters(p): Parameters<Log>) -> Result<String, String> {
@@ -361,7 +361,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Inspect time-ordered payloads including unknown records in an operator-selected file. Optional exact source from diagnose_session. Page by offset. Bytes depend on capture mode.",
+        description = "Inspect payloads in capture order (null time for untimed I-bus frames) including unknown records in an operator-selected file. Optional exact source from diagnose_session. Page by offset. Bytes depend on capture mode.",
         annotations(read_only_hint = true)
     )]
     fn inspect_packets(&self, Parameters(p): Parameters<Source>) -> Result<String, String> {
@@ -372,7 +372,7 @@ impl Diagnostics {
             .iter()
             .filter(|v| p.source.as_ref().is_none_or(|s| s == &v.source));
         let total = rows.clone().count();
-        let data=rows.skip(p.offset).take(50).map(|r|json!({"time":r.time,"source":r.source,"length":r.bytes.len(),"first_128_bytes":r.bytes.iter().take(128).map(|b|format!("{b:02X}")).collect::<String>(),"decoded":r.description.as_ref().map(|s|s.chars().take(256).collect::<String>())})).collect::<Vec<_>>();
+        let data=rows.skip(p.offset).take(50).map(|r|json!({"time":(r.time>=0.).then_some(r.time),"source":r.source,"length":r.bytes.len(),"first_128_bytes":r.bytes.iter().take(128).map(|b|format!("{b:02X}")).collect::<String>(),"decoded":r.description.as_ref().map(|s|s.chars().take(256).collect::<String>())})).collect::<Vec<_>>();
         Ok(json!({"total":total,"packets":data}).to_string())
     }
 

@@ -253,7 +253,10 @@ impl Measurement {
 // Raw logs may contain unrelated broadcasts. Interpret only single-frame candidates.
 // Response mode already reassembles ISO-TP and strips PCI in the reader.
 fn response(packet: &Packet, raw: bool) -> Option<(u16, &[u8])> {
-    if packet.source.starts_with("K-line ") || packet.source.starts_with("DS2 ") {
+    if packet.source.starts_with("K-line ")
+        || packet.source.starts_with("DS2 ")
+        || packet.source.starts_with("I-bus ")
+    {
         return None;
     }
     let mut data = packet.bytes.as_slice();

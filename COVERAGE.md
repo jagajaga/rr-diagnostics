@@ -10,6 +10,7 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 | --- | --- | --- |
 | Identity | Two catalogue VIN layouts, 2002–12 model-year profiles | Actual build sheet, market variations, verified VIN request |
 | Mongoose | USB inventory, endpoint descriptors, experimental 18E1:0104 handshake and board check, direct USB replay and virtual macOS CDC peer in tests | Target hardware revision, firmware, USB transport, wiring and independently verified read-only traffic |
+| Cluster and parking aid | [Pin 8 setup and fixed DS2 reads](TECHNICAL.md#parking-aid-reference) tested against a software peer. Passive I-bus importer checked against 299 BMW frames. Paired trace timing tested on synthetic input. | Actual cable routing, module address and firmware, L322 replies, raw I-bus, clock and display control |
 | Legacy serial | DS2 complete frames, split JSONL replies and echo exclusion checked against BMW recordings, KWP offline decoder | Physical interface and pins, L322-specific DS2 variant, identification and DTC schemas |
 | HS/MS CAN | Separate log interfaces, experimental 11/29-bit JLR recording and fixed UDS probes on 6/14 and 3/11, offline 2010 MS-CAN capture | Physical verification, MS-CAN routing and manufacturer addressing |
 | Symptom rules | Optional private lookup of 9,594 rules across four SDD groups, with profile and subtype checks in the app and MCP | Actual equipment, ECU identity, permissions, procedure contents and test execution |
@@ -21,7 +22,7 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 | ABS/DSC, transmission, transfer case, gateway | Recorded sources, UDS fault status and candidate routes where documented | Module discovery, actual-status interpretation, service routines and adaptations |
 | Door modules and mirrors | Published references below | Module identification, coding, automatic folding |
 | Exterior lighting | Published references below | Circuit-specific diagnosis, verified LED options and configuration |
-| HVAC, audio, seats, park assist, steering, restraints, immobilizer, instrument cluster, TPMS, differential and other options | Generic log analysis if supported records exist | Module-specific support, DS2, MOST and other legacy protocols |
+| HVAC, audio, seats, steering, restraints, immobilizer, instrument cluster, TPMS, differential and other options | Generic log analysis if supported records exist | Module-specific support, DS2, MOST and other legacy protocols |
 | Configuration and service | Offline references only | CCF and per-module backup, authorization, edit, verification and recovery |
 | AI integration | Optional USB metadata, operator-approved app snapshots and bench scan requests, model-year evidence, SDD lookups and signal analysis | Physical actions, arbitrary ECU commands, remote vehicle access |
 

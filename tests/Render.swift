@@ -39,6 +39,17 @@ import SwiftUI
     precondition(AdapterAction.uds.warning(.ms11).contains("726 → 72E"))
     precondition(AdapterAction.board.warning(.hs29, serial: true).contains("USB serial"))
     precondition(!AdapterAction.board.warning(.hs29, serial: true).contains("echo"))
+    precondition(!AdapterAction.pin8.replacesSession && AdapterAction.parking.replacesSession)
+    precondition(
+      !AdapterAction.parking.usesCAN
+        && AdapterAction.parking.warning(.hs11).contains("Isolated bench"))
+    precondition(AdapterAction.pin8.warning(.ms29).contains("Disconnect the vehicle"))
+    precondition(jlrCapture(operation: "pin8", confirmed: false).note.contains("confirmation"))
+    precondition(
+      gatewayCapture(log: "", year: 2008, engine: s.profile.engine, serial: false, confirmed: false)
+        .note.contains("confirmation"))
+    s.runAdapter(.parking, route: .ms11, serial: false)
+    precondition(!s.busy && s.unsavedLog == fixture)
     precondition(!AdapterAction.board.usesCAN && AdapterAction.listen.usesCAN)
     s.adopt(
       analyze(log: fixture), rawMode: false, url: URL(fileURLWithPath: "tests/sample.log"),
@@ -64,7 +75,8 @@ import SwiftUI
       for (idx, p)
         in (Page.allCases + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
-          .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals,
+          .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
+          .systems,
         ])
         .enumerated()
       {
@@ -143,6 +155,15 @@ import SwiftUI
           s.discardCapture()
           s.vin = ""
         }
+        if idx == 25 {
+          s.runAdapter(.parking, route: .ms11, serial: false)
+          precondition(!s.busy && s.gatewayReviewText == nil)
+        }
+        if idx == 26 {
+          let clock = "(?) ibus 800CE724010031373A343920207F"
+          s.adopt(analyze(log: clock), rawMode: false, log: clock, synthetic: true)
+          precondition(s.diagnosticReport.contains("17:49") && s.sourceIndex.replyCounts.isEmpty)
+        }
         if idx == 19 {
           s.activeSurvey = SurveyControl()
           s.surveyStep = 9
@@ -155,10 +176,15 @@ import SwiftUI
           s.request = RelayRequest(id: 1, code: "41C59032", survey: true, shared: false)
         }
         s.transportSerial = idx == 11
+        let op: AdapterAction =
+          idx == 24
+          ? .pin8
+          : idx == 25
+            ? .parking : idx == 17 || idx == 19 ? .survey : idx >= 10 ? .uds : demo ? .scan : .bench
         let host = NSHostingView(
           rootView: Desk(
             s: s,
-            action: idx == 17 || idx == 19 ? .survey : idx >= 10 ? .uds : demo ? .scan : .bench,
+            action: op,
             route: idx == 11 ? .ms11 : .hs29,
             initialClient: idx == 20 ? .persist : .codex, initialUSB: idx == 20
           ).frame(width: CGFloat(w), height: 720)

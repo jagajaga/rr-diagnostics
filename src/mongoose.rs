@@ -247,6 +247,7 @@ pub struct VehicleCapture {
 fn operation_mode(operation: &str) -> Option<Mode> {
     Some(match operation {
         "board" => Mode::Identify,
+        "pin8" => Mode::CheckPin8,
         "listen" => Mode::Listen(Bus::Hs11),
         "listen-hs29" => Mode::Listen(Bus::Hs29),
         "listen-ms11" => Mode::Listen(Bus::Ms11),
@@ -323,6 +324,28 @@ pub fn monitor_capture(
         };
     }
     capture(Mode::Monitor(control), serial)
+}
+#[uniffi::export]
+pub fn gateway_capture(
+    log: String,
+    year: u16,
+    engine: String,
+    serial: bool,
+    confirmed: bool,
+) -> VehicleCapture {
+    if !confirmed {
+        return VehicleCapture {
+            note: "Explicit operator confirmation required".into(),
+            log: String::new(),
+        };
+    }
+    match crate::gateway::Reference::load(&log, year, &engine) {
+        Ok(r) => capture(Mode::Parking(r), serial),
+        Err(note) => VehicleCapture {
+            note,
+            log: String::new(),
+        },
+    }
 }
 fn capture(mode: Mode, serial: bool) -> VehicleCapture {
     let reject = |message: &str| VehicleCapture {

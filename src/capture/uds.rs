@@ -20,6 +20,7 @@ pub(super) fn summarize(a: &Analysis) -> Vec<UdsSource> {
         if p.description.is_none()
             || p.source.starts_with("K-line ")
             || p.source.starts_with("DS2 ")
+            || p.source.starts_with("I-bus ")
         {
             continue;
         }
