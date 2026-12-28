@@ -127,6 +127,36 @@ extension Fault {
   }
 }
 
+extension CalendarStep {
+  static let caution = "The link to the dashboard clock and the setting method are unverified."
+  var shiftLabel: String { String(format: "%+lld s", shiftSeconds) }
+  var timing: String {
+    let stamp = String(format: "First new reading at %.3f s", time)
+    guard let marker, let delta = markerDelta else { return stamp }
+    let distance = String(format: "%.3f s", abs(delta))
+    if delta == 0 { return stamp + " · At marker #\(marker)" }
+    return stamp + " · \(distance) \(delta < 0 ? "before" : "after") marker #\(marker)"
+  }
+  var frameSummary: String {
+    let elapsed = String(format: "%.3f s", gapSeconds)
+    return "\(framesBefore) frames before · \(framesAfter) after · \(elapsed) elapsed between readings"
+  }
+}
+
+extension Analysis {
+  var calendarLines: [String] {
+    var lines = events.filter { $0.hasPrefix("Calendar candidate") }
+    for step in calendarSteps {
+      lines.append(
+        "Possible time jump · \(step.source) · \(step.before) → \(step.after) · \(step.shiftLabel) beyond elapsed time"
+      )
+      lines += [step.timing, step.frameSummary]
+    }
+    if !calendarSteps.isEmpty { lines.append(CalendarStep.caution) }
+    return lines
+  }
+}
+
 extension Session {
   var vehicleMatches: Bool {
     guard let p = sourceIndex.identity else { return false }
@@ -145,9 +175,8 @@ extension Session {
       "Packets \(a.packets.count) · Sources \(counts.count) · Fault records \(a.faults.count)",
       "Counts reflect only recorded traffic. Missing replies cannot establish vehicle health or fitted equipment.",
     ]
-    lines += a.events.filter {
-      $0.hasPrefix("Calendar candidate") || $0.hasPrefix("AHCM candidate")
-    }
+    lines += a.calendarLines
+    lines += a.events.filter { $0.hasPrefix("AHCM candidate") }
     for heater in a.heaterTraces {
       lines.append(
         "Heater candidate · 2010 reference · \(heater.source) · \(heater.paired) matched pairs · status bits disagree in \(heater.conflicts) of \(heater.statusCount) replies · operation unknown"

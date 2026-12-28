@@ -2,10 +2,10 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Fault codes** shows [stored UDS conditions](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/snapshots.md) and raw bytes alongside the matching fault. The app can review a targeted snapshot read on an isolated bench. It checks the full VIN, code and available record numbers before requesting individual records.
+**Session** highlights possible time jumps in a saved raw CAN recording. Inspect the source, compare the nearest marker, and keep the readings in the exported report. The clock analysis was checked against synthetic changes and two 2010 recordings with ordinary time progression.
 
-**Reports and MCP** keep stored conditions separate from current measurements. With a matching private SDD 169 library they can show candidate readings.
+**MCP** adds [compare_display](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#compare-labels-on-the-driver-display) for comparing labels independently seen between the gauges with recorded traffic. Only synthetic display matches have been tested.
 
-The tests used synthetic ECU replies and a software adapter. No physical Mongoose or L322 has been validated. Clock and driver display changes remain unavailable.
+The 2008 clock signal remains unidentified. The app cannot set the clock or change the driver display. No physical Mongoose or L322 has been validated.
 
 The first check is USB identification with the vehicle end disconnected. Firmware, electrical silence, simultaneous reception and module reads still need physical validation. No ECU writes or tuning. [Bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).

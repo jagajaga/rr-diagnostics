@@ -240,29 +240,7 @@ struct Desk: View {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
             HeaterEvidence(s: s, a: a)
-            ForEach(a.calendarCandidates, id: \.source) { clock in
-              VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                  Text("Calendar candidate").font(.headline)
-                  Text(clock.source).tagText()
-                  Spacer()
-                  Button("Inspect frames") {
-                    s.selectedSource = clock.source
-                    s.page = .explore
-                  }
-                }
-                Text(clock.first + "  →  " + clock.last).font(.body.monospaced()).textSelection(
-                  .enabled)
-                Text(
-                  "\(clock.frames) frames · \(clock.minuteRollovers) minute rollovers · \(a.sequenceGaps) log gaps"
-                )
-                .foregroundStyle(.secondary)
-                Text(
-                  "Bytes 2–7 track elapsed time. The source and clock-setting method are unknown."
-                )
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-              }.card()
-            }
+            CalendarEvidence(s: s, analysis: a)
             if let status = a.clipStatus {
               ClipEvents(analysis: a, status: status).id(s.captureRevision)
             }
@@ -764,6 +742,47 @@ private struct TimelinePanel: View {
         "Save up to 2 million frames in CSV clips. Mark events to compare one second on each side."
       ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
+  }
+}
+
+private struct CalendarEvidence: View {
+  @ObservedObject var s: Session
+  let analysis: Analysis
+
+  var body: some View {
+    ForEach(analysis.calendarSteps.indices, id: \.self) { i in
+      let step = analysis.calendarSteps[i]
+      evidence(
+        "Possible time jump", source: step.source, from: step.before, to: step.after,
+        detail: step.frameSummary, note: CalendarStep.caution, step: step)
+    }
+    ForEach(analysis.calendarCandidates, id: \.source) { clock in
+      evidence(
+        "Calendar candidate", source: clock.source, from: clock.first, to: clock.last,
+        detail: "\(clock.frames) frames · \(clock.minuteRollovers) minute rollovers · \(analysis.sequenceGaps) log gaps",
+        note: "Bytes 2–7 track elapsed time. The source and clock-setting method are unknown.")
+    }
+  }
+
+  private func evidence(
+    _ title: String, source: String, from: String, to: String, detail: String, note: String,
+    step: CalendarStep? = nil
+  ) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text(title).font(.headline)
+        Text(source).tagText()
+        Spacer()
+        Button("Inspect frames") { s.inspect(source) }
+      }
+      HStack(spacing: 12) {
+        Text(from + "  →  " + to).font(.body.monospaced()).textSelection(.enabled)
+        if let step { Text(step.shiftLabel).tagText(amber) }
+      }
+      if let step { Text(step.timing).monospacedDigit() }
+      Text(detail).foregroundStyle(.secondary)
+      Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }.card()
   }
 }
 

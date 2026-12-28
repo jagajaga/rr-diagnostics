@@ -189,19 +189,25 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
             "data_truncated":n!=f.data.len()})
         })
         .collect::<Vec<_>>();
-    json!({"freeze_frame_count":a.freeze_frames.len(),"freeze_frames":stored,
+    let mut report = json!({"freeze_frame_count":a.freeze_frames.len(),"freeze_frames":stored,
     "freeze_frame_limits":"UDS 59 04 response candidates. First 20 headers, each with up to 192 payload bytes. Receipt time is not fault time. These records are separate from live readings and fault counts. Check original bytes and vehicle applicability. Missing or unmatched values are unknown.",
     "heater_ds2_label":heater_label,"heater_fault_candidates":a.heater_faults,
     "heater_can_candidates":a.heater_traces.iter().take(20).collect::<Vec<_>>(),
-    "heater_limits":"DS2 codes are layout hypotheses from a labelled file. Occurrences are unverified bytes. CAN counts are raw observations matching a 2010 reference. Only paired reads contribute samples. The two status bits disagree. No flame, current condition or 2008 CAN compatibility inferred.",
-    "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."},"network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
+    "heater_limits":"DS2 codes are layout hypotheses from a labelled file. Occurrences are unverified bytes. CAN counts are raw observations matching a 2010 reference. Only paired reads contribute samples. The two status bits disagree. No flame, current condition or 2008 CAN compatibility inferred.","network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
     "scan_outcome":a.scan_outcome,
     "scan_outcome_limits":"Untrusted log metadata only. Null means unavailable. Missing primary and secondary count 7E8 and 7E9 windows without a decoded reply. Unanswered windows count UDS timeouts. Routes name candidate reply sources. A route heading cannot confirm transmission. No completeness or vehicle health guarantee.",
     "uds_source_count":a.uds_sources.len(),"route_candidates":routes,
     "uds_limits":"Candidate routes only. No request history. Zero means an explicit empty 59 02 response under its filter. Null means no decoded fault reply. Counts use the last valid positive response. Negative replies include pending responses. Confirm module identity separately.",
     "obd_last_reported_counts":replies.into_iter().take(100).collect::<BTreeMap<_,_>>(),"obd_limits":"Missing categories or sources are unknown. Counts reflect the last decoded reply in capture order.","scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),
  "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"sequence_gaps":a.sequence_gaps,"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
- "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100})
+ "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100});
+    let recording = json!({
+    "calendar_steps":a.calendar_steps,"step_limits":"Up to 20 changes between stable calendar runs. Approximate shift excludes elapsed host time. A marker within two seconds is a timing comparison only. No cause, dashboard association or command inferred.",
+    "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."}});
+    if let (Some(fields), serde_json::Value::Object(extra)) = (report.as_object_mut(), recording) {
+        fields.extend(extra);
+    }
+    report
 }
 
 /// Generic field hypothesis. Big-endian fields count bits from the MSB,

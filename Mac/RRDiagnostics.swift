@@ -111,6 +111,19 @@ import SwiftUI
       session.page = .reader
       print("Calendar candidate checked against recorded elapsed time")
     }
+    if let file = ProcessInfo.processInfo.environment["RR_CLOCK_STEP_FIXTURE"] {
+      let clip = try String(contentsOfFile: file, encoding: .utf8)
+      let a = inspectLog(log: clip, raw: true)
+      session.adopt(
+        a, rawMode: true, url: URL(fileURLWithPath: file), synthetic: true, sourceText: clip)
+      guard a.calendarSteps.count == 1, let step = a.calendarSteps.first,
+        step.shiftSeconds == 60, step.marker == 1, step.markerDelta == 0.5,
+        a.faults.isEmpty, session.diagnosticReport.contains("+60 s"),
+        session.diagnosticReport.contains("0.500 s after marker #1")
+      else { exit(1) }
+      session.page = .reader
+      print("Calendar · synthetic jump and marker verified")
+    }
     if let identifier = ProcessInfo.processInfo.environment["RR_SDD_MONITOR"] {
       session.discardCapture()
       session.useSddMonitor = true

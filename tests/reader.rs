@@ -784,3 +784,161 @@ fn snapshot_identity_and_eligibility() {
     control.stop();
     assert!(attempt(true).note.contains("Stopped by operator"));
 }
+
+#[test]
+fn display_matching_uses_controls_source_offset_and_return() {
+    // Synthetic observations only. The first and last text are identical.
+    let obs = [
+        (1., "".into()),
+        (2., "ONE".into()),
+        (3., "TWO".into()),
+        (4., "SIX".into()),
+        (5., "ONE".into()),
+    ];
+    let log = "(1) hs0 123#AA000000\n(2) hs0 123#AA4F4E45\n(3) hs0 123#AA54574F\n(4) hs0 123#AA534958\n(5) hs0 123#AA4F4E45";
+    let check = |s: &str| match_display(&inspect_log(s.into(), true), &obs, 100);
+    let r = check(log).unwrap();
+    assert_eq!(r["total"], 1);
+    let hit = &r["candidates"][0];
+    assert_eq!(hit["byte_index"], 1);
+    assert_eq!(hit["source"], "hs0 123");
+    assert_eq!(hit["format"], "raw CAN");
+    for mutant in [
+        log.replace("AA000000", "AA534958"),
+        log.replace("AA000000", "AA00"),
+        log.replace("(5) hs0", "(5) ms0"),
+        log.replace("(4) hs0 123", "(4) hs0 00000123"),
+        log.replace("AA534958", "534958AA"),
+        log.replace("AA54574F", "AA54574F\n(3.05) hs0 123#AA4F4E45"),
+        log.replace("(5) hs0 123#AA4F4E45", "(5) hs0 123#AA54574F"),
+    ] {
+        assert_eq!(check(&mutant).unwrap()["total"], 0);
+    }
+    assert!(check(&log.replace("AA54574F", "XX")).is_err());
+    assert!(check(&log.replace("(4)", "(2)")).is_err());
+    let a = inspect_log(log.into(), true);
+    for (i, label) in [
+        (0, "TEN"),
+        (4, "SIX"),
+        (4, "NEW"),
+        (3, "ONEPLUS"),
+        (3, "伏特"),
+        (3, "x\ty"),
+        (3, " "),
+        (2, "X"),
+    ] {
+        let mut bad = obs.clone();
+        bad[i].1 = label.into();
+        assert!(match_display(&a, &bad, 100).is_err());
+    }
+    assert!(match_display(&a, &obs, 500).is_err());
+}
+
+#[test]
+fn display_matching_requires_complete_isotp_sequences_inside_windows() {
+    let labels = ["ALPHA ONE", "BRAVO TWO", "CHARLIE 3", "ALPHA ONE", ""];
+    let mut log = String::new();
+    let mut observations = vec![];
+    for (i, label) in labels.iter().enumerate() {
+        let t = i + 1;
+        let payload = if label.is_empty() { "         " } else { label };
+        observations.push((t as f64, (*label).to_owned()));
+        let hex = payload
+            .bytes()
+            .map(|b| format!("{b:02X}"))
+            .collect::<String>();
+        log.push_str(&format!(
+            "({t}) ms0 456#100AAF{}\n({t}.05) ms0 456#21{}000000\n",
+            &hex[..10],
+            &hex[10..]
+        ));
+    }
+    let check = |s: &str| match_display(&inspect_log(s.into(), true), &observations, 100).unwrap();
+    let r = check(&log);
+    assert_eq!(r["total"], 1);
+    assert_eq!(r["candidates"][0]["format"], "ISO-TP hypothesis");
+    assert_eq!(r["candidates"][0]["byte_index"], 1);
+    for mutant in [
+        log.replacen("#21", "#22", 1),
+        log.replacen("#100A", "#1009", 1),
+        log.replacen("(2.05)", "(2.2)", 1),
+        log.replacen("ms0 456#21", "hs0 456#21", 1),
+        log.replacen("#100A", "#1041", 1),
+        log.replacen("#100A", "#1007", 1),
+    ] {
+        assert_eq!(check(&mutant)["total"], 0);
+    }
+}
+
+#[test]
+fn timeline_calendar_step_preserves_direction_and_marker() {
+    let log = include_str!("fixtures/clockstep.csv");
+    let a = inspect_log(log.into(), true);
+    assert_eq!(a.calendar_steps.len(), 1);
+    let step = &a.calendar_steps[0];
+    assert_eq!(step.source, "ms0 321");
+    assert_eq!(
+        (step.time, step.gap_seconds, step.shift_seconds),
+        (14., 1., 60)
+    );
+    assert_eq!((step.frames_before, step.frames_after), (14, 14));
+    assert_eq!((step.marker, step.marker_delta), (Some(1), Some(0.5)));
+    assert_eq!(step.before, "2026-12-25 11:25:13");
+    assert_eq!(step.after, "2026-12-25 11:26:14");
+    assert!(a.calendar_candidates.is_empty() && a.faults.is_empty());
+    assert_eq!(summary(&a)["calendar_steps"][0]["shift_seconds"], 60);
+    assert!(inspect_log(log.into(), false).calendar_steps.is_empty());
+    let back = log
+        .replace("190B1A", "190B18")
+        .replace("13500000,,mark,1,,\n", "")
+        .replace("17000000,17000000", "16500000,,mark,1,,\n17000000,17000000");
+    let a = inspect_log(back, true);
+    let candidate = &a.calendar_steps[0];
+    assert_eq!(
+        (
+            candidate.shift_seconds,
+            candidate.marker,
+            candidate.marker_delta
+        ),
+        (-60, None, None)
+    );
+    let same = inspect_log(log.replace("190B1A", "190B19"), true);
+    assert!(same.calendar_steps.is_empty());
+    assert_eq!(same.calendar_candidates.len(), 1);
+}
+
+#[test]
+fn timeline_calendar_step_rejects_bad_evidence() {
+    let log = include_str!("fixtures/clockstep.csv");
+    for mutant in [
+        log.replace("elapsed", "partial"),
+        log.replace("1A0C190B190C", "1A0C190B1A0C"),
+        log.replace("1A0C190B1A14", "1A0C190B1A0E"),
+        log.replace("1A0C190B1A17", "1A0D190B1A17"),
+        log.replace("14000000,14000000,ms0", "14000000,14000000,hs0")
+            .replace("15000000,15000000,ms0", "15000000,15000000,hs0"),
+        log.lines()
+            .filter(|l| !l.starts_with("12000000,") && !l.starts_with("13000000,"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        log.lines()
+            .filter(|l| {
+                !l.starts_with("0,")
+                    && !l.starts_with("1000000,")
+                    && !l.starts_with("2000000,")
+                    && !l.starts_with("3000000,")
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ] {
+        assert!(inspect_log(mutant, true).calendar_steps.is_empty());
+    }
+    let mut csv = "epoch,seq,ms,id,dlc,data\n".to_string();
+    for (n, row) in log.lines().filter(|l| l.contains(",ms0,")).enumerate() {
+        let data = row.split(',').next_back().unwrap();
+        csv.push_str(&format!("0,{n},{n}000,00000321,8,{data}\n"));
+    }
+    assert_eq!(inspect_log(csv.clone(), true).calendar_steps.len(), 1);
+    let gap = inspect_log(csv.replace("0,14,14000", "0,18,14000"), true);
+    assert!(gap.sequence_gaps > 0 && gap.calendar_steps.is_empty());
+}

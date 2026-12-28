@@ -13,6 +13,7 @@ RR_SNAPSHOT_FIXTURE="$PWD/tests/fixtures/snapshot.log" "$app/Contents/MacOS/RRDi
 RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 for operation in pin8 parking heater timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done

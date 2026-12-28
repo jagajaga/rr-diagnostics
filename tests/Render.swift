@@ -3,6 +3,9 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    let clockClip = try String(contentsOfFile: "tests/fixtures/clockstep.csv", encoding: .utf8)
+    testClockStep(clockClip)
+    if CommandLine.arguments.contains("--clockstep") { return }
     try testSnapshots()
     try testConnection()
     try testRelay()
@@ -218,6 +221,7 @@ import SwiftUI
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
           .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
           .systems, .adapter, .adapter, .reader, .signals, .configuration, .configuration, .faults,
+          .reader,
         ])
         .enumerated()
       {
@@ -299,6 +303,11 @@ import SwiftUI
         if idx >= 21 {
           s.discardCapture()
           s.vin = ""
+        }
+        if idx == 34 {
+          s.adopt(
+            inspectLog(log: clockClip, raw: true), rawMode: true, synthetic: true,
+            sourceText: clockClip)
         }
         if idx == 33 {
           s.adopt(analyze(log: stored), rawMode: false, synthetic: true, sourceText: stored)
@@ -398,6 +407,33 @@ import SwiftUI
       }
     }
   }
+}
+
+@MainActor private func testClockStep(_ clip: String) {
+  let s = Session(loadLibrary: false)
+  let a = inspectLog(log: clip, raw: true)
+  s.adopt(a, rawMode: true, synthetic: true, sourceText: clip)
+  guard a.calendarSteps.count == 1, let step = a.calendarSteps.first else {
+    preconditionFailure("Missing calendar step")
+  }
+  precondition(a.calendarCandidates.isEmpty && a.faults.isEmpty && a.samples.isEmpty)
+  precondition(step.source == "ms0 321" && step.shiftLabel == "+60 s")
+  precondition(step.framesBefore == 14 && step.framesAfter == 14 && step.gapSeconds == 1)
+  precondition(step.timing.contains("0.500 s after marker #1"))
+  let report = s.diagnosticReport
+  for phrase in [step.before, step.after, step.shiftLabel, step.timing, step.frameSummary,
+                 CalendarStep.caution] {
+    precondition(report.contains(phrase))
+  }
+  s.inspect(step.source)
+  precondition(s.page == .explore && s.selectedSource == step.source)
+  let unmarked = clip.split(separator: "\n").filter { !$0.contains(",mark,") }
+    .joined(separator: "\n")
+  let clean = inspectLog(log: unmarked, raw: true)
+  precondition(clean.calendarSteps.count == 1 && clean.calendarSteps.first?.marker == nil)
+  s.adopt(clean, rawMode: true, synthetic: true, sourceText: unmarked)
+  precondition(!s.diagnosticReport.contains("marker #1"))
+  print("Calendar · synthetic jump, marker, report and source isolation verified")
 }
 
 @MainActor private func testSnapshots() throws {

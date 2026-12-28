@@ -657,6 +657,7 @@ struct MeasurementReview {
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
+        + a.calendarLines
         + a.events.filter { $0.contains("Marker ") || $0.contains("Clip end") }
         + a.markers.flatMap { m in m.differences.map { "Marker \(m.number) · " + $0 } }
         + a.udsSources.map { $0.source + "  " + $0.evidence }

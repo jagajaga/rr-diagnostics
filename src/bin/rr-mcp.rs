@@ -14,6 +14,11 @@ macro_rules! params {
  struct $name{$($f:$t),*}
  }
 }
+params!(DisplayObservation {
+    seconds: f64,
+    label: String
+});
+params!(DisplayQuery{observations:Vec<DisplayObservation>,radius_ms:u16});
 params!(ClockObservation {
     seconds: f64,
     hhmm: String
@@ -220,6 +225,23 @@ impl Diagnostics {
 }
 #[tool_router]
 impl Diagnostics {
+    #[tool(
+        description = "Match independently observed dashboard text to operator-selected raw CAN traffic. Use 5–16 ordered observations (seconds, label), disjoint radius_ms 1–2000. Include three distinct 3–32 character printable ASCII labels, return to one after another and include an empty label for a negative control. Read-only evidence. Never replay.",
+        annotations(read_only_hint = true)
+    )]
+    fn compare_display(&self, Parameters(p): Parameters<DisplayQuery>) -> Result<String, String> {
+        let view = self.snapshot();
+        if !view.raw {
+            return Err("Open a raw CAN recording first".into());
+        }
+        let a = view.capture.as_ref().ok_or("No operator-selected log")?;
+        let labels = p
+            .observations
+            .into_iter()
+            .map(|o| (o.seconds, o.label))
+            .collect::<Vec<_>>();
+        Ok(match_display(a, &labels, p.radius_ms)?.to_string())
+    }
     #[tool(
         description = "Compare 3 to 32 independently observed vehicle clock readings in HH:MM (24 hour) with an approved raw CAN recording. Use recording timestamps in seconds, nonoverlapping windows, radius_ms 1 to 2000 and at least three distinct minute values. Read-only evidence. Never infer a clock command.",
         annotations(read_only_hint = true)

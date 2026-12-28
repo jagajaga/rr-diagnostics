@@ -38,13 +38,27 @@ A client cannot choose transport, send bytes, start an unattended read or retrie
 
 A saved scan can retain an untrusted `scan_outcome` header. Review incomplete operations, skipped routes and cleanup warnings separately from actual replies. An absent header leaves the outcome unknown.
 
-Share one raw recording or clip through the app or launch with `--raw` and an operator-selected path. **diagnose_session** returns `clip_status`, `event_markers` and `calendar_candidates`. The latter are time-like observations only. **compare_clock** accepts independent readings taken at the recording’s timestamp scale. This example uses the [synthetic test recording](tests/observations.log).
+Share one raw recording or clip through the app or launch with `--raw` and an operator-selected path. **diagnose_session** returns `clip_status`, `event_markers` and `calendar_candidates`. For [possible jumps](TECHNICAL.md#clock-observations) check `calendar_steps` separately. Each entry gives the last time before and the first time after the jump, the interval between samples, and the estimated signed shift after accounting for elapsed time. The observation time minus the nearest marker time appears as `marker_delta` in seconds if within two seconds. A marker can coincide by chance. Neither calendar result identifies the dashboard clock. **compare_clock** accepts independent readings taken at the recording’s timestamp scale. This example uses the [synthetic test recording](tests/observations.log).
 
 ```json
 {"observations":[{"seconds":1,"hhmm":"13:58"},{"seconds":61,"hhmm":"13:59"},{"seconds":121,"hhmm":"14:00"}],"radius_ms":120}
 ```
 
 Use at least three different minute values. Repeat with negative controls and changed hours. A match cannot authorize replay or clock correction. The helper cannot start a dual recording or send a clock command.
+
+### Compare labels on the driver display
+
+For a saved raw CAN clip or candump log, record which text you independently saw between the gauges and when. Use a synchronized video or notes with the recording’s timestamp scale. Supply an empty label for a control period when none of the labels was visible. Repeat a label after another one. This synthetic example uses three short labels.
+
+```json
+{"observations":[{"seconds":1,"label":""},{"seconds":2,"label":"ONE"},{"seconds":3,"label":"TWO"},{"seconds":4,"label":"SIX"},{"seconds":5,"label":"ONE"}],"radius_ms":120}
+```
+
+**compare_display** checks for a case-sensitive ASCII match at one byte offset on one bus and CAN identifier, preserving identifier width. Each observation window needs data from the same source. Every sample in a window must agree. Each control sample must have room for the longest label at that offset and contain none of the labels there. Use 3–32 printable ASCII characters without outer spaces. One label cannot be a prefix of another.
+
+The helper checks raw frames and a second hypothesis using complete normal-addressed classic CAN ISO-TP messages up to 64 bytes within each window. It checks declared lengths, consecutive frame sequence and gaps of at most one second within each message. It does not infer a flow-control partner. Offsets start at zero in the frame or assembled payload. The first 50 matches can include overlapping interpretations of the same traffic. Scrolling, other encodings, sparse traffic and built-in messages may give no match. A match cannot identify a sender or prove how to control the display. Never replay a candidate.
+
+### Review heater evidence
 
 For the [Webasto evidence](docs/ahcm.md), check `heater_ds2_label` and `heater_fault_candidates` on a tagged 2007–09 3.6 TDV8 serial log. Search AHCM under the selected profile and match the local number and module. In raw CAN, `heater_can_candidates` summarizes the later recording format. Compare the paired channels with all status replies before drawing conclusions. Neither bit alone proves combustion.
 
@@ -131,6 +145,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | list_configuration | Requires --ccf. Use query up to 256 UTF-8 bytes and zero-based offset. Optional filter of all, differences or unavailable. Search setting identifiers, labels, groups, scopes, values and active, differing or unavailable source names. |
 | list_services | With service_library enabled, use year, engine, query and numeric offset. Up to 50 references per page. Older imports require an update. No service execution. |
 | compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean clip or candump log. |
+| compare_display | Raw CAN only. Provide 5–16 ordered observations with seconds and label, plus radius_ms from 1 to 2,000. Use disjoint windows, three different labels, a return to a previous label and an empty control. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |
 | list_monitor_options | year and engine. Requires library permission. Lists Mac bench candidates and the keys used to request review. |
 | request_measurement | year, engine and key from list_monitor_options. Requires app mode and library access. Review and share separately in the app. |

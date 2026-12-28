@@ -76,6 +76,8 @@ For a **2010 CAN recording**, open raw CAN and use **View channels** on a matche
 
 The [OBD-only clock investigation](reports/L322%20clock%20through%20OBD%20alone.md) covers the 2008 TDV8. Raw recordings are checked for calendar values that advance with elapsed time. Two 2010 recordings contain such values. Their source and a clock-setting procedure remain unverified.
 
+**Session → Open raw CAN** shows possible time jumps when the same source tracks elapsed time before and after the change. Inspect the frames and compare the marker time to an independent observation. The report and MCP include the before and after values. For the small display between the gauges, [compare_display](MCP.md#compare-labels-on-the-driver-display) checks whether different labels seen on the screen also appear as text in a saved recording. Both checks are read-only.
+
 The [follow-up report](reports/L322%20gateway%20and%20clock%20evidence.md) compares the clock and driver display evidence. If you have imported SDD, search **Code index** by module or local hexadecimal prefix. Case is ignored. Always confirm the module because different modules can use the same local number.
 
 For the **2008 3.6 TDV8**, the [wiring and service evidence](reports/L322%20I%20bus%20through%20OBD.md) shows the cluster mediating diagnostics to an internal I-bus device. **USB devices → Check pin 8 setup** requests adapter settings with the vehicle end disconnected. Save the output. Acknowledgement cannot verify the electrical route.

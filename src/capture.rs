@@ -2,8 +2,10 @@ mod heater_can;
 pub(crate) mod heater_ds2;
 pub use heater_can::HeaterTrace;
 pub use heater_ds2::HeaterFault;
+mod display;
+pub use display::match_display;
 mod time_evidence;
-pub use time_evidence::{CalendarCandidate, match_clock};
+pub use time_evidence::{CalendarCandidate, CalendarStep, match_clock};
 pub(crate) mod ds2;
 mod ibus;
 mod paired;
@@ -19,6 +21,7 @@ pub struct Analysis {
     pub freeze_frames: Vec<FreezeFrame>,
     pub heater_faults: Vec<HeaterFault>,
     pub heater_traces: Vec<HeaterTrace>,
+    pub calendar_steps: Vec<CalendarStep>,
     pub calendar_candidates: Vec<CalendarCandidate>,
     pub scan_outcome: Option<ScanOutcome>,
     pub markers: Vec<EventMarker>,

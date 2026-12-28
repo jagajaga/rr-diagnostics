@@ -45,7 +45,7 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==21 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
+    assert len(tools)==22 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
     assert not json.loads(call('coverage'))['configuration_summary']
     rejected('list_configuration', query='', offset=0)
@@ -322,6 +322,42 @@ with subprocess.Popen([helper, '--raw', 'tests/observations.log'], stdin=subproc
     rejected("compare_clock",observations=obs,radius_ms=10000)
     rejected("compare_clock",observations=obs,radius_ms=100,execute=True)
     print("Clock correlation and malformed observation rejection passed")
+
+# Calendar step start
+with subprocess.Popen([helper, '--raw', 'tests/fixtures/clockstep.csv'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+    rpc('notifications/initialized',{},True)
+    result = json.loads(call('diagnose_session'))
+    step, = result["calendar_steps"]
+    assert step["shift_seconds"] == 60 and step["gap_seconds"] == 1
+    assert step["marker_delta"] == 0.5 and step["marker"] == 1
+    assert not result["calendar_candidates"] and not result["fault_count"]
+    assert "Calendar jump candidate" in call("read_events",offset=0)
+    print("Clock jump evidence remained separate from ordinary calendar progression")
+
+# Display matching start
+with tempfile.TemporaryDirectory() as folder:
+    raw = Path(folder) / "display.log"
+    labels = ["", "ONE", "TWO", "SIX", "ONE"]
+    obs = [dict(seconds=i, label=label) for i, label in enumerate(labels, 1)]
+    raw.write_text("".join(f"({i}) hs0 123#AA{(label or '   ').encode().hex()}\n"
+                           for i, label in enumerate(labels, 1)))
+    for mode in ("--raw", "--capture"):
+        with subprocess.Popen([helper, mode, str(raw)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            rpc("initialize", dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="rr-check", version="1")))
+            rpc("notifications/initialized", {}, True)
+            if mode != "--raw":
+                rejected("compare_display", observations=obs, radius_ms=120)
+                continue
+            tools = rpc("tools/list", {})["result"]["tools"]
+            assert next(t for t in tools if t["name"] == "compare_display")["annotations"]["readOnlyHint"]
+            result = json.loads(call("compare_display", observations=obs, radius_ms=120))
+            assert result["total"] == 1 and result["candidates"][0]["byte_index"] == 1
+            rejected("compare_display", observations=obs[1:], radius_ms=120)
+            rejected("compare_display", observations=obs, radius_ms=120, execute=True)
+            rejected("compare_display", observations=[dict(obs[0], command="X")] + obs[1:], radius_ms=120)
+    print("Display observations matched synthetic bytes only in raw mode")
+# Display matching end
 
 with subprocess.Popen([helper, '--capture', 'tests/fixtures/ahcm.jsonl'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
     rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))

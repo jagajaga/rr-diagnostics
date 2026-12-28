@@ -187,69 +187,164 @@ fn calendar(bytes: &[u8]) -> Option<(i64, String)> {
         format!("20{y:02}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}"),
     ))
 }
+#[derive(uniffi::Record, Debug, serde::Serialize)]
+pub struct CalendarStep {
+    pub source: String,
+    pub before: String,
+    pub after: String,
+    pub time: f64,
+    pub gap_seconds: f64,
+    pub shift_seconds: i64,
+    pub frames_before: u32,
+    pub frames_after: u32,
+    pub marker: Option<u32>,
+    pub marker_delta: Option<f64>,
+}
+
+// A clock correction would invalidate a single elapsed-time fit. Split only
+// on large, tightly observed jumps, then require *every* run to pass the
+// ordinary calendar test. Never stitch across malformed dates or short runs.
+struct Stamp {
+    time: f64,
+    seconds: i64,
+    text: String,
+}
+
+fn tracking(run: &[Stamp]) -> Option<(u32, u32, f64)> {
+    let first = run.first()?;
+    if run.len() < 11 || run.last()?.time - first.time < 10. {
+        return None;
+    }
+    let mut advances = 0;
+    let mut rollovers = 0;
+    let mut drift = 0.0_f64;
+    for pair in run.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if b.seconds < a.seconds || b.time < a.time {
+            return None;
+        }
+        drift = drift.max(((b.seconds - first.seconds) as f64 - (b.time - first.time)).abs());
+        if drift > 1.5 {
+            return None;
+        }
+        advances += u32::from(b.seconds > a.seconds);
+        rollovers += u32::from(a.seconds % 60 == 59 && b.seconds == a.seconds + 1);
+    }
+    (advances >= 10).then_some((advances, rollovers, drift))
+}
+
+fn steps(a: &mut Analysis, name: &str, values: &[Stamp]) {
+    if values.len() < 22 || a.calendar_steps.len() >= 20 {
+        return;
+    }
+    let mut cuts = vec![0];
+    for (i, pair) in values.windows(2).enumerate() {
+        let (prev, next) = (&pair[0], &pair[1]);
+        let gap = next.time - prev.time;
+        if !(0.0..=2.0).contains(&gap) {
+            return;
+        }
+        if ((next.seconds - prev.seconds) as f64 - gap).abs() >= 30.0 {
+            if gap == 0.0 || i + 1 - cuts.last().unwrap() < 11 {
+                return;
+            }
+            cuts.push(i + 1);
+        }
+    }
+    if cuts.len() < 2 {
+        return;
+    }
+    cuts.push(values.len());
+    if cuts
+        .windows(2)
+        .any(|w| tracking(&values[w[0]..w[1]]).is_none())
+    {
+        return;
+    }
+    for w in cuts.windows(3).take(20 - a.calendar_steps.len()) {
+        let (before, after) = (&values[w[1] - 1], &values[w[1]]);
+        let gap = after.time - before.time;
+        let shift = ((after.seconds - before.seconds) as f64 - gap).round() as i64;
+        let marker = a
+            .markers
+            .iter()
+            .filter(|m| (after.time - m.time).abs() <= 2.)
+            .min_by(|x, y| {
+                (after.time - x.time)
+                    .abs()
+                    .total_cmp(&(after.time - y.time).abs())
+            });
+        a.events.push(format!("{:.6}  Calendar jump candidate · {name} · {} → {} · approx. {shift:+} s · cause unknown", after.time,before.text,after.text));
+        a.calendar_steps.push(CalendarStep {
+            source: name.into(),
+            before: before.text.clone(),
+            after: after.text.clone(),
+            time: after.time,
+            gap_seconds: gap,
+            shift_seconds: shift,
+            frames_before: (w[1] - w[0]) as u32,
+            frames_after: (w[2] - w[1]) as u32,
+            marker: marker.map(|m| m.number),
+            marker_delta: marker.map(|m| after.time - m.time),
+        });
+    }
+}
+
 pub(super) fn detect(a: &mut Analysis) {
     if a.truncated || a.damaged != 0 || a.skipped != 0 {
         return;
     }
+    let allow_steps = a.sequence_gaps == 0 && a.packets.windows(2).all(|w| w[0].time <= w[1].time);
     let mut groups = BTreeMap::<&str, Vec<&super::Packet>>::new();
     for p in &a.packets {
         if !p.source.starts_with("K-line ") {
             groups.entry(&p.source).or_default().push(p);
         }
     }
+    let mut jumps = Vec::new();
     for (name, frames) in groups {
         if frames.len() < 11 {
             continue;
         }
-        let Some((base, first)) = calendar(&frames[0].bytes) else {
+        let Some(values) = frames
+            .iter()
+            .map(|p| {
+                let (seconds, text) = calendar(&p.bytes)?;
+                Some(Stamp {
+                    time: p.time,
+                    seconds,
+                    text,
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
             continue;
         };
-        let start = frames[0].time;
-        let mut last_time = start;
-        let mut last = base;
-        let mut count = 0;
-        let mut changes = 0;
-        let mut drift = 0.0f64;
-        if !frames.iter().all(|p| {
-            let Some((now, _)) = calendar(&p.bytes) else {
-                return false;
-            };
-            if now < last || p.time < last_time {
-                return false;
+        let Some((advances, minute_rollovers, worst_drift_seconds)) = tracking(&values) else {
+            if allow_steps && values.len() >= 22 {
+                jumps.push((name.to_owned(), values));
             }
-            drift = drift.max(((now - base) as f64 - (p.time - start)).abs());
-            if drift > 1.5 {
-                return false;
-            }
-            if now > last {
-                count += 1;
-            }
-            if last % 60 == 59 && now == last + 1 {
-                changes += 1;
-            }
-            last = now;
-            last_time = p.time;
-            true
-        }) || count < 10
-            || last_time - start < 10.
-        {
+            continue;
+        };
+        if a.calendar_candidates.len() >= 20 {
             continue;
         }
-        let (_, end) = calendar(&frames.last().unwrap().bytes).unwrap();
+        let first = values[0].text.clone();
+        let last = values.last().unwrap().text.clone();
         a.events.push(format!(
-            "Calendar candidate · {name} · {first} → {end} · time source and setting path unknown"
+            "Calendar candidate · {name} · {first} → {last} · time source and setting path unknown"
         ));
         a.calendar_candidates.push(CalendarCandidate {
             source: name.into(),
             first,
-            last: end,
+            last,
             frames: frames.len() as u32,
-            advances: count,
-            minute_rollovers: changes,
-            worst_drift_seconds: drift,
+            advances,
+            minute_rollovers,
+            worst_drift_seconds,
         });
-        if a.calendar_candidates.len() == 20 {
-            break;
-        }
+    }
+    for (name, values) in jumps {
+        steps(a, &name, &values);
     }
 }
