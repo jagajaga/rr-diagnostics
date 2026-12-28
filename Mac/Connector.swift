@@ -191,10 +191,9 @@ struct ConnectionApproval: Identifiable {
   let profile: String
   let serial: Bool
   let detail: String
-  var measurement: MeasurementReview? = nil
 
   @MainActor func currentScan(in session: Session, serial selectedSerial: Bool) -> AdapterAction? {
-    guard let scan, measurement == nil, let r = session.request, !r.shared,
+    guard let scan, let r = session.request, !r.shared,
       r.id == id, r.code == code, r.scanAction == scan, session.requestedCapture == nil,
       session.unsavedLog == nil, profile == session.title, revision == session.captureRevision,
       serial == selectedSerial
@@ -292,6 +291,7 @@ private struct AppRequests: View {
   @ObservedObject var s: Session
   let copyRecording: (() -> Void)?
   @State private var approval: ConnectionApproval?
+  @State private var measurement: MeasurementReview?
   @State private var serial = false
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -366,18 +366,10 @@ private struct AppRequests: View {
                 Text("USB serial").tag(true)
               }.labelsHidden().pickerStyle(.segmented).frame(width: 210)
               Spacer()
-              Button("Review recording…") {
-                approval = ConnectionApproval(
-                  id: r.id, code: r.code, revision: s.captureRevision, scan: nil,
-                  profile: s.title, serial: review.serial,
-                  detail: review.warning + "\nSharing requires a second approval.",
-                  measurement: review)
-              }
+              Button("Review recording…") { measurement = review }
             }
-            Text(
-              review.option.module + " · " + review.option.identifier + " · " + review.option.title
-            )
-            .fixedSize(horizontal: false, vertical: true)
+            Text(review.option.module + " · " + review.option.source).font(.headline)
+            MonitorReadings(options: review.options)
             Text("Isolated bench only. Compare the code before approving.").foregroundStyle(amber)
           } else {
             Text(
@@ -435,25 +427,21 @@ private struct AppRequests: View {
             : "Turn this on to review requests from clients on this Mac. Each scan, recording and snapshot needs your approval."
         ).foregroundStyle(.secondary)
       }
-    }.card().alert(item: $approval) { a in
+    }.card().sheet(item: $measurement) {
+      MeasurementConfirmation(s: s, review: $0)
+    }.alert(item: $approval) { a in
       Alert(
         title: Text(
-          (a.measurement != nil
-            ? "Record on test bus · "
-            : a.scan == .identify ? "Find VIN on test buses · "
+          (a.scan == .identify ? "Find VIN on test buses · "
             : a.scan == .inspection ? "Detailed scan · "
             : a.scan == .media ? "Media scan · "
             : a.scan != nil ? "Start test scan · " : "Share snapshot · ")
             + a.code + "?"),
         message: Text(a.detail),
         primaryButton: .default(
-          Text(a.measurement != nil ? "Run on test bus"
-            : a.scan == .identify ? "Find VIN" : a.scan != nil ? "Start scan" : "Share")
+          Text(a.scan == .identify ? "Find VIN" : a.scan != nil ? "Start scan" : "Share")
         ) {
-          if let checked = a.measurement {
-            s.runAdapter(
-              .monitor, route: .hs11, serial: checked.serial, requestID: a.id, measurement: checked)
-          } else if a.scan != nil {
+          if a.scan != nil {
             guard let action = a.currentScan(in: s, serial: serial) else {
               s.notice = "The setup or request changed. Review the scan again."
               return

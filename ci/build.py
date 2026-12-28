@@ -24,7 +24,7 @@ for command in [
     ["cargo", "test", "--locked", "--lib", "wire::tests"],
     ["cargo", "test", "--locked", "--lib", "wire::measurement::"],
     ["cargo", "test", "--locked", "--lib", "capture::heater_"],
-    ["cargo", "test", "--locked", "--lib", "bridge::"],
+    ["cargo", "test", "--locked", "--lib", "--features", "mcp", "bridge::"],
     ["cargo", "test", "--locked", "--lib", "sdd::"],
     ["cargo", "test", "--locked", "--lib", "configuration::"],
     ["./build.sh"], ["./check-ui.sh"], ["./verify.sh"],

@@ -124,39 +124,56 @@ import SwiftUI
       session.page = .reader
       print("Calendar · synthetic jump and marker verified")
     }
-    if let identifier = ProcessInfo.processInfo.environment["RR_SDD_MONITOR"] {
+    var previewReview: MeasurementReview?
+    if let ids = ProcessInfo.processInfo.environment["RR_SDD_MONITOR"] {
       session.discardCapture()
       session.useSddMonitor = true
       session.page = .signals
-      if !identifier.isEmpty {
-        guard let option = session.monitorOptions.first(where: { $0.identifier == identifier })
-        else {
-          exit(1)
+      if !ids.isEmpty {
+        let options = session.monitorOptions
+        var module: String?
+        for identifier in ids.components(separatedBy: ",") {
+          guard let option = options.first(where: {
+            $0.identifier == identifier && (module == nil || module == $0.module)
+          }) else { exit(1) }
+          module = option.module
+          session.monitorKeys.append(option.key)
         }
-        session.monitorKey = option.key
+        guard let first = session.monitorKey else { exit(1) }
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false,
-            media: false, timeline: false, measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: option.key),
+            media: false, timeline: false,
+            measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
+              additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
           session.page = .assistant
         }
-        guard let review = session.measurementReview(), session.stillCurrent(review),
-          review.warning.contains(option.review),
-          review.db.recordMeasurement(
-            year: review.year, engine: review.engine, key: option.key, serial: review.serial,
+        guard let review = session.measurementReview(requestID: session.request?.id),
+          session.stillCurrent(review), review.keys == session.monitorKeys,
+          review.options.allSatisfy({ review.warning.contains($0.identifier) }),
+          review.db.recordMeasurements(
+            year: review.year, engine: review.engine, keys: review.keys, serial: review.serial,
             confirmed: false, control: MonitorControl()
           ).log.isEmpty
         else { exit(1) }
+        if ProcessInfo.processInfo.environment["RR_MONITOR_REVIEW"] == "1" {
+          previewReview = review
+        }
         print("SDD · packaged monitor selection and confirmation checked")
       }
     }
     if let path = ProcessInfo.processInfo.environment["RR_MONITOR_LOG"], let db = session.sdd {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let result = db.reopenMeasurement(log: log)
-      guard result.samples.count == 7, result.samples.first?.value == 36,
-        result.samples.last?.value == 72
-      else { exit(1) }
+      if result.scanOutcome?.monitorDids == [0x0504, 0x0505] {
+        guard result.samples.count == 30, result.samples.first?.value == 36,
+          result.samples.last?.time == 9.05 else { exit(1) }
+        session.useSddMonitor = true
+      } else {
+        guard result.samples.count == 7, result.samples.first?.value == 36,
+          result.samples.last?.value == 72 else { exit(1) }
+      }
       session.adopt(result, rawMode: false, synthetic: true, sourceText: log)
       session.page = .signals
       print("SDD · packaged synthetic recording reopened")
@@ -295,14 +312,18 @@ import SwiftUI
     }
     for width in [960, 1380] {
       let host = NSHostingView(
-        rootView: Desk(
-          s: session,
-          action: AdapterAction(rawValue: ProcessInfo.processInfo.environment["RR_OPERATION"] ?? "")
-            ?? .bench,
-          initialClient: ProcessInfo.processInfo.environment["RR_CODEX_VIEW"] == "1" ? .codex : .persist,
-          initialUSB: true
-        ).frame(
-          width: CGFloat(width), height: 720))
+        rootView: ZStack {
+          Desk(
+            s: session,
+            action: AdapterAction(rawValue: ProcessInfo.processInfo.environment["RR_OPERATION"] ?? "")
+              ?? .bench,
+            initialClient: ProcessInfo.processInfo.environment["RR_CODEX_VIEW"] == "1" ? .codex : .persist,
+            initialUSB: true)
+          if let previewReview {
+            Color.black.opacity(0.45)
+            MeasurementConfirmation(s: session, review: previewReview).clipShape(RoundedRectangle(cornerRadius: 12))
+          }
+        }.frame(width: CGFloat(width), height: 720))
       let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: width, height: 720), styleMask: [.borderless],
         backing: .buffered, defer: false)

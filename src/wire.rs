@@ -3,7 +3,7 @@
 mod jlr;
 mod measurement;
 mod monitor;
-pub use measurement::MonitorOption;
+pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
 mod pin8;
 pub use monitor::MonitorControl;
 mod archive;
@@ -65,7 +65,7 @@ pub(crate) enum Mode {
         std::sync::Arc<crate::Sdd>,
         u16,
         String,
-        u32,
+        Vec<u32>,
         std::sync::Arc<MonitorControl>,
     ),
 }
@@ -304,8 +304,8 @@ impl<T: Pipe> Link<'_, T> {
         }
         self.power()?;
         match mode {
-            Mode::Measurement(db, year, engine, key, control) => {
-                self.measure(&db, year, &engine, key, &control)?
+            Mode::Measurement(db, year, engine, keys, control) => {
+                self.measure(&db, year, &engine, &keys, &control)?
             }
             Mode::Timeline(r) => self.listen_both(r)?,
             Mode::Listen(bus) => self.open_raw(bus, true)?,

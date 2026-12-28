@@ -1,4 +1,4 @@
-//! An operator-selected 0x22 read. Addresses come from the compiled survey,
+//! Operator-selected 0x22 reads. Addresses come from the compiled survey,
 //! never from the log, the UI, or the SDD index. No DID sweep.
 mod freeze;
 use super::{
@@ -12,7 +12,13 @@ use std::fmt::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub const MAX_MONITOR_KEYS: usize = 6;
 const MAX_POLLS: usize = 30;
+
+// Keep the same overall request budget and never schedule a partial round.
+fn poll_count(width: usize) -> usize {
+    MAX_POLLS / width * width
+}
 const LIMIT: Duration = Duration::from_secs(60);
 const INTERVAL: Duration = Duration::from_millis(250);
 
@@ -32,33 +38,59 @@ struct Selection {
     fields: Vec<Measurement>,
 }
 
+fn review(items: &[Selection]) -> String {
+    let first = &items[0];
+    let route = first.route.candidate();
+    let bus = if first.route.bus.medium() {
+        "MS-CAN 125 kbit/s · pins 3/11"
+    } else {
+        "HS-CAN 500 kbit/s · pins 6/14"
+    };
+    let mut text = format!(
+        "Isolated bench only · {bus}\n{} candidate · {} → {}\nRead VIN (22 F1 90) first. Year and engine must match. ",
+        route.module, route.request_id, route.source
+    );
+    let count = poll_count(items.len());
+    if items.len() > 1 {
+        writeln!(
+            text,
+            "Up to {} rounds ({count} reads in 60 s). Each reply has its own timestamp.",
+            count / items.len()
+        )
+        .unwrap();
+    } else {
+        writeln!(text, "Up to {count} reads in 60 s.").unwrap();
+    }
+    for item in items {
+        let names = item
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(
+            text,
+            "{:04X} (22 {:02X} {:02X}) · {names}",
+            item.did,
+            item.did >> 8,
+            item.did & 255
+        )
+        .unwrap();
+    }
+    text.push_str("SDD snapshot layouts only. Live support and scaling are unverified. May wake modules and replace the session. Logs contain the VIN.");
+    text
+}
+
 impl Selection {
     fn option(&self) -> MonitorOption {
         let f = &self.fields[0];
         let r = self.route.candidate();
-        let bus = if self.route.bus.medium() {
-            "MS-CAN 125 kbit/s · pins 3/11"
-        } else {
-            "HS-CAN 500 kbit/s · pins 6/14"
-        };
         let title = if self.fields.len() == 1 {
             f.name.clone()
         } else {
             format!("{} (+{} fields)", f.name, self.fields.len() - 1)
         };
-        let review = format!(
-            "Isolated bench only · {bus}\n{} candidate · {} → {}\nRead VIN (22 F1 90) first. Only a matching year and engine allow 22 {:02X} {:02X} · up to {MAX_POLLS} reads in 60 s.\n{}\nSDD snapshot layout only. Live support and scaling are unverified. May wake modules and replace the session. Logs contain the VIN.",
-            r.module,
-            r.request_id,
-            r.source,
-            self.did >> 8,
-            self.did & 255,
-            self.fields
-                .iter()
-                .map(|f| f.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        let review = review(std::slice::from_ref(self));
         MonitorOption {
             key: f.key,
             module: r.module,
@@ -143,11 +175,41 @@ impl Sdd {
             })
             .collect()
     }
-    fn selection(&self, year: u16, engine: &str, key: u32) -> Result<Selection, String> {
-        self.selections(year, engine)
-            .into_iter()
-            .find(|s| s.fields[0].key == key)
-            .ok_or_else(|| "No qualified SDD measurement for this profile and route".into())
+    pub fn monitor_dids(&self, year: u16, engine: &str, keys: &[u32]) -> Result<Vec<u16>, String> {
+        Ok(self
+            .resolve_monitor(year, engine, keys)?
+            .iter()
+            .map(|s| s.did)
+            .collect())
+    }
+
+    fn resolve_monitor(
+        &self,
+        year: u16,
+        engine: &str,
+        keys: &[u32],
+    ) -> Result<Vec<Selection>, String> {
+        if !(1..=MAX_MONITOR_KEYS).contains(&keys.len()) {
+            return Err("Select one to six readings on one module".into());
+        }
+        let mut options = self.selections(year, engine);
+        let mut items: Vec<Selection> = Vec::with_capacity(keys.len());
+        for &key in keys {
+            let index = options
+                .iter()
+                .position(|s| s.fields[0].key == key)
+                .ok_or("Select distinct qualified SDD measurements for this profile")?;
+            let item = options.swap_remove(index);
+            // selections() already requires one unambiguous route per module.
+            if items
+                .iter()
+                .any(|s| s.did == item.did || s.route.module != item.route.module)
+            {
+                return Err("Choose distinct identifiers on the same module".into());
+            }
+            items.push(item);
+        }
+        Ok(items)
     }
 }
 #[uniffi::export]
@@ -158,11 +220,25 @@ impl Sdd {
             .map(Selection::option)
             .collect()
     }
+    pub fn monitor_review(&self, year: u16, engine: String, keys: Vec<u32>) -> Option<String> {
+        Some(review(&self.resolve_monitor(year, &engine, &keys).ok()?))
+    }
     pub fn record_measurement(
         self: Arc<Self>,
         year: u16,
         engine: String,
         key: u32,
+        serial: bool,
+        confirmed: bool,
+        control: Arc<MonitorControl>,
+    ) -> VehicleCapture {
+        self.record_measurements(year, engine, vec![key], serial, confirmed, control)
+    }
+    pub fn record_measurements(
+        self: Arc<Self>,
+        year: u16,
+        engine: String,
+        keys: Vec<u32>,
         serial: bool,
         confirmed: bool,
         control: Arc<MonitorControl>,
@@ -174,16 +250,25 @@ impl Sdd {
         if !confirmed {
             return reject("Explicit operator confirmation required".into());
         }
-        if let Err(e) = self.selection(year, &engine, key) {
-            return reject(e);
+        let mut dids = match self.monitor_dids(year, &engine, &keys) {
+            Ok(ids) => ids,
+            Err(e) => return reject(e),
+        };
+        if dids.len() == 1 {
+            dids.clear(); // Keep the original one-identifier log format.
         }
         if !control.begin() {
             return reject("A fresh monitor control is required".into());
         }
         let mut result =
-            crate::mongoose::capture(Mode::Measurement(self, year, engine, key, control), serial);
-        result.log =
-            crate::annotate_scan(result.log, result.note.clone(), "measurement".into(), year);
+            crate::mongoose::capture(Mode::Measurement(self, year, engine, keys, control), serial);
+        result.log = crate::capture::annotate_with_plan(
+            result.log,
+            &result.note,
+            "measurement".into(),
+            year,
+            dids,
+        );
         result
     }
 }
@@ -201,16 +286,17 @@ impl<T: Pipe> Link<'_, T> {
         db: &Sdd,
         year: u16,
         engine: &str,
-        key: u32,
+        keys: &[u32],
         control: &MonitorControl,
     ) -> Result<(), String> {
-        let selected = db.selection(year, engine, key)?;
+        let items = db.resolve_monitor(year, engine, keys)?;
+        let first = &items[0];
         let Route {
             bus,
             target,
             module,
-        } = selected.route;
-        let source = selected.route.candidate().source;
+        } = first.route;
+        let source = first.route.candidate().source;
         control.check()?;
         self.start_raw(bus, false)?;
         self.power()?;
@@ -231,13 +317,19 @@ impl<T: Pipe> Link<'_, T> {
         }
         writeln!(
             self.journal,
-            "VIN match · {year} {engine} · {module} candidate · DID {:04X}",
-            selected.did
+            "VIN match · {year} {engine} · {module} candidate · DID {}",
+            items
+                .iter()
+                .map(|s| format!("{:04X}", s.did))
+                .collect::<Vec<_>>()
+                .join(" → ")
         )
         .unwrap();
         let until = Instant::now() + LIMIT;
         let mut previous = None;
-        for i in 0..MAX_POLLS {
+        let polls = poll_count(items.len());
+        for i in 0..polls {
+            let selected = &items[i % items.len()];
             control.check()?;
             if !cfg!(test) {
                 let ready = Instant::now() + INTERVAL;
@@ -272,8 +364,9 @@ impl<T: Pipe> Link<'_, T> {
             control.publish(selected.samples(db, year, engine, &packet)?);
             writeln!(
                 self.journal,
-                "{module} · {}/{MAX_POLLS} replies · {} fields",
+                "{module} · {}/{polls} replies · {:04X} · {} fields",
                 i + 1,
+                selected.did,
                 selected.fields.len()
             )
             .unwrap();
@@ -331,15 +424,16 @@ impl Sdd {
     // Reconstruct from the actual response bytes, never from saved values.
     // Log metadata is advisory and never authorizes a transmission.
     pub fn recorded_monitor(&self, a: &crate::Analysis) -> Vec<Reading> {
+        let Some(meta) = &a.scan_outcome else {
+            return vec![];
+        };
         if a.damaged != 0
             || a.truncated
             || a.sequence_gaps != 0
-            || !a.scan_outcome.as_ref().is_some_and(|s| {
-                s.operation == "measurement"
-                    && !s.incomplete
-                    && !s.cleanup_uncertain
-                    && s.unanswered_windows == 0
-            })
+            || meta.operation != "measurement"
+            || meta.incomplete
+            || meta.cleanup_uncertain
+            || meta.unanswered_windows != 0
             || !(2..=256).contains(&a.packets.len())
         {
             return vec![];
@@ -366,20 +460,45 @@ impl Sdd {
         if !first.bytes.starts_with(&[0x62, 0xf1, 0x90]) || &first.bytes[3..] != vin.as_bytes() {
             return vec![];
         }
-        let [0x62, hi, lo, ..] = rest[0].bytes.as_slice() else {
-            return vec![];
+        let order = &meta.monitor_dids;
+        // Preserve the single-identifier log format. Never infer a new
+        // recording plan from a mixture of otherwise plausible replies.
+        let legacy;
+        let order = if !order.is_empty() {
+            if !(2..=MAX_MONITOR_KEYS).contains(&order.len())
+                || rest.len() != poll_count(order.len())
+            {
+                return vec![];
+            }
+            order.as_slice()
+        } else {
+            let [0x62, hi, lo, ..] = rest[0].bytes.as_slice() else {
+                return vec![];
+            };
+            legacy = [u16::from_be_bytes([*hi, *lo])];
+            &legacy
         };
-        let did = u16::from_be_bytes([*hi, *lo]);
-        let Some(s) = self
-            .selections(p.year, &p.engine)
-            .into_iter()
-            .find(|s| s.did == did && s.route.candidate().source == first.source)
-        else {
-            return vec![];
-        };
+        let options = self.selections(p.year, &p.engine);
+        let mut items: Vec<&Selection> = vec![];
+        for &did in order {
+            let mut candidates = options
+                .iter()
+                .filter(|s| s.did == did && s.route.candidate().source == first.source);
+            let Some(item) = candidates.next() else {
+                return vec![];
+            };
+            if candidates.next().is_some()
+                || items
+                    .iter()
+                    .any(|s| s.did == did || s.route.module != item.route.module)
+            {
+                return vec![];
+            }
+            items.push(item);
+        }
         let mut out = vec![];
         let mut last = None;
-        for packet in rest {
+        for (packet, s) in rest.iter().zip(items.iter().cycle()) {
             if !packet.time.is_finite() || last.is_some_and(|t| t >= packet.time) {
                 return vec![];
             }
@@ -484,6 +603,86 @@ mod tests {
             assert_ne!(bad, log);
             assert!(db.reopen_measurement(bad).samples.is_empty());
         }
+    }
+
+    #[test]
+    fn interleaved_log_requires_the_whole_ordered_plan() {
+        let db = Sdd::test_group_library();
+        let log = include_str!("../../tests/fixtures/interleaved.log");
+        let body = log.split_once('\n').unwrap().1;
+        let annotated = crate::capture::annotate_with_plan(
+            body.into(),
+            "33 received frames",
+            "measurement".into(),
+            2008,
+            vec![0x0504, 0x0505],
+        );
+        assert_eq!(annotated, log);
+        let sample = db.reopen_measurement(annotated);
+        assert_eq!(sample.samples.len(), 30);
+        for (i, r) in sample.samples.iter().enumerate() {
+            assert!(r.signal.contains(if i % 2 == 0 { "0504" } else { "0505" }));
+            assert_eq!(r.value, 10. + i as f64);
+            assert!((r.time - (0.35 + i as f64 * 0.30)).abs() < 1e-8);
+        }
+        let interim = log.replace("(0.65)", "(0.62) hs0 18DAF110#037F227800000000\n(0.65)");
+        assert_eq!(db.reopen_measurement(interim.clone()).samples.len(), 30);
+        for bad in [
+            log.replace("1284,1285", "1285,1284"),
+            log.replace("1284,1285", "1284,1284"),
+            log.replace("1284,1285", "1284"),
+            log.replace("1284,1285", "1284,1285,1,2,3,4,5"),
+            log.replace("1284,1285", "1284,61840"),
+            log.replace("measurement", "inspection"),
+            log.replace(r#""monitor_dids":[1284,1285],"#, ""),
+            log.replace(
+                r#""cleanup_uncertain":false"#,
+                r#""cleanup_uncertain":true"#,
+            ),
+            log.replace(r#""incomplete":false"#, r#""incomplete":true"#),
+            log.replacen("0505006E", "0504006E", 1),
+            log.replacen("18DAF110#05620505", "18DAF118#05620505", 1),
+            log.replace("(0.65)", "(0.35)"),
+            log.replace("05620505", "04620505"),
+            interim.replace("7F2278", "7F2231"),
+            log.lines().take(32).collect::<Vec<_>>().join("\n"),
+            log.lines().take(31).collect::<Vec<_>>().join("\n"),
+            format!("{log}(9.35) hs0 18DAF110#0562050400640000\n"),
+        ] {
+            assert_ne!(bad, log);
+            assert!(
+                db.reopen_measurement(bad.clone()).samples.is_empty(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn review_and_confirmation_match_the_order_of_the_reads() {
+        let db = Sdd::test_group_library();
+        let keys = vec![2, 0];
+        let text = db
+            .monitor_review(2008, "3.6 TDV8".into(), keys.clone())
+            .unwrap();
+        assert!(text.contains("15 rounds (30 reads"));
+        assert!(text.find("22 05 05").unwrap() < text.find("22 05 04").unwrap());
+        for invalid in [
+            vec![],
+            vec![0, 0],
+            vec![0, 8],
+            vec![0, 1],
+            vec![0, 2, 3, 4, 5, 6, 7],
+        ] {
+            assert!(
+                db.monitor_review(2008, "3.6 TDV8".into(), invalid)
+                    .is_none()
+            );
+        }
+        let control = Arc::new(MonitorControl::default());
+        let result =
+            db.record_measurements(2008, "3.6 TDV8".into(), keys, false, false, control.clone());
+        assert!(result.log.is_empty() && result.note.contains("confirmation"));
+        assert!(control.begin());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! One local operator-reviewed request at a time. This protocol carries no
 //! adapter arguments, file paths or text for the operator to act on.
+use crate::MAX_MONITOR_KEYS;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
@@ -44,8 +45,11 @@ fn endpoint(home: &Path, create: bool) -> io::Result<PathBuf> {
     }
     Ok(dir.join("v1.sock"))
 }
-// Only a model profile and a catalogue key cross the socket. The Mac app
+// Only a model profile and catalogue keys cross the socket. The Mac app
 // resolves them independently against its private, verified copy.
+// M retains one key. G adds a total count after the five-byte request header.
+// An older app rejects G outright, so it cannot approve just the first key.
+const MAX_HEADER: usize = 5 + 1 + 3 + 4 * MAX_MONITOR_KEYS;
 const ENGINES: [&str; 6] = [
     "3.6 TDV8",
     "4.4 V8 AJ",
@@ -59,18 +63,38 @@ pub struct RelayMeasurement {
     pub year: u16,
     pub engine: String,
     pub key: u32,
+    pub additional_keys: Vec<u32>,
 }
 impl RelayMeasurement {
+    fn valid(&self) -> bool {
+        self.key < 6837
+            && self.additional_keys.len() < MAX_MONITOR_KEYS
+            && self
+                .additional_keys
+                .iter()
+                .enumerate()
+                .all(|(i, k)| *k < 6837 && *k != self.key && !self.additional_keys[..i].contains(k))
+            && self.year >= 2007
+            && crate::profiles()
+                .iter()
+                .any(|p| p.year == self.year && p.engine == self.engine)
+    }
+
     fn decode(b: &[u8]) -> Option<Self> {
         let year = u16::from_be_bytes(b.get(..2)?.try_into().ok()?);
         let engine = ENGINES.get(usize::from(*b.get(2)?))?.to_string();
-        let key = u32::from_be_bytes(b.get(3..)?.try_into().ok()?);
-        (key < 6837
-            && year >= 2007
-            && crate::profiles()
-                .iter()
-                .any(|p| p.year == year && p.engine == engine))
-        .then_some(Self { year, engine, key })
+        let key = u32::from_be_bytes(b.get(3..7)?.try_into().ok()?);
+        let (extra, rest) = b[7..].as_chunks::<4>();
+        if !rest.is_empty() {
+            return None;
+        }
+        let selection = Self {
+            year,
+            engine,
+            key,
+            additional_keys: extra.iter().copied().map(u32::from_be_bytes).collect(),
+        };
+        selection.valid().then_some(selection)
     }
 }
 #[derive(Clone, uniffi::Record)]
@@ -88,7 +112,7 @@ pub struct RelayRequest {
 }
 struct Peer {
     socket: UnixStream,
-    header: [u8; 12],
+    header: [u8; MAX_HEADER],
     used: usize,
     deadline: Instant,
     request: Option<RelayRequest>,
@@ -105,10 +129,17 @@ impl Peer {
         }
         if self.request.is_none() {
             loop {
-                let need = if self.used >= 5 && self.header[0] == b'M' {
-                    12
-                } else {
-                    5
+                let need = match self.header[0] {
+                    b'M' => 12,
+                    b'G' if self.used < 6 => 6,
+                    b'G' => {
+                        let count = usize::from(self.header[5]);
+                        if !(2..=MAX_MONITOR_KEYS).contains(&count) {
+                            return false;
+                        }
+                        6 + 3 + 4 * count
+                    }
+                    _ => 5,
                 };
                 if self.used == need {
                     break;
@@ -121,10 +152,13 @@ impl Peer {
             }
             let measurement = match self.header[0] {
                 b'C' | b'S' | b'B' | b'V' | b'I' | b'A' | b'T' => None,
-                b'M' => match RelayMeasurement::decode(&self.header[5..]) {
-                    Some(m) => Some(m),
-                    None => return false,
-                },
+                b'M' | b'G' => {
+                    let start = if self.header[0] == b'G' { 6 } else { 5 };
+                    let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
+                        return false;
+                    };
+                    Some(m)
+                }
                 _ => return false,
             };
             self.request = Some(RelayRequest {
@@ -199,7 +233,7 @@ impl Listener {
                 *id += 1;
                 self.peer = Some(Peer {
                     socket,
-                    header: [0; 12],
+                    header: [0; MAX_HEADER],
                     used: 0,
                     deadline: Instant::now() + Duration::from_secs(3),
                     request: None,
@@ -330,6 +364,15 @@ impl AppRelay {
         {
             return false;
         }
+        if let Some(m) = &request.measurement
+            && (flags & 1 != 0
+                || std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(crate::capture::measurement_count)
+                    != Some(1 + m.additional_keys.len()))
+        {
+            return false;
+        }
         if request.inspection
             && (flags & 1 != 0
                 || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::inspection_log))
@@ -388,6 +431,47 @@ pub use client::{AppClient, SessionView};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn measurement_grants_require_matching_count() {
+        let dir = std::env::temp_dir().join(format!("rr-group-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let single = include_str!("../tests/fixtures/measurement.log");
+        let two = include_str!("../tests/fixtures/interleaved.log");
+        for (msg, accepted, denied) in [
+            (&b"M1234\x07\xd8\0\0\0\x01\x07"[..], single, two),
+            (
+                &b"G1234\x02\x07\xd8\0\0\0\x01\x07\0\0\x01\x08"[..],
+                two,
+                single,
+            ),
+        ] {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(msg).unwrap();
+            let id = relay.poll().unwrap().id;
+            let send = |raw, log: &str| relay.share(id, true, raw, true, log.to_owned());
+            assert!(!send(true, accepted));
+            assert!(!send(false, denied));
+            assert!(!send(
+                false,
+                include_str!("../tests/fixtures/inspection.log")
+            ));
+            assert!(!relay.poll().unwrap().shared);
+            assert!(send(false, accepted));
+            let mut data = vec![0; accepted.len() + 5];
+            socket.read_exact(&mut data).unwrap();
+            assert_eq!(data[0], 2);
+            assert_eq!(&data[5..], accepted.as_bytes());
+            relay.dismiss(id);
+        }
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn timeline_sends_full_size_without_blocking_revoke() {
         let dir = std::env::temp_dir().join(format!("rr-max-{}", std::process::id()));
@@ -543,6 +627,7 @@ mod tests {
             b"A1234",
             b"T1234",
             b"M1234\x07\xd8\0\0\0\x01\x07",
+            b"G1234\x02\x07\xd8\0\0\0\x01\x07\0\0\x01\x08",
         ] {
             let mut socket = open(header);
             let other = relay.poll().unwrap();
@@ -666,6 +751,74 @@ mod tests {
     }
 
     #[test]
+    fn grouped_measurement_requires_complete_ordered_distinct_keys() {
+        let pair = || {
+            let (sender, socket) = UnixStream::pair().unwrap();
+            socket.set_nonblocking(true).unwrap();
+            let peer = Peer {
+                socket,
+                header: [0; MAX_HEADER],
+                used: 0,
+                deadline: Instant::now() + Duration::from_secs(3),
+                request: None,
+            };
+            (sender, peer)
+        };
+        let group = |keys: &[u32]| {
+            let mut msg = b"G1234".to_vec();
+            msg.push(keys.len() as u8);
+            msg.extend([7, 216, 0]); // 2008 TDV8
+            for key in keys {
+                msg.extend(key.to_be_bytes());
+            }
+            msg
+        };
+        let keys = [263, 6836, 18, 5, 0, 46];
+        for count in 2..=6 {
+            let (mut socket, mut peer) = pair();
+            for byte in group(&keys[..count]) {
+                assert!(peer.request.is_none());
+                socket.write_all(&[byte]).unwrap();
+                assert!(peer.update(91));
+            }
+            let req = peer.request.as_ref().unwrap();
+            assert_eq!((req.id, req.code.as_str()), (91, "31323334"));
+            let m = req.measurement.as_ref().unwrap();
+            assert_eq!((m.year, m.engine.as_str(), m.key), (2008, "3.6 TDV8", 263));
+            assert_eq!(m.additional_keys, &keys[1..count]);
+            assert!(!req.survey && !req.board && !req.timeline && !req.shared);
+            socket.write_all(&[0]).unwrap();
+            assert!(!peer.update(91));
+        }
+
+        let mut bad_profile = group(&keys[..2]);
+        bad_profile[8] = 3;
+        let mut trailing = group(&keys[..3]);
+        trailing[5] = 2;
+        for bad in [
+            group(&[]),
+            group(&[0]),
+            group(&[0, 1, 2, 3, 4, 5, 6]),
+            group(&[263, 263]),
+            group(&[1, 263, 263]),
+            group(&[6837, 42]),
+            group(&[1, 6837]),
+            bad_profile,
+            trailing,
+        ] {
+            let (mut socket, mut peer) = pair();
+            socket.write_all(&bad).unwrap();
+            assert!(!peer.update(1), "{bad:?}");
+        }
+        let (mut socket, mut peer) = pair();
+        let cut = group(&keys);
+        socket.write_all(&cut[..cut.len() - 1]).unwrap();
+        socket.shutdown(Shutdown::Write).unwrap();
+        assert!(!peer.update(1));
+        assert!(peer.request.is_none());
+    }
+
+    #[test]
     fn only_a_current_confirmed_socket_receives_one_message() {
         let dir = std::env::temp_dir().join(format!("rr-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -712,6 +865,7 @@ mod tests {
         let request = relay.poll().unwrap();
         let m = request.measurement.unwrap();
         assert_eq!((m.year, m.engine.as_str(), m.key), (2008, "3.6 TDV8", 263));
+        assert!(m.additional_keys.is_empty());
         assert_eq!(request.code, "31323334");
         assert!(!request.survey && !request.shared);
         partial.write_all(&[1]).unwrap();

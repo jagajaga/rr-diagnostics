@@ -544,3 +544,36 @@ pub(crate) fn test_monitor_library() -> std::sync::Arc<Sdd> {
     }
     std::sync::Arc::new(db)
 }
+
+#[cfg(test)]
+impl Sdd {
+    // Separate from the one-field fixture used to reject unknown snapshot DIDs.
+    // Widths exercise different reply sizes. Values and scaling are synthetic.
+    pub(crate) fn test_group_library() -> std::sync::Arc<Sdd> {
+        let mut db = test_monitor_library();
+        let fields = &mut std::sync::Arc::get_mut(&mut db).unwrap().tables.fields;
+        let base = fields[0].clone();
+        for (module, identifier, length) in [
+            ("PCM", "0505", 2),
+            ("PCM", "1412", 2),
+            ("PCM", "F41F", 2),
+            ("PCM", "128D", 2),
+            ("PCM", "1294", 1),
+            ("PCM", "DD01", 3),
+            ("TCM", "DD02", 1),
+            ("ACM", "DD03", 1),
+        ] {
+            fields.push(Measurement {
+                key: fields.len() as u32,
+                identifier: identifier.into(),
+                module: module.into(),
+                name: format!("Test {identifier}"),
+                length,
+                end: length as i16 - 1,
+                mask: (1 << (length * 8)) - 1,
+                ..base.clone()
+            });
+        }
+        db
+    }
+}

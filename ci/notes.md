@@ -2,8 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**AI connection → Copy recording request** lets a configured client request an isolated bench recording of both CAN buses. Choose Ask in app and enable Allow until quit. The Mac operator chooses the duration, transport and local folder. Recording and [sharing the new data](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#request-a-dual-can-recording) require separate approvals.
+**Telemetry → SDD → Add reading** lets you record up to six identifiers from one ECU on an isolated bench. Each reply retains its own timestamp. Use **Together** for a shared time axis and **Export all** for one CSV. Tested with a simulated adapter and the SDD 169 catalogue, including the two 3.6 TDV8 airflow readings.
 
-The client can compare clock observations, display labels and event markers across file boundaries and request packets by time range. Tested with simulated CAN traffic. The [2008 instrument pack report](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/2008%20L322%20instrument%20pack%20protocols.md) explains the separate factory time field. Clock adjustment and display changes through OBD remain unavailable.
+An [MCP client can request a group](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#request-a-manufacturer-measurement) with the optional `additional_keys` list. Check the Mac review for the exact order. Recording and sharing require separate approvals. Existing single-reading requests and recordings remain supported.
 
 The first check is USB identification with the vehicle end disconnected. Firmware, electrical silence, simultaneous reception and module reads still need physical validation. No ECU writes or tuning. [Bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).

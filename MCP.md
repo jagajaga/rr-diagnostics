@@ -39,9 +39,11 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 ## Request a manufacturer measurement
 
 1. Enable the local SDD library for your client and select **Ask in app**. Restart the helper after changing settings. Enable **Allow until quit** in the Mac app. Select the same year and engine on the Mac.
-2. Ask the client to call `list_monitor_options` with the exact year and engine. Choose the key for the desired module and identifier. If another snapshot is active, release it first.
-3. For an isolated bench, call `request_measurement` with that year, engine and key. The helper sends a catalogue selection and a random code to the local app. The Mac independently resolves the selection. Compare the code, review the target and proposed reads, and confirm in the app. A request alone starts no USB operation.
+2. Ask the client to call `list_monitor_options` with the exact year and engine. Select one to six distinct catalogue keys with the same `module` and `source`. If another snapshot is active, release it first.
+3. For an isolated bench, call `request_measurement` with `year`, `engine` and the first `key`. To interleave readings, pass the other keys in order as an `additional_keys` array. The helper sends the catalogue selection and a random code to the local app. The Mac independently resolves the selection. Compare the code, review the target and every proposed read, and confirm in the app. A request alone starts no USB operation.
 4. Review the new response log. Approve **Share snapshot** separately if appropriate. It includes the VIN. When the matching request reaches `ready`, use `diagnose_session`. For a clean matched recording, `monitor.samples` contains candidate conversions with device timestamps. A missing series can indicate incomplete evidence. Inspect individual packets and session warnings. Release access with `request_session` and action `release`.
+
+For example, select the two PCM airflow bank entries for the 2008 3.6 TDV8. Use one key first and put the second in `additional_keys`. After a matching module VIN, the app alternates individual requests for up to 15 rounds. Compare the actual timestamps because the two readings are taken at different times. With any group size the app schedules whole rounds within 30 reads and 60 seconds. Incomplete groups do not yield a restored series. The library describes candidate snapshot layouts. Live availability and scaling still require independent confirmation.
 
 A client cannot choose transport, send bytes, start an unattended read or retrieve the previous session through this request. A profile, session, library, transport or request change invalidates a pending approval when it no longer matches. The Mac requests a stop if the client drops its request during recording. An in-flight exchange can finish.
 
@@ -203,7 +205,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | compare_display | Raw CAN only. Provide 5–16 ordered observations with seconds and label, plus radius_ms from 1 to 2,000. Use disjoint windows, three different labels, a return to a previous label and an empty control. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |
 | list_monitor_options | year and engine. Requires library permission. Lists Mac bench candidates and the keys used to request review. |
-| request_measurement | year, engine and key from list_monitor_options. Requires app mode and library access. Review and share separately in the app. |
+| request_measurement | year, engine and key from list_monitor_options. Optional additional_keys adds up to five distinct keys on the same module and source. Requires app mode and library access. Review and share separately in the app. |
 | list_measurements | year, engine, query and offset. Optional l322_only excludes broader tables. Optional source selects matching recorded 62 replies. Up to 50 fields. |
 | measurement_series | year, engine, source, key from list_measurements and offset. Up to 500 points with time, raw counts, value and state. Null values indicate unverified scaling or interpretation. |
 | inspect_packets | offset, optional source and paired from_seconds and to_seconds bounds. Offset counts matching packets only. Up to 50 records with timestamps, length, first 128 payload bytes and available interpretation |

@@ -31,7 +31,12 @@ impl Drop for Pending {
         let _ = self.socket.shutdown(Shutdown::Both);
     }
 }
-fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Outcome> {
+fn receive(
+    mut socket: UnixStream,
+    kind: u8,
+    expires: Instant,
+    expected_dids: Option<Vec<u16>>,
+) -> io::Result<Outcome> {
     socket.set_read_timeout(Some(REQUEST))?;
     let mut header = [0; 5];
     socket.read_exact(&mut header)?;
@@ -41,7 +46,7 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
         header[0] == BOARD_REPLY && size == BOARD_BYTES
     } else if kind == b'T' {
         header[0] == 1 && (1..=TIMELINE_LIMIT).contains(&size)
-    } else if matches!(kind, b'I' | b'A') {
+    } else if matches!(kind, b'I' | b'A' | b'M' | b'G') {
         matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
     } else if kind == b'V' {
         matches!(header[0], 0 | 2) && (1..=65536).contains(&size)
@@ -77,6 +82,11 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
         )
     } else {
         let log = String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid encoding"))?;
+        if let Some(expected) = expected_dids
+            && crate::capture::measurement_dids(&log) != Some(expected)
+        {
+            return Err(io::Error::other("Unexpected measurement plan"));
+        }
         if kind == b'A' && !crate::capture::media_log(&log) {
             return Err(io::Error::other("Expected media scan log"));
         }
@@ -106,7 +116,11 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
     Ok(Outcome::Ready(payload, Instant::now() + GRANT))
 }
 impl Pending {
-    fn start(action: String, kind: u8, selection: Option<RelayMeasurement>) -> io::Result<Self> {
+    fn start(
+        action: String,
+        kind: u8,
+        selection: Option<(RelayMeasurement, Vec<u16>)>,
+    ) -> io::Result<Self> {
         let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
         let mut header = [kind; 5];
         File::open("/dev/urandom")?.read_exact(&mut header[1..])?;
@@ -114,24 +128,31 @@ impl Pending {
             "{:08X}",
             u32::from_be_bytes(header[1..].try_into().unwrap())
         );
-        let mut socket = UnixStream::connect(endpoint(Path::new(&home), false)?)?;
         let mut message = header.to_vec();
-        if let Some(m) = selection {
+        let (measurement, expected_dids) = selection.unzip();
+        if let Some(m) = measurement {
             let code = ENGINES
                 .iter()
                 .position(|v| *v == m.engine)
                 .ok_or(ErrorKind::InvalidInput)?;
+            if !m.additional_keys.is_empty() {
+                message.push((1 + m.additional_keys.len()) as u8);
+            }
             message.extend(m.year.to_be_bytes());
             message.push(code as u8);
             message.extend(m.key.to_be_bytes());
+            for key in m.additional_keys {
+                message.extend(key.to_be_bytes());
+            }
         }
+        let mut socket = UnixStream::connect(endpoint(Path::new(&home), false)?)?;
         socket.write_all(&message)?;
         let reader = socket.try_clone()?;
         let outcome = Arc::new(Mutex::new(Outcome::Waiting));
         let result = outcome.clone();
         let expires = Instant::now() + REQUEST;
         std::thread::Builder::new().spawn(move || {
-            let value = receive(reader, kind, expires).unwrap_or(Outcome::Closed);
+            let value = receive(reader, kind, expires, expected_dids).unwrap_or(Outcome::Closed);
             *result.lock().unwrap() = value;
         })?;
         Ok(Self {
@@ -192,17 +213,42 @@ impl AppClient {
     pub fn request(&self, action: String) -> Result<String, String> {
         self.submit(action, None)
     }
-    pub fn request_measurement(&self, m: RelayMeasurement) -> Result<String, String> {
-        self.submit("measurement".into(), Some(m))
+    pub fn request_measurement(
+        &self,
+        m: RelayMeasurement,
+        db: &crate::Sdd,
+    ) -> Result<String, String> {
+        if !m.valid() {
+            return Err("Invalid measurement request".into());
+        }
+        let keys: Vec<_> = std::iter::once(m.key)
+            .chain(m.additional_keys.iter().copied())
+            .collect();
+        // The helper keeps its own verified order to check the returned log.
+        // Single-key logs use the original format with no plan in the header.
+        let mut dids = db.monitor_dids(m.year, &m.engine, &keys)?;
+        if dids.len() == 1 {
+            dids.clear();
+        }
+        self.submit("measurement".into(), Some((m, dids)))
     }
     fn submit(
         &self,
         action: String,
-        selection: Option<RelayMeasurement>,
+        selection: Option<(RelayMeasurement, Vec<u16>)>,
     ) -> Result<String, String> {
         let mut current = self.0.lock().unwrap();
         let kind = match action.as_str() {
-            "measurement" if selection.is_some() => b'M',
+            "measurement" => {
+                let Some((m, _)) = selection.as_ref() else {
+                    return Err("Invalid measurement request".into());
+                };
+                if m.additional_keys.is_empty() {
+                    b'M'
+                } else {
+                    b'G'
+                }
+            }
             "current" => b'C',
             "identify" => b'V',
             "survey" => b'S',
@@ -233,5 +279,46 @@ impl AppClient {
         let status = json!({"state":"waiting","action":p.action,"code":p.code});
         *current = Some(p);
         Ok(status.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measurement_replies_check_the_ordered_plan() {
+        let single = include_str!("../../tests/fixtures/measurement.log");
+        let group = include_str!("../../tests/fixtures/interleaved.log");
+        let partial = group
+            .lines()
+            .take(7)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(r#""incomplete":false"#, r#""incomplete":true"#);
+        let read = |kind, flags, log: &str, expected| {
+            let (mut writer, reader) = UnixStream::pair().unwrap();
+            writer.write_all(&[flags]).unwrap();
+            writer.write_all(&(log.len() as u32).to_be_bytes()).unwrap();
+            writer.write_all(log.as_bytes()).unwrap();
+            receive(reader, kind, Instant::now() + REQUEST, expected)
+        };
+        let plan = || Some(vec![1284, 1285]);
+        assert!(read(b'G', 2, group, plan()).is_ok());
+        assert!(read(b'G', 2, single, plan()).is_err());
+        assert!(read(b'G', 3, group, plan()).is_err());
+        assert!(read(b'G', 2, group, Some(vec![1285, 1284])).is_err());
+        assert!(read(b'M', 2, group, Some(vec![])).is_err());
+        assert!(read(b'M', 2, single, Some(vec![])).is_ok());
+        // Partial captures retain their warning. A separate current-session
+        // approval still permits sharing an existing measurement recording.
+        for (kind, expected) in [(b'G', plan()), (b'C', None)] {
+            let Outcome::Ready(Payload::Capture(a, 2), _) =
+                read(kind, 2, &partial, expected).unwrap()
+            else {
+                panic!("Missing grouped measurement");
+            };
+            assert!(a.scan_outcome.as_ref().unwrap().incomplete);
+        }
     }
 }

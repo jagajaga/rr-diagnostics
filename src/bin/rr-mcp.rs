@@ -47,11 +47,16 @@ params!(GuidanceQuery{year:u16,engine:String,query:String,module:Option<String>,
 const GUIDANCE_NOTE: &str = "Candidate references only. Verify the reporting module, suffix, symptom, equipment and session requirements. Linked means the ID appears in the English catalogue. No procedure, authorization or confirmed cause.";
 params!(UsbWatch { wait_seconds: u8 });
 params!(AppRequest { action: String });
-params!(MonitorRequest {
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MonitorRequest {
     year: u16,
     engine: String,
-    key: u32
-});
+    key: u32,
+    #[serde(default)]
+    #[schemars(length(max = 5))]
+    additional_keys: Vec<u32>,
+}
 params!(Vin { vin: String });
 params!(MonitorQuery {
     year: u16,
@@ -192,7 +197,7 @@ impl Diagnostics {
                 .is_some_and(|s| s.operation == "measurement")
             {
                 let values = db.recorded_monitor(a);
-                result["monitor"] = json!({"note":"Candidate snapshot conversions. Complete, single-source recordings only. No verified physical reading.","samples":values});
+                result["monitor"] = json!({"note":"Candidate snapshot conversions. Complete, single-source recordings only. Different identifiers are sampled sequentially. Check time stamps before comparing. No verified physical reading.","samples":values});
             }
             result["sdd_note"] = json!(
                 "Requires one recognized VIN. First 25 distinct source and code pairs, up to 8 candidates each. Confirm module and suffix. No cause proven."
@@ -431,7 +436,7 @@ impl Diagnostics {
         let view = self.snapshot();
         let db = self.measurement_db(&view, p.year, &p.engine, false)?;
         let choices = db.monitor_options(p.year, p.engine);
-        Ok(json!({"total":choices.len(),"choices":choices,"note":"Operator review in Mac Telemetry required. Isolated bench only. No hardware support inferred."}).to_string())
+        Ok(json!({"total":choices.len(),"choices":choices,"max_keys":MAX_MONITOR_KEYS,"note":"Use unique keys from one module and source for interleaved reads. Operator review in Mac Telemetry required. Isolated bench only. No hardware support inferred."}).to_string())
     }
     #[tool(
         description = "Extract time, raw counts, converted value and state for one recorded SDD candidate. Use the same year, engine, exact source and numeric key returned by list_measurements. Up to 500 points per page. No commands.",
@@ -476,7 +481,7 @@ impl Diagnostics {
             .map_err(|_| "USB collection interrupted".to_string())?
     }
     #[tool(
-        description = "Ask the Mac operator to review one isolated bench recording. Use the exact year, engine and key from list_monitor_options. Requires --app and shared SDD. Show the code to the operator. They must approve recording and sharing separately. Wait for coverage.app_session.state ready before diagnose_session. Release via request_session.",
+        description = "Ask the Mac operator to review one isolated bench recording. Use year, engine and key from list_monitor_options. Optionally add up to five additional_keys in polling order. All keys must be distinct and share one module and source. Reads are sequential. Requires --app and shared SDD. Show the code to the operator. Approve recording and sharing separately in the app. Wait for coverage.app_session.state ready before diagnose_session. Release via request_session.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_measurement(
@@ -489,20 +494,15 @@ impl Diagnostics {
             .ok_or("App requests disabled. Configure with --app.")?;
         let view = app.snapshot();
         let db = self.measurement_db(&view, p.year, &p.engine, false)?;
-        if !db
-            .monitor_options(p.year, p.engine.clone())
-            .iter()
-            .any(|o| o.key == p.key)
-        {
-            return Err(
-                "Select a measurement offered by list_monitor_options for this profile.".into(),
-            );
-        }
-        app.request_measurement(bridge::RelayMeasurement {
-            year: p.year,
-            engine: p.engine,
-            key: p.key,
-        })
+        app.request_measurement(
+            bridge::RelayMeasurement {
+                year: p.year,
+                engine: p.engine,
+                key: p.key,
+                additional_keys: p.additional_keys,
+            },
+            db,
+        )
     }
     #[tool(
         description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan (survey), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), or a new raw HS/MS CAN recording (timeline). The Mac chooses transport, folder and duration. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",

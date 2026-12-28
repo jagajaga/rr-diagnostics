@@ -24,7 +24,7 @@ mod gateway;
 pub use gateway::gateway_review;
 pub use mongoose::{heater_capture, heater_review, record_networks};
 pub use wire::timeline::{TimelineControl, TimelineInfo, TimelineProgress, TimelineReview};
-pub use wire::{MonitorControl, MonitorOption};
+pub use wire::{MAX_MONITOR_KEYS, MonitorControl, MonitorOption};
 uniffi::setup_scaffolding!();
 
 /// Inventory only. No configuration selection, claims, resets or endpoint writes.

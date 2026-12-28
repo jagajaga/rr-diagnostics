@@ -76,7 +76,7 @@ func testConnection() throws {
 
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
-  mediaOnly: Bool = false, timelineOnly: Bool = false
+  mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -716,64 +716,66 @@ func testConnection() throws {
     print("MCP · board request, transport, busy, cancellation and open log isolation passed")
     return
   }
-  _ = call("request_session", ["action": "board"], reject: true)
-  s.adopt(analyze(log: fixture), rawMode: false, synthetic: true, sourceText: fixture)
-  let first = ask("current")
-  _ = call("inspect_packets", ["offset": 0], reject: true)
-  _ = call("request_session", ["action": "survey"], reject: true)
-  s.share(first, revision: s.captureRevision)
-  waitFor("ready")
-  let report = call("diagnose_session")
-  precondition((report["app_session"] as! Object)["synthetic"] as? Bool == true)
-  precondition(report["raw_can"] as? Bool == false && report["packet_count"] as! Int > 0)
-  s.decline(first)
-  waitFor("closed")
-  _ = call("inspect_packets", ["offset": 0], reject: true)
-  let stale = ask("current")
-  let old = s.captureRevision
-  s.adopt(inspectLog(log: fixture, raw: true), rawMode: true, synthetic: true, sourceText: fixture)
-  s.share(stale, revision: old)
-  waitFor("closed")
-  let raw = ask("current")
-  s.share(raw, revision: s.captureRevision)
-  waitFor("ready")
-  precondition(call("diagnose_session")["raw_can"] as? Bool == true)
-  _ = call("request_session", ["action": "release"])
-  waitFor("idle")
-  let empty = ask("survey")
-  precondition(!s.canShare)
-  s.runAdapter(
-    .survey, route: .hs29, serial: true, requestID: empty,
-    runSurvey: { _, _, _, _ in
-      VehicleCapture(note: "Test failure", log: "")
-    })
-  finish()
-  precondition(s.raw && !s.canShare)
-  waitFor("closed")
-  let fresh = ask("survey")
-  s.runAdapter(
-    .survey, route: .hs29, serial: false, requestID: fresh,
-    runSurvey: { year, engine, serial, _ in
-      precondition(year == 2008 && engine == "3.6 TDV8" && !serial)
-      return VehicleCapture(
-        note: "Incomplete session · Stopped by operator · 12 received frames", log: survey)
-    })
-  finish()
-  precondition(s.canShare && s.page == .reader)
-  waitFor("waiting")
-  _ = call("inspect_packets", ["offset": 0], reject: true)
-  s.share(fresh, revision: s.captureRevision)
-  waitFor("ready")
-  precondition(call("diagnose_session")["uds_source_count"] as? Int == 4)
-  precondition(
-    (call("diagnose_session")["scan_outcome"] as? Object)?["operator_stop"] as? Bool == true)
-  s.allowRequests(false)
-  waitFor("closed")
-  print(
-    "App and MCP · matching, revocation, stale session, raw and review of synthetic scans passed")
+  if !measurementsOnly {
+    _ = call("request_session", ["action": "board"], reject: true)
+    s.adopt(analyze(log: fixture), rawMode: false, synthetic: true, sourceText: fixture)
+    let first = ask("current")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    _ = call("request_session", ["action": "survey"], reject: true)
+    s.share(first, revision: s.captureRevision)
+    waitFor("ready")
+    let report = call("diagnose_session")
+    precondition((report["app_session"] as! Object)["synthetic"] as? Bool == true)
+    precondition(report["raw_can"] as? Bool == false && report["packet_count"] as! Int > 0)
+    s.decline(first)
+    waitFor("closed")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    let stale = ask("current")
+    let old = s.captureRevision
+    s.adopt(inspectLog(log: fixture, raw: true), rawMode: true, synthetic: true, sourceText: fixture)
+    s.share(stale, revision: old)
+    waitFor("closed")
+    let raw = ask("current")
+    s.share(raw, revision: s.captureRevision)
+    waitFor("ready")
+    precondition(call("diagnose_session")["raw_can"] as? Bool == true)
+    _ = call("request_session", ["action": "release"])
+    waitFor("idle")
+    let empty = ask("survey")
+    precondition(!s.canShare)
+    s.runAdapter(
+      .survey, route: .hs29, serial: true, requestID: empty,
+      runSurvey: { _, _, _, _ in
+        VehicleCapture(note: "Test failure", log: "")
+      })
+    finish()
+    precondition(s.raw && !s.canShare)
+    waitFor("closed")
+    let fresh = ask("survey")
+    s.runAdapter(
+      .survey, route: .hs29, serial: false, requestID: fresh,
+      runSurvey: { year, engine, serial, _ in
+        precondition(year == 2008 && engine == "3.6 TDV8" && !serial)
+        return VehicleCapture(
+          note: "Incomplete session · Stopped by operator · 12 received frames", log: survey)
+      })
+    finish()
+    precondition(s.canShare && s.page == .reader)
+    waitFor("waiting")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    precondition(call("diagnose_session")["uds_source_count"] as? Int == 4)
+    precondition(
+      (call("diagnose_session")["scan_outcome"] as? Object)?["operator_stop"] as? Bool == true)
+    s.allowRequests(false)
+    waitFor("closed")
+    print(
+      "App and MCP · matching, revocation, stale session, raw and review of synthetic scans passed")
 
-  s.discardCapture()
-  s.allowRequests(true, home: root)
+    s.discardCapture()
+    s.allowRequests(true, home: root)
+  }
   let profile: Object = ["year": 2008, "engine": "3.6 TDV8"]
   guard let db = s.sdd, db.hasMeasurements() else {
     _ = call("request_measurement", ["year": 2008, "engine": "3.6 TDV8", "key": 0], reject: true)
@@ -791,14 +793,17 @@ func testConnection() throws {
   let wanted = key("0504")
   let other = key("0505")
   precondition(wanted != other)
-  func askMeasurement(_ key: UInt32) -> UInt64 {
-    let reply = call("request_measurement", ["year": 2008, "engine": "3.6 TDV8", "key": key])
+  func askMeasurement(_ key: UInt32, extras: [UInt32] = []) -> UInt64 {
+    var params: Object = ["year": 2008, "engine": "3.6 TDV8", "key": key]
+    if !extras.isEmpty { params["additional_keys"] = extras }
+    let reply = call("request_measurement", params)
     waitFor("waiting")
     let request = s.request!
     let measurement = request.measurement!
     precondition(request.code == reply["code"] as? String && !request.shared && !request.survey)
     precondition(
       measurement.key == key && measurement.year == 2008 && measurement.engine == "3.6 TDV8")
+    precondition(measurement.additionalKeys == extras)
     precondition(!s.canShare && !s.busy && !s.adapterActive)
     return request.id
   }
@@ -815,6 +820,14 @@ func testConnection() throws {
   _ = call(
     "request_measurement", ["year": 2008, "engine": "3.6 TDV8", "key": wanted, "confirmed": true],
     reject: true)
+  let another = choices.first { $0["module"] as? String != "PCM" }!
+  let foreign = (another["key"] as! NSNumber).uint32Value
+  for invalid: [UInt32] in [[wanted], [other, other], [foreign], [UInt32.max], Array(repeating: other, count: 6)] {
+    _ = call("request_measurement", ["year": 2008, "engine": "3.6 TDV8", "key": wanted,
+      "additional_keys": invalid], reject: true)
+    s.refreshRequest()
+    precondition(s.request == nil && !s.adapterActive)
+  }
   // Starting a measurement must not offer the previously open scan to the helper.
   s.adopt(analyze(log: survey), rawMode: false, synthetic: true, sourceText: survey)
   let previous = s.captureRevision
@@ -877,6 +890,41 @@ func testConnection() throws {
   precondition(!s.canShare && s.unsavedLog == log)
   print(
     "SDD relay · synthetic recording, separate sharing, seven converted samples and release passed")
+
+  s.discardCapture()
+  let group = askMeasurement(wanted, extras: [other])
+  let consent = s.measurementReview(requestID: group)!
+  precondition(consent.keys == [wanted, other] && consent.code == s.request?.code)
+  precondition(consent.warning.contains("22 05 04") && consent.warning.contains("22 05 05"))
+  rejectApproval(group, review)
+  let pair = try String(contentsOfFile: "tests/fixtures/interleaved.log", encoding: .utf8)
+  let decoded = db.reopenMeasurement(log: pair)
+  precondition(decoded.samples.count == 30)
+  s.runAdapter(
+    .monitor, route: .hs11, serial: consent.serial, requestID: group, measurement: consent,
+    runMeasurement: { approved, _ in
+      precondition(approved.keys == [wanted, other])
+      return VehicleCapture(note: "Synthetic interleaved replies", log: pair)
+    })
+  finish()
+  precondition(s.canShare && s.unsavedLog == pair)
+  waitFor("waiting")
+  _ = call("inspect_packets", ["offset": 0], reject: true)
+  s.share(group, revision: s.captureRevision)
+  waitFor("ready")
+  let shared = call("diagnose_session")
+  let readings = (shared["monitor"] as! Object)["samples"] as! [Object]
+  precondition(readings.count == 30)
+  for (i, row) in readings.enumerated() {
+    let signal = row["signal"] as! String
+    precondition(signal.contains(i % 2 == 0 ? "0504" : "0505"))
+    precondition(abs((row["value"] as! Double) - Double(100 + 10 * i) * 0.36) < 1e-8)
+    precondition(abs((row["time"] as! Double) - (0.35 + Double(i) * 0.3)) < 1e-8)
+  }
+  _ = call("request_session", ["action": "release"])
+  waitFor("idle")
+  _ = call("inspect_packets", ["offset": 0], reject: true)
+  print("SDD relay · two banks, distinct timestamps, ordered consent and separate sharing passed")
 }
 
 @MainActor func testDiagnostics() throws {

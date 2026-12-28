@@ -207,18 +207,24 @@ enum Page: String, CaseIterable {
   }
 }
 // Everything approved in the recording prompt must still describe the current session.
-struct MeasurementReview {
+struct MeasurementReview: Identifiable {
+  let id = UUID()
   let db: Sdd
-  let option: MonitorOption
+  let options: [MonitorOption]
+  let detail: String
   let year: UInt16
   let engine: String
   let serial: Bool
   let revision: UUID
   let requestID: UInt64?
+  let code: String?
+  var option: MonitorOption { options[0] }
+  var keys: [UInt32] { options.map(\.key) }
+  var label: String { option.module + " · " + options.map(\.identifier).joined(separator: ", ") }
   var warning: String {
     let transport = serial ? "USB serial" : "Direct USB"
-    return "\(transport) · \(year) · \(engine) · DID \(option.identifier)\n\n"
-      + option.review + "\n\nClose other adapter tools first."
+    return "\(transport) · \(year) · \(engine) · \(label)\n\n"
+      + detail + "\n\nClose other adapter tools first."
   }
 }
 
@@ -290,9 +296,13 @@ struct TimelineShare: Identifiable {
   @Published var timelineShare: TimelineShare?
   private var sendTimeline: ((AppRelay, UInt64) -> Bool)?
   @Published var activeMonitor: MonitorControl?
-  @Published var activeMeasurement: MonitorOption?
+  @Published var activeMeasurement: MeasurementReview?
   @Published var useSddMonitor = false
-  @Published var monitorKey: UInt32?
+  @Published var monitorKeys = [UInt32]()
+  var monitorKey: UInt32? {
+    get { monitorKeys.first }
+    set { monitorKeys = newValue.map { [$0] } ?? [] }
+  }
   var monitorOptions: [MonitorOption] {
     sdd?.monitorOptions(year: profile.year, engine: profile.engine) ?? []
   }
@@ -301,25 +311,34 @@ struct TimelineShare: Identifiable {
   }
   func measurementReview(requestID: UInt64? = nil) -> MeasurementReview? {
     guard let sdd, !busy, !importing, unsavedLog == nil, !monitorMismatch else { return nil }
-    let key: UInt32
+    let keys: [UInt32]
+    let code: String?
     if let requestID {
-      guard let request, request.id == requestID, !request.shared, request.scanAction == nil, !request.board,
-        requestedCapture == nil, let m = request.measurement, m.year == profile.year,
-        m.engine == profile.engine
+      guard let request, request.id == requestID, !request.shared, request.scanAction == nil,
+        !request.board, !request.timeline, requestedCapture == nil, let m = request.measurement,
+        m.year == profile.year, m.engine == profile.engine
       else { return nil }
-      key = m.key
+      keys = [m.key] + m.additionalKeys
+      code = request.code
     } else {
-      guard useSddMonitor, let monitorKey else { return nil }
-      key = monitorKey
+      guard useSddMonitor else { return nil }
+      keys = monitorKeys
+      code = nil
     }
-    guard let option = monitorOptions.first(where: { $0.key == key }) else { return nil }
+    guard !keys.isEmpty,
+      let detail = sdd.monitorReview(year: profile.year, engine: profile.engine, keys: keys)
+    else { return nil }
+    let choices = monitorOptions
+    let selected = keys.compactMap { key in choices.first { $0.key == key } }
+    guard selected.count == keys.count else { return nil }
     return MeasurementReview(
-      db: sdd, option: option, year: profile.year, engine: profile.engine, serial: transportSerial,
-      revision: captureRevision, requestID: requestID)
+      db: sdd, options: selected, detail: detail, year: profile.year, engine: profile.engine,
+      serial: transportSerial, revision: captureRevision, requestID: requestID, code: code)
   }
   func stillCurrent(_ review: MeasurementReview) -> Bool {
     guard let current = measurementReview(requestID: review.requestID) else { return false }
-    return current.db === review.db && current.option == review.option
+    return current.db === review.db && current.options == review.options
+      && current.detail == review.detail && current.code == review.code
       && current.year == review.year && current.engine == review.engine
       && current.serial == review.serial && current.revision == review.revision
   }
@@ -633,8 +652,8 @@ struct TimelineShare: Identifiable {
     measurement: MeasurementReview? = nil,
     runMeasurement: @escaping @Sendable (MeasurementReview, MonitorControl) -> VehicleCapture = {
       m, c in
-      m.db.recordMeasurement(
-        year: m.year, engine: m.engine, key: m.option.key, serial: m.serial, confirmed: true,
+      m.db.recordMeasurements(
+        year: m.year, engine: m.engine, keys: m.keys, serial: m.serial, confirmed: true,
         control: c)
     },
     runIdentification: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
@@ -693,7 +712,7 @@ struct TimelineShare: Identifiable {
     let engine = profile.engine
     let survey = action.usesSurveyControl ? SurveyControl() : nil
     let recording = action == .monitor ? MonitorControl() : nil
-    activeMeasurement = measurement?.option
+    activeMeasurement = measurement
     activeMonitor = recording
     if recording != nil {
       pendingReadings = []
@@ -708,7 +727,7 @@ struct TimelineShare: Identifiable {
     stopping = false
     adapterActive = true
     let label =
-      measurement.map { "Record SDD · " + $0.option.module + " · " + $0.option.identifier }
+      measurement.map { "Record SDD · " + $0.label }
       ?? action.label
     usb = label + "…"
     Task {

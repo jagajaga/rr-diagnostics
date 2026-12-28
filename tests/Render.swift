@@ -3,6 +3,12 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.contains("--measurements") {
+      let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"]!
+      testGroupedMeasurements(Sdd.open(path: path))
+      try testRelay(measurementsOnly: true)
+      return
+    }
     if CommandLine.arguments.contains("--timeline") {
       try testRelay(timelineOnly: true)
       return
@@ -108,6 +114,7 @@ import SwiftUI
       s.sdd = Sdd.open(path: file.path)
       precondition(s.sdd?.search(year: 2008, engine: "3.6 TDV8", query: "").count == 2337)
       if db.hasMeasurements() {
+        testGroupedMeasurements(db)
         monitor.sdd = db
         let choices = monitor.monitorOptions
         guard let first = choices.first(where: { $0.module == "PCM" && $0.identifier == "0504" })
@@ -447,6 +454,71 @@ import SwiftUI
       }
     }
   }
+}
+
+@MainActor private func testGroupedMeasurements(_ db: Sdd) {
+  let s = Session(loadLibrary: false)
+  s.sdd = db
+  s.useSddMonitor = true
+  let choices = s.monitorOptions
+  let pcm = choices.filter { $0.module == "PCM" }
+  let bank1 = pcm.first { $0.identifier == "0504" }!
+  let bank2 = pcm.first { $0.identifier == "0505" }!
+  let other = choices.first { $0.module != "PCM" }!
+  let pair = [bank1.key, bank2.key]
+  let fixture = try! String(contentsOfFile: "tests/fixtures/interleaved.log", encoding: .utf8)
+  let readings = db.reopenMeasurement(log: fixture).samples
+  let lines = SignalSeries.group(readings)
+  let window = ReadingWindow(readings)!
+  precondition(lines.count == 2 && abs(window.duration - 8.7) < 1e-8)
+  precondition(window.positions(lines[0]).first == 0 && window.positions(lines[1]).last == 1)
+  precondition(abs(window.positions(lines[1])[0] - 0.3 / 8.7) < 1e-8)
+  precondition(window.positions(lines[0]).last! < 1)
+  precondition(ReadingWindow(Array(readings.reversed())) == nil)
+  var uneven = readings
+  uneven[1].time = 0.4
+  let adjusted = SignalSeries.group(uneven)
+  precondition(abs(ReadingWindow(uneven)!.positions(adjusted[1])[0] - 0.05 / 8.7) < 1e-8)
+  uneven[1].source = "different"
+  precondition(ReadingWindow(uneven) == nil)
+  let export = SignalSeries.csv(readings).split(separator: "\n")
+  precondition(export.count == 31 && export[1].contains("0504") && export[2].contains("0505"))
+  precondition(export[30].hasPrefix("9.05,"))
+  s.monitorKey = bank1.key
+  let single = s.measurementReview()!
+  precondition(single.keys == [bank1.key] && single.detail == bank1.review)
+  s.monitorKeys.append(bank2.key)
+  precondition(!s.stillCurrent(single))
+  let review = s.measurementReview()!
+  precondition(s.stillCurrent(review) && review.keys == pair && review.code == nil)
+  for text in [bank1.title, bank2.title, "22 05 04", "22 05 05", "22 F1 90"] {
+    precondition(review.warning.contains(text))
+  }
+  s.monitorKeys.reverse()
+  let reversed = s.measurementReview()!
+  precondition(!s.stillCurrent(review) && reversed.options == [bank2, bank1])
+  s.runAdapter(.monitor, route: .hs11, serial: false, measurement: review,
+    runMeasurement: { _, _ in fatalError("Stale grouped review ran") })
+  precondition(!s.busy && !s.adapterActive && !s.notice.isEmpty)
+  for invalid in [[], [bank1.key, bank1.key], [bank1.key, other.key], [bank1.key, UInt32.max]] {
+    s.monitorKeys = invalid
+    precondition(s.measurementReview() == nil)
+  }
+  s.monitorKeys = pcm.prefix(6).map(\.key)
+  precondition(s.measurementReview()?.keys == s.monitorKeys)
+  if pcm.count > 6 {
+    s.monitorKeys.append(pcm[6].key)
+    precondition(s.measurementReview() == nil)
+  }
+  s.monitorKey = bank2.key
+  precondition(s.monitorKeys == [bank2.key])
+  s.monitorKeys = pair
+  s.choose(s.options.first { $0.year == 2006 }!)
+  precondition(s.monitorKeys.isEmpty && !s.stillCurrent(review))
+  s.monitorKeys = pair
+  s.sdd = nil
+  precondition(s.monitorKeys.isEmpty && s.measurementReview() == nil)
+  print("SDD · grouped selection, ordered consent, stale and mixed-module recording checks passed")
 }
 
 @MainActor private func testClockStep(_ clip: String) {

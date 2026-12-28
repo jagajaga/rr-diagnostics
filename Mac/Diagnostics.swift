@@ -806,14 +806,15 @@ struct SignalSeries: Identifiable {
   var minimum: Double { values.map(\.value).min()! }
   var maximum: Double { values.map(\.value).max()! }
   var range: String { String(format: "%.5g … %.5g · %d samples", minimum, maximum, values.count) }
-  var csv: String {
+  var csv: String { Self.csv(values) }
+  static func csv(_ readings: [Reading]) -> String {
     func field(_ text: String) -> String {
       "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
-    let columns = field(source) + "," + field(signal)
-    return
-      (["time_seconds,source,signal,value"]
-      + values.map { "\($0.time),\(columns),\($0.value)" }).joined(separator: "\n")
+    let rows = readings.map { r in
+      "\(r.time),\(field(r.source)),\(field(r.signal)),\(r.value)"
+    }
+    return (["time_seconds,source,signal,value"] + rows).joined(separator: "\n")
   }
   static func group(_ samples: [Reading]) -> [SignalSeries] {
     Dictionary(grouping: samples, by: { $0.source + " / " + $0.signal }).values.map {
@@ -822,18 +823,85 @@ struct SignalSeries: Identifiable {
   }
 }
 
+struct MonitorReadings: View {
+  let options: [MonitorOption]
+  var remove: ((UInt32) -> Void)? = nil
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      ForEach(options, id: \.key) { choice in
+        HStack {
+          Text(choice.identifier).tagText()
+          Text(choice.title).lineLimit(1).help(choice.title)
+          Spacer()
+          if let remove {
+            Button { remove(choice.key) } label: {
+              Image(systemName: "xmark.circle").frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(.secondary)
+              .accessibilityLabel("Remove " + choice.title).help("Remove " + choice.identifier)
+          }
+        }
+      }
+      if options.count > 1 {
+        Text("Read in sequence. Each reply has its own timestamp.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+struct MeasurementConfirmation: View {
+  @ObservedObject var s: Session
+  let review: MeasurementReview
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    let valid = s.stillCurrent(review)
+    VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Text("Review SDD recording").font(.title2.bold())
+        Spacer()
+        if let code = review.code { Text(code).tagText(amber) }
+      }
+      if review.code != nil {
+        Text("Check the code with your AI client. Sharing requires a second approval.")
+          .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      }
+      ScrollView {
+        Text(review.warning).frame(maxWidth: .infinity, alignment: .leading)
+          .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+      }.card()
+      if !valid {
+        Text("The setup or request changed. Close this review and check the selection again.")
+          .foregroundStyle(amber)
+      }
+      HStack {
+        Spacer()
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Run on test bus") {
+          dismiss()
+          s.runAdapter(
+            .monitor, route: .hs11, serial: review.serial, requestID: review.requestID,
+            measurement: review)
+        }.disabled(!valid)
+      }
+    }.padding(22).frame(width: 570, height: 432)
+      .background(base).environment(\.colorScheme, .dark)
+  }
+}
+
 private struct MonitorPanel: View {
   @ObservedObject var s: Session
   @State private var confirmObd = false
   @State private var review: MeasurementReview?
-  @State private var confirmSdd = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       if s.activeMonitor != nil {
         HStack {
           ProgressView().controlSize(.small)
-          Text(s.activeMeasurement.map { $0.module + " · " + $0.identifier } ?? "OBD recording")
+          Text(s.activeMeasurement?.label ?? "OBD recording")
             .font(.headline)
           Text("\(s.pendingReadings.count) samples").foregroundStyle(.secondary)
           Spacer()
@@ -841,7 +909,11 @@ private struct MonitorPanel: View {
             .disabled(s.stopping)
         }
         if let m = s.activeMeasurement {
-          Text(m.title + " · " + m.source).fixedSize(horizontal: false, vertical: true)
+          HStack {
+            Text(m.option.source).tagText()
+            Text(m.options.count == 1 ? m.option.title : "Read in sequence · individual timestamps")
+              .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          }
         }
       } else {
         HStack {
@@ -856,19 +928,9 @@ private struct MonitorPanel: View {
           }.labelsHidden().pickerStyle(.segmented).fixedSize()
           if s.useSddMonitor {
             Button("Review recording…") {
-              guard let current = s.measurementReview() else { return }
-              review = current
-              confirmSdd = true
+              review = s.measurementReview()
             }.disabled(s.measurementReview() == nil)
-              .alert("Start SDD recording?", isPresented: $confirmSdd, presenting: review) {
-                checked in
-                Button("Cancel", role: .cancel) {}
-                Button("Run on test bus") {
-                  s.runAdapter(.monitor, route: .hs11, serial: checked.serial, measurement: checked)
-                }
-              } message: { checked in
-                Text(checked.warning)
-              }
+              .sheet(item: $review) { MeasurementConfirmation(s: s, review: $0) }
           } else {
             Button("Review recording…") { confirmObd = true }.disabled(s.unsavedLog != nil)
               .alert("Start OBD recording?", isPresented: $confirmObd) {
@@ -918,7 +980,8 @@ private struct MonitorPanel: View {
         Text("No SDD recording routes for this year and engine.").foregroundStyle(.secondary)
       } else {
         let groups = Dictionary(grouping: options, by: \.module)
-        let current = options.first { $0.key == s.monitorKey }
+        let selected = s.monitorKeys.compactMap { key in options.first { $0.key == key } }
+        let current = selected.first
         HStack {
           Menu {
             ForEach(groups.keys.sorted(), id: \.self) { module in
@@ -929,12 +992,77 @@ private struct MonitorPanel: View {
               }
             }
           } label: {
-            Text(
-              current.map { $0.module + " · " + $0.identifier + " · " + $0.title }
-                ?? "Choose module and measurement…"
-            ).lineLimit(1).truncationMode(.tail)
+            Text(current.map { $0.module + " · Replace selection" }
+              ?? "Choose module and measurement…").lineLimit(1)
           }
-          if let current { Text(current.source).tagText() }
+          if let current {
+            let available = options.filter {
+              $0.module == current.module && $0.source == current.source
+                && !s.monitorKeys.contains($0.key)
+            }
+            Menu("Add reading") {
+              ForEach(available, id: \.key) { option in
+                Button(option.identifier + " · " + option.title) {
+                  s.monitorKeys.append(option.key)
+                }
+              }
+            }.disabled(available.isEmpty || selected.count >= 6).fixedSize()
+            Text(current.source).tagText()
+          }
+        }
+        if !selected.isEmpty {
+          MonitorReadings(options: selected) { key in s.monitorKeys.removeAll { $0 == key } }
+        }
+      }
+    }
+  }
+}
+
+// Use the original response timestamps. A channel can start later or end
+// earlier than another, and a single response may supply several fields.
+struct ReadingWindow {
+  let first: Double
+  let duration: Double
+
+  init?(_ readings: [Reading]) {
+    guard let start = readings.first, let end = readings.last, end.time > start.time,
+      readings.allSatisfy({ $0.source == start.source && $0.time.isFinite }),
+      zip(readings, readings.dropFirst()).allSatisfy({ $0.time <= $1.time })
+    else { return nil }
+    first = start.time
+    duration = end.time - start.time
+  }
+  func positions(_ line: SignalSeries) -> [Double] {
+    line.values.map { ($0.time - first) / duration }
+  }
+}
+
+private struct SequentialReadings: View {
+  let channels: [SignalSeries]
+  let window: ReadingWindow
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("Elapsed time from first reply · independent value scales")
+          .font(.caption).foregroundStyle(.secondary)
+        ForEach(channels) { line in
+          VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top) {
+              Text(line.signal).font(.headline).fixedSize(horizontal: false, vertical: true)
+              Spacer()
+              Text(line.range).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .fixedSize()
+            }
+            Trace(samples: line.values.map(\.value), positions: window.positions(line))
+              .frame(height: 60)
+            HStack {
+              Text("0 s")
+              Spacer()
+              Text(String(format: "%.3f s", window.duration))
+            }.overlay { Text(String(format: "%.3f s", window.duration / 2)) }
+              .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+          }.card()
         }
       }
     }
@@ -944,9 +1072,15 @@ private struct MonitorPanel: View {
 struct TelemetryView: View {
   @ObservedObject var s: Session
   @State private var selected: String?
+  @State private var together = true
   var isRecording: Bool { s.activeMonitor != nil }
   var body: some View {
-    let series = SignalSeries.group(isRecording ? s.pendingReadings : s.capture?.samples ?? [])
+    let readings = isRecording ? s.pendingReadings : s.capture?.samples ?? []
+    let grouped = isRecording
+      ? (s.activeMeasurement?.keys.count ?? 0) > 1
+      : (s.capture?.scanOutcome?.monitorDids.count ?? 0) > 1
+    let series = SignalSeries.group(readings)
+    let window = grouped && series.count > 1 ? ReadingWindow(readings) : nil
     let visible = series.filter { s.focusMeasurement == nil || $0.source == s.focusMeasurement }
     let current = visible.first { $0.id == selected } ?? visible.first
     return VStack(alignment: .leading, spacing: 14) {
@@ -957,26 +1091,41 @@ struct TelemetryView: View {
           Text(isRecording ? "Incoming readings" : "Recorded readings").font(.headline)
           Spacer()
           if s.focusMeasurement != nil { Button("All sources") { s.focusMeasurement = nil } }
-          Button("Export channel…") { s.save(current.csv, "Telemetry.csv") }
+          if window != nil {
+            Picker("Channels", selection: $together) {
+              Text("Together").tag(true)
+              Text("Single").tag(false)
+            }.labelsHidden().pickerStyle(.segmented).fixedSize()
+          }
+          if together && window != nil {
+            Button("Export all…") { s.save(SignalSeries.csv(readings), "Telemetry.csv") }
+          } else {
+            Button("Export channel…") { s.save(current.csv, "Telemetry.csv") }
+          }
         }
-        HStack(alignment: .top, spacing: 16) {
-          ScrollView {
-            LazyVStack(spacing: 6) {
-              ForEach(visible) { line in
-                SourceButton(
-                  title: line.signal, subtitle: line.source,
-                  badge: String(format: "%.5g", line.values.last!.value),
-                  selected: current.id == line.id, warning: false
-                ) { selected = line.id }.help(line.label)
+        if together, let window {
+          SequentialReadings(channels: visible, window: window)
+        } else {
+          HStack(alignment: .top, spacing: 16) {
+            ScrollView {
+              LazyVStack(spacing: 6) {
+                ForEach(visible) { line in
+                  SourceButton(
+                    title: line.signal, subtitle: line.source,
+                    badge: String(format: "%.5g", line.values.last!.value),
+                    selected: current.id == line.id, warning: false
+                  ) { selected = line.id }.help(line.label)
+                }
               }
-            }
-          }.frame(minWidth: 207, idealWidth: 228, maxWidth: 265)
-          ScrollView { channel(current) }.frame(maxWidth: .infinity).id(current.id)
+            }.frame(minWidth: 207, idealWidth: 228, maxWidth: 265)
+            ScrollView { channel(current) }.frame(maxWidth: .infinity).id(current.id)
+          }
         }
       } else {
         EmptyCapture(
           icon: "waveform.path.ecg",
-          title: isRecording ? "Waiting for a supported response" : "No decoded readings",
+          title: isRecording ? "Waiting for a supported response"
+            : s.useSddMonitor && !s.monitorKeys.isEmpty ? "Selected readings" : "No decoded readings",
           detail: emptyDetail
         )
         if !isRecording, s.sdd?.hasMeasurements() == true, !s.selectedSource.isEmpty {
@@ -987,14 +1136,17 @@ struct TelemetryView: View {
   }
   private var emptyDetail: String {
     if s.activeMeasurement != nil {
-      return "The module must return a matching VIN before its measurement can be read."
+      return "The module must return a matching VIN before polling begins."
     }
     if isRecording {
       return "Only responses matching the advertised PID mask appear during recording."
     }
     if s.useSddMonitor {
+      if !s.monitorKeys.isEmpty {
+        return "Review the selected identifiers and transport before starting a bench recording."
+      }
       return
-        "Choose a measurement to review its requests. To inspect an existing response log, open the matching fields in Code index."
+        "Select up to six readings from one module. To inspect a response log, open the matching fields in Code index."
     }
     return
       "Open an OBD response log or review a bench recording. Choose SDD for manufacturer measurements."

@@ -369,6 +369,8 @@ const SCAN_HEADER: &str = "# rr-scan-v1 ";
 #[serde(deny_unknown_fields)]
 pub struct ScanOutcome {
     pub operation: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub monitor_dids: Vec<u16>,
     pub incomplete: bool,
     pub operator_stop: bool,
     pub cleanup_uncertain: bool,
@@ -382,6 +384,15 @@ pub struct ScanOutcome {
 
 impl ScanOutcome {
     fn valid(&self) -> bool {
+        if !self.monitor_dids.is_empty()
+            && (self.operation != "measurement"
+                || !(2..=crate::MAX_MONITOR_KEYS).contains(&self.monitor_dids.len())
+                || self.monitor_dids.contains(&0xf190)
+                || self.monitor_dids.iter().collect::<BTreeSet<_>>().len()
+                    != self.monitor_dids.len())
+        {
+            return false;
+        }
         if self.operator_stop && !self.incomplete {
             return false;
         }
@@ -435,6 +446,15 @@ impl ScanOutcome {
 
     fn description(&self) -> String {
         let mut lines = vec![format!("Untrusted scan metadata · {}", self.operation)];
+        if !self.monitor_dids.is_empty() {
+            let ids = self
+                .monitor_dids
+                .iter()
+                .map(|did| format!("{did:04X}"))
+                .collect::<Vec<_>>()
+                .join(" → ");
+            lines.push(format!("Sequential reads · {ids}"));
+        }
         if self.incomplete {
             lines.push("Incomplete session".into());
         }
@@ -475,12 +495,23 @@ impl ScanOutcome {
 
 #[uniffi::export]
 pub fn annotate_scan(log: String, note: String, operation: String, year: u16) -> String {
+    annotate_with_plan(log, &note, operation, year, Vec::new())
+}
+
+pub(crate) fn annotate_with_plan(
+    log: String,
+    note: &str,
+    operation: String,
+    year: u16,
+    monitor_dids: Vec<u16>,
+) -> String {
     if !log.starts_with('(') || !note.contains(" received frames") {
         return log;
     }
     let count = |text: &str| u8::try_from(note.matches(text).count()).unwrap_or(u8::MAX);
     let mut outcome = ScanOutcome {
         operation,
+        monitor_dids,
         incomplete: note.contains("Incomplete session"),
         operator_stop: note.contains("Stopped by operator"),
         cleanup_uncertain: [
@@ -537,6 +568,19 @@ pub fn annotate_scan(log: String, note: String, operation: String, year: u16) ->
     } else {
         log
     }
+}
+
+pub(crate) fn measurement_dids(log: &str) -> Option<Vec<u16>> {
+    let header = log.lines().next()?.strip_prefix(SCAN_HEADER)?;
+    if header.len() > 1024 {
+        return None;
+    }
+    let outcome = serde_json::from_str::<ScanOutcome>(header).ok()?;
+    (outcome.operation == "measurement" && outcome.valid()).then_some(outcome.monitor_dids)
+}
+
+pub(crate) fn measurement_count(log: &str) -> Option<usize> {
+    Some(measurement_dids(log)?.len().max(1))
 }
 
 // A dedicated scan grant must never carry an unrelated log. Accept

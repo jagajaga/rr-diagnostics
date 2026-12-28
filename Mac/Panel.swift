@@ -16,18 +16,33 @@ extension View {
 }
 struct Trace: View {
   let samples: [Double]
+  var positions: [Double]? = nil
   var body: some View {
     Canvas { c, size in
       let low = samples.min() ?? 0
-      let span = max((samples.max() ?? 0) - low, 0.001)
+      let high = samples.max() ?? 0
+      let span = high > low ? high - low : 1
+      let inset: CGFloat = positions == nil ? 0 : 4
+      let width = max(size.width - 2 * inset, 0)
       var curve = Path()
       for (i, v) in samples.enumerated() {
-        let x = Double(i) * size.width / Double(max(samples.count - 1, 1))
-        let y = (size.height - 12) * (0.94 - 0.88 * (v - low) / span) + 6
+        let fraction = positions?[i] ?? Double(i) / Double(max(samples.count - 1, 1))
+        let x = inset + fraction * width
+        let ratio = positions != nil && low == high ? 0.5 : (v - low) / span
+        let y = (size.height - 12) * (0.94 - 0.88 * ratio) + 6
+        if positions != nil {
+          c.fill(Path(ellipseIn: CGRect(x: x - 2.5, y: y - 2.5, width: 5, height: 5)), with: .color(mint))
+        }
         if i == 0 {
           curve.move(to: CGPoint(x: x, y: y))
         } else {
           curve.addLine(to: CGPoint(x: x, y: y))
+        }
+      }
+      if positions != nil {
+        for i in 0...4 {
+          let x = inset + width * Double(i) / 4
+          c.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(.white.opacity(0.13)))
         }
       }
       for i in 1...4 {

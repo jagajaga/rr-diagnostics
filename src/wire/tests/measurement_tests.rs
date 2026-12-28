@@ -6,6 +6,7 @@ struct Peer {
     fake: Fake,
     control: Arc<MonitorControl>,
     extended: bool,
+    expected: Vec<u16>,
     polls: usize,
 }
 
@@ -51,9 +52,12 @@ impl Pipe for Peer {
                 }
                 return Ok(());
             }
-            2 => assert_eq!(b[32..], hex("0322050400000000")),
+            2 => {}
             _ => panic!("Unexpected request {b:02X?}"),
         }
+        let did = self.expected[self.polls % self.expected.len()];
+        let [a, z] = did.to_be_bytes();
+        assert_eq!(b[32..], [3, 0x22, a, z, 0, 0, 0, 0]);
         self.fake.ops.push(op);
         self.fake.reads.push(b[32..].to_vec());
         self.polls += 1;
@@ -79,7 +83,11 @@ impl Pipe for Peer {
             "long" => vec![6, 0x62, 5, 4, hi, lo, 0],
             "multi" => vec![0x10, 8, 0x62, 5, 4, hi, lo, 0],
             "bad second" if self.polls == 2 => vec![3, 0x7f, 0x22, 0x22],
-            _ => vec![5, 0x62, 5, 4, hi, lo],
+            "stale second" if self.polls == 2 => vec![5, 0x62, 5, 4, hi, lo],
+            "short second" if self.polls == 2 => vec![4, 0x62, a, z, hi],
+            _ if did == 0x1294 => vec![4, 0x62, a, z, self.polls as u8],
+            _ if did == 0xdd01 => vec![6, 0x62, a, z, 1, hi, lo],
+            _ => vec![5, 0x62, a, z, hi, lo],
         };
         let id = if fault == "wrong node" { rx + 1 } else { rx };
         let mut frame = Fake::incoming(CAN, id, &data);
@@ -106,6 +114,24 @@ impl Pipe for Peer {
 }
 
 fn run(year: u16, engine: &str, key: u32, fault: &'static str) -> (String, String, Peer) {
+    run_group(
+        crate::sdd::test_monitor_library(),
+        year,
+        engine,
+        &[key],
+        &[0x0504],
+        fault,
+    )
+}
+
+fn run_group(
+    db: Arc<crate::Sdd>,
+    year: u16,
+    engine: &str,
+    keys: &[u32],
+    expected: &[u16],
+    fault: &'static str,
+) -> (String, String, Peer) {
     let control = Arc::new(MonitorControl::default());
     if fault == "already stopped" {
         control.stop();
@@ -117,15 +143,10 @@ fn run(year: u16, engine: &str, key: u32, fault: &'static str) -> (String, Strin
         },
         control: control.clone(),
         extended: year < 2010,
+        expected: expected.to_vec(),
         polls: 0,
     };
-    let mode = Mode::Measurement(
-        crate::sdd::test_monitor_library(),
-        year,
-        engine.into(),
-        key,
-        control,
-    );
+    let mode = Mode::Measurement(db, year, engine.into(), keys.to_vec(), control);
     let (note, log) = exchange(&mut peer, mode);
     assert_eq!(
         peer.fake.ops.iter().filter(|n| **n == 13).count(),
@@ -245,6 +266,125 @@ fn abort_ends_polling_without_losing_earlier_evidence() {
     }
 }
 
+#[test]
+fn interleave_in_requested_order_and_finish_whole_rounds() {
+    let db = crate::Sdd::test_group_library();
+    // Deliberately neither catalogue order nor identifier order.
+    let keys = [2, 0, 7, 6, 3, 4];
+    let ids = [0x0505, 0x0504, 0xdd01, 0x1294, 0x1412, 0xf41f];
+    for n in 1..=6 {
+        let (note, log, peer) = run_group(db.clone(), 2008, "3.6 TDV8", &keys[..n], &ids[..n], "");
+        assert!(!note.contains("Incomplete"), "{n} · {note}");
+        let total = 30 / n * n;
+        assert_eq!(peer.polls, total);
+        // Only a VIN, its flow-control frame and the approved reads.
+        assert_eq!(peer.fake.reads.len(), total + 2);
+        let saved = crate::analyze(log);
+        assert_eq!(saved.packets.len(), total + 1);
+        let samples = peer.control.drain();
+        assert_eq!(samples.len(), total);
+        for (i, sample) in samples.iter().enumerate() {
+            let did = ids[i % n];
+            let raw = match did {
+                0x1294 => i + 1,
+                0xdd01 => 65536 + 310 + 10 * i,
+                _ => 310 + 10 * i,
+            };
+            assert!(sample.signal.starts_with(&format!("PCM {did:04X} ")));
+            assert!((sample.value - raw as f64 * 0.1).abs() < 1e-8);
+            assert_eq!(sample.source, "hs0 18DAF110");
+            assert_eq!(sample.time, 10.25 + 0.25 * i as f64);
+            let packet = &saved.packets[i + 1];
+            assert_eq!(packet.time, sample.time);
+            assert_eq!(packet.bytes[1..3], did.to_be_bytes());
+        }
+    }
+}
+
+#[test]
+fn reject_invalid_groups_before_opening_a_can_channel() {
+    let db = crate::Sdd::test_group_library();
+    for keys in [
+        vec![],
+        vec![0, 2, 0],
+        vec![0, 2, 3, 4, 5, 6, 7],
+        vec![0, 1], // different year and engine
+        vec![0, 8], // different module on HS
+        vec![0, 9], // different module on MS
+        vec![0, u32::MAX],
+    ] {
+        let (note, log, peer) = run_group(db.clone(), 2008, "3.6 TDV8", &keys, &[], "");
+        assert!(
+            note.contains("Incomplete") && log.is_empty(),
+            "{keys:?} · {note}"
+        );
+        assert!(!peer.fake.ops.contains(&6));
+        assert!(peer.fake.reads.is_empty());
+        assert!(peer.control.drain().is_empty());
+    }
+}
+
+#[test]
+fn stop_the_whole_group_at_first_error() {
+    for (fault, count) in [
+        ("wrong engine", 0),
+        ("stop after vin", 0),
+        ("stop in flight", 1),
+        ("power after first", 1),
+        ("bad second", 2),
+        ("stale second", 2),
+        ("short second", 2),
+        ("frozen time", 2),
+    ] {
+        let (note, _, peer) = run_group(
+            crate::Sdd::test_group_library(),
+            2008,
+            "3.6 TDV8",
+            &[0, 2, 3],
+            &[0x0504, 0x0505, 0x1412],
+            fault,
+        );
+        assert!(note.contains("Incomplete"), "{fault} · {note}");
+        assert_eq!(peer.polls, count, "{fault} · {note}");
+        let samples = peer.control.drain();
+        if count == 2 {
+            assert_eq!(samples.len(), 1);
+            assert!(samples[0].signal.starts_with("PCM 0504 "));
+            assert_eq!(samples[0].value, 31.);
+        } else {
+            assert!(samples.len() <= count);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the private SDD 169 index"]
+fn interleave_factory_tdv8_airflow_banks() {
+    let db = Arc::new(crate::Sdd::open(
+        std::env::var("RR_SDD_TEST_INDEX").unwrap(),
+    ));
+    assert!(db.problem().is_empty());
+    let options = db.monitor_options(2008, "3.6 TDV8".into());
+    let keys = ["0504", "0505"].map(|id| {
+        options
+            .iter()
+            .find(|o| o.module == "PCM" && o.identifier == id)
+            .unwrap()
+            .key
+    });
+    let (note, _, peer) = run_group(db, 2008, "3.6 TDV8", &keys, &[0x0504, 0x0505], "");
+    assert!(!note.contains("Incomplete"), "{note}");
+    let samples = peer.control.drain();
+    assert_eq!(samples.len(), 30);
+    for (i, s) in samples.iter().enumerate() {
+        let id = ["0504", "0505"][i % 2];
+        assert!(s.signal.starts_with(&format!("PCM {id} ")));
+        assert!(s.signal.ends_with("kg/h"));
+        assert!((s.value - (310 + 10 * i) as f64 * 0.36).abs() < 1e-8);
+        assert_eq!(s.time, 10.25 + 0.25 * i as f64);
+    }
+}
+
 // Exercise every eligible route and payload size with the private index.
 // These identifiers come from that index. All vehicle replies are generated.
 struct CataloguePeer {
@@ -341,7 +481,7 @@ fn all_catalogue_monitor_routes() {
                 db.clone(),
                 p.year,
                 p.engine.clone(),
-                opt.key,
+                vec![opt.key],
                 control.clone(),
             );
             let (note, log) = exchange(&mut peer, mode);

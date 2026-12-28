@@ -36,9 +36,11 @@ For a recording, choose a source in **Session**, then **SDD fields** in **Signal
 
 ### Record a manufacturer measurement
 
-**Isolated bench only. No Mongoose or L322 has been validated.** After importing SDD 169, select the exact profile, open **Telemetry → SDD** and choose a module and measurement. Review the transport, address, VIN requirement and named fields. Confirm only on an isolated test bus. The driver checks the target's VIN before the selected data request. Stop takes effect between requests.
+**Isolated bench only. No Mongoose or L322 has been validated.** After importing SDD 169, select the exact profile, open **Telemetry → SDD** and choose a module and measurement. Use **Add reading** for up to five more identifiers on that module. Review the transport, address, VIN requirement, read order and named fields. Confirm only on an isolated test bus. The driver checks the target's VIN before the selected data request. Stop takes effect between requests.
 
-For the 2008 3.6 TDV8 the menu offers 27 candidate readings across 11 module addresses. These cover 42 fields, including independent mass airflow readings for the two banks. Each recording polls one identifier. Separate recordings cannot establish simultaneous bank behavior. The [eligibility and timing rules](TECHNICAL.md#manufacturer-monitor) explain why some library entries are absent. The app cannot determine from the catalogue whether a module accepts a live request.
+For the 2008 3.6 TDV8 the menu offers 27 candidate readings across 11 module addresses. These cover 42 fields, including independent mass airflow readings for the two banks. For a bank comparison select PCM 0504 and add 0505. This schedules 15 alternating pairs of individual reads. Each reply has its own timestamp. A change in engine conditions between replies can affect the comparison. The [eligibility and timing rules](TECHNICAL.md#manufacturer-monitor) explain why some library entries are absent. The app cannot determine from the catalogue whether a module accepts a live request.
+
+In **Telemetry**, use **Together** to see related channels against elapsed time. Each plot has its own value scale. **Export all** saves one CSV in response order with the original device times. **Single** shows one channel in detail.
 
 Save the response log and report. Reopen a complete log through **Session → Open responses** with the same library to recover its channels. Inspect partial results in **Code index → Measurements**. An [MCP request](MCP.md#request-a-manufacturer-measurement) needs separate approval to record and to share.
 
