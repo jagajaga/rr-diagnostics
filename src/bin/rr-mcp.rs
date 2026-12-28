@@ -145,6 +145,28 @@ impl Diagnostics {
     fn report(&self, a: &Analysis) -> serde_json::Value {
         let mut result = summary(a);
         if let Some(db) = &self.sdd {
+            if !a.truncated
+                && a.damaged == 0
+                && a.skipped == 0
+                && a.sequence_gaps == 0
+                && !a
+                    .scan_outcome
+                    .as_ref()
+                    .is_some_and(|s| s.cleanup_uncertain || s.incomplete)
+                && let [vin] = a.vins.as_slice()
+                && let Some(entries) = result["freeze_frames"].as_array_mut()
+            {
+                for (frame, entry) in a.freeze_frames.iter().zip(entries) {
+                    if a.uds_sources.iter().any(|s| {
+                        s.source == frame.source && s.vin_reply && s.module_candidate.is_some()
+                    }) {
+                        let values = db.freeze_values(vin.clone(), frame.clone());
+                        if !values.is_empty() {
+                            entry["sdd_candidates"] = json!(values);
+                        }
+                    }
+                }
+            }
             if a.scan_outcome
                 .as_ref()
                 .is_some_and(|s| s.operation == "measurement")

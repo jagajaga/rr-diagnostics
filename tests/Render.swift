@@ -3,6 +3,7 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    try testSnapshots()
     try testConnection()
     try testRelay()
     let ccf = readConfiguration(path: "tests/fixtures/ccf.xml")
@@ -202,6 +203,7 @@ import SwiftUI
     }
     precondition(surveyRoutes(year: 2006).isEmpty)
     precondition(AdapterAction.survey.usesCAN && !AdapterAction.survey.selectable)
+    let stored = try String(contentsOfFile: "tests/fixtures/snapshot.log", encoding: .utf8)
     let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: home) }
@@ -215,7 +217,7 @@ import SwiftUI
         in (standardPages + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
           .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
-          .systems, .adapter, .adapter, .reader, .signals, .configuration, .configuration,
+          .systems, .adapter, .adapter, .reader, .signals, .configuration, .configuration, .faults,
         ])
         .enumerated()
       {
@@ -297,6 +299,9 @@ import SwiftUI
         if idx >= 21 {
           s.discardCapture()
           s.vin = ""
+        }
+        if idx == 33 {
+          s.adopt(analyze(log: stored), rawMode: false, synthetic: true, sourceText: stored)
         }
         if idx == 25 {
           s.runAdapter(.parking, route: .ms11, serial: false)
@@ -393,4 +398,70 @@ import SwiftUI
       }
     }
   }
+}
+
+@MainActor private func testSnapshots() throws {
+  let s = Session(loadLibrary: false)
+  let url = URL(fileURLWithPath: "tests/survey.log")
+  let survey = try String(contentsOf: url, encoding: .utf8)
+  let analysis = analyze(log: survey)
+  let fault = analysis.faults.first!
+  s.page = .faults
+  s.adopt(analysis, rawMode: false, url: url, sourceText: survey)
+  guard let approved = s.reviewSnapshot(fault) else { preconditionFailure("Missing review") }
+  precondition(s.stillCurrent(approved) && approved.warning.contains("Direct USB"))
+  precondition(
+    snapshotCapture(
+      log: survey, source: fault.source, code: fault.code, serial: false, confirmed: false,
+      control: SurveyControl()
+    ).log.isEmpty)
+  s.transportSerial = true
+  precondition(!s.stillCurrent(approved))
+  s.transportSerial = false
+  s.busy = true
+  precondition(!s.stillCurrent(approved))
+  s.busy = false
+  s.example = true
+  precondition(!s.stillCurrent(approved))
+  s.example = false
+  s.raw = true
+  precondition(!s.stillCurrent(approved))
+  s.raw = false
+  s.unsavedLog = survey
+  precondition(!s.stillCurrent(approved))
+  s.unsavedLog = nil
+  s.sessionJournal = "Cleanup incomplete"
+  precondition(!s.stillCurrent(approved))
+  s.sessionJournal = ""
+  s.adopt(analysis, rawMode: false, url: url, sourceText: survey)
+  precondition(!s.stillCurrent(approved))
+
+  let log = try String(contentsOfFile: "tests/fixtures/snapshot.log", encoding: .utf8)
+  let stored = analyze(log: log)
+  s.adopt(stored, rawMode: false, synthetic: true, sourceText: log)
+  let frame = stored.freezeFrames.first!
+  precondition(stored.freezeFrames.count == 1 && stored.samples.isEmpty)
+  precondition(frame.source == fault.source && frame.code == fault.code && frame.count == 2)
+  precondition(s.diagnosticReport.contains("05 04 00 64 05 05 00 C8"))
+  precondition(s.diagnosticReport.contains("Stored values unknown"))
+  if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
+    s.sdd = Sdd.open(path: path)
+    if s.sdd?.hasMeasurements() == true {
+      precondition(s.storedReadings(frame).map(\.value) == [36, 72])
+      precondition(s.diagnosticReport.contains("SDD candidate"))
+    }
+  }
+  let orphan = log.split(separator: "\n").filter { !$0.contains("075902") }.joined(separator: "\n")
+  s.adopt(analyze(log: orphan), rawMode: false, synthetic: true, sourceText: orphan)
+  precondition(s.capture?.faults.isEmpty == true && s.diagnosticReport.contains(frame.hex))
+  let unknown = log.split(separator: "\n").dropFirst(3).joined(separator: "\n")
+  s.adopt(analyze(log: unknown), rawMode: false, synthetic: true, sourceText: unknown)
+  precondition(!s.cleanSnapshotSource(frame.source) && s.storedReadings(frame).isEmpty)
+  s.adopt(stored, rawMode: false, synthetic: true, sourceText: log)
+  s.choose(s.options.first { $0.year == 2010 }!)
+  precondition(!s.cleanSnapshotSource(frame.source) && s.storedReadings(frame).isEmpty)
+  s.activeSnapshot = SurveyControl()
+  s.stopSnapshot()
+  precondition(s.stopping && s.activeSurvey == nil)
+  print("UDS · snapshot review, stored readings, report and source isolation verified")
 }

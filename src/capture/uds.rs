@@ -38,6 +38,9 @@ pub(super) fn summarize(a: &Analysis) -> Vec<UdsSource> {
                 row.last_record_count = Some((rest.len() / 4) as u32);
                 row.status_availability = Some(*availability);
             }
+            [0x59, 3 | 4, ..] => {
+                sources.entry(&p.source).or_insert_with(entry);
+            }
             [0x7f, sid @ (0x19 | 0x22), nrc] => {
                 let row = sources.entry(&p.source).or_insert_with(entry);
                 row.last_negative = Some(format!("{sid:02X} · NRC {nrc:02X}"));
@@ -58,4 +61,44 @@ pub(super) fn summarize(a: &Analysis) -> Vec<UdsSource> {
         }
     }
     sources.into_values().collect()
+}
+
+/// A 59 04 response header and its remaining bytes. The timestamp is the
+/// receipt of the final packet, never the time at which the fault was set.
+#[derive(Clone, Debug, serde::Serialize, uniffi::Record)]
+pub struct FreezeFrame {
+    pub source: String,
+    pub code: String,
+    pub time: f64,
+    pub status: u8,
+    pub record: u8,
+    pub count: u8,
+    pub data: Vec<u8>,
+}
+
+pub(super) fn snapshot(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<String> {
+    match data {
+        [0x59, 3, records @ ..] if records.len() % 4 == 0 => Some(format!(
+            "UDS snapshot index · {} entries",
+            records.len() / 4
+        )),
+        [0x59, 4, a, b, c, status, record, count, rest @ ..]
+            if *record != 0xff && *count != 0 && rest.len() >= 3 * usize::from(*count) =>
+        {
+            let code = format!("{}-{c:02X}", super::dtc(&[*a, *b]));
+            out.freeze_frames.push(FreezeFrame {
+                source: source.to_owned(),
+                code: code.clone(),
+                time,
+                status: *status,
+                record: *record,
+                count: *count,
+                data: rest.to_vec(),
+            });
+            Some(format!(
+                "UDS snapshot · {code} · record {record:02X} · {count} identifiers · status {status:02X}"
+            ))
+        }
+        _ => None,
+    }
 }

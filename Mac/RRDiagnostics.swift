@@ -148,6 +148,20 @@ import SwiftUI
       session.page = .signals
       print("SDD · packaged synthetic recording reopened")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_SNAPSHOT_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = inspectLog(log: log, raw: false)
+      session.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+      guard analysis.freezeFrames.count == 1, let frame = analysis.freezeFrames.first,
+        frame.record == 1, frame.count == 2, frame.code == "P132B-22",
+        session.diagnosticReport.contains(frame.hex), analysis.samples.isEmpty
+      else { exit(1) }
+      if session.sdd?.hasMeasurements() == true {
+        guard session.storedReadings(frame).map(\.value) == [36, 72] else { exit(1) }
+      }
+      session.page = .faults
+      print("UDS · packaged synthetic fault snapshot and raw report verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_CCF_FIXTURE"] {
       let report = readConfiguration(path: path)
       guard report.error.isEmpty, !report.settings.isEmpty else { exit(1) }

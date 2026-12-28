@@ -6,7 +6,9 @@ mod monitor;
 pub use measurement::MonitorOption;
 mod pin8;
 pub use monitor::MonitorControl;
+mod snapshot;
 mod survey;
+pub use snapshot::{snapshot_capture, snapshot_review};
 pub(crate) mod timeline;
 pub(crate) use jlr::Bus;
 use std::fmt::Write;
@@ -37,6 +39,7 @@ pub(crate) enum Mode {
     ),
     Listen(Bus),
     Discover(Bus),
+    Snapshot(snapshot::Request, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
     Scan,
@@ -283,6 +286,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Timeline(r) => self.listen_both(r)?,
             Mode::Listen(bus) => self.open_raw(bus, true)?,
             Mode::Discover(bus) => self.open_raw(bus, false)?,
+            Mode::Snapshot(request, control) => self.snapshot(request, &control)?,
             Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,
             Mode::Identify | Mode::CheckPin8 => unreachable!(),
             Mode::Parking(reference) => self.parking(reference)?,
@@ -476,6 +480,7 @@ mod tests {
     mod heater_tests;
     mod measurement_tests;
     mod pin8_tests;
+    mod snapshot_tests;
     mod timeline_tests;
     use super::*;
     use std::collections::VecDeque;

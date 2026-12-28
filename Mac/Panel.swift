@@ -66,6 +66,10 @@ struct Desk: View {
                 r.shared ? mint : amber)
             }.buttonStyle(.plain)
           }
+          if s.activeSnapshot != nil {
+            Button(s.stopping ? "Stopping…" : "Snapshot · Stop") { s.stopSnapshot() }
+              .disabled(s.stopping)
+          }
           if s.activeTimeline != nil && s.page != .adapter {
             Button("Recording · Stop") { s.stopTimeline() }.disabled(s.stopping)
           }

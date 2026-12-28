@@ -79,11 +79,15 @@ pub(super) enum Read {
     Vin,
     Faults,
     Measurement(u16, u16),
+    SnapshotIndex,
+    Snapshot([u8; 3], u8),
 }
 impl Read {
     fn request(self) -> [u8; 8] {
         match self {
             Self::Measurement(id, _) => [3, 0x22, (id >> 8) as u8, id as u8, 0, 0, 0, 0],
+            Self::SnapshotIndex => [2, 0x19, 3, 0, 0, 0, 0, 0],
+            Self::Snapshot([a, b, c], record) => [6, 0x19, 4, a, b, c, record, 0],
             Self::Vin => [3, 0x22, 0xf1, 0x90, 0, 0, 0, 0],
             Self::Faults => [3, 0x19, 2, 0xaf, 0, 0, 0, 0],
         }
@@ -93,6 +97,8 @@ impl Read {
             Self::Measurement(id, len) => {
                 size == usize::from(len) + 3 && data.starts_with(&[0x62, (id >> 8) as u8, id as u8])
             }
+            Self::SnapshotIndex => size >= 2 && (size - 2) % 4 == 0 && data.starts_with(&[0x59, 3]),
+            Self::Snapshot([a, b, c], _) => size >= 11 && data.starts_with(&[0x59, 4, a, b, c]),
             Self::Vin => size == 20 && data.starts_with(&[0x62, 0xf1, 0x90]),
             Self::Faults => size >= 3 && (size - 3) % 4 == 0 && data.starts_with(&[0x59, 2]),
         }

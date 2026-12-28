@@ -174,6 +174,7 @@ extension Session {
         if !f.statusFlags.isEmpty { lines.append(f.statusFlags.joined(separator: ", ")) }
       }
     }
+    lines += snapshotLines(a.freezeFrames)
     if let p = index.identity {
       let missing = surveyRoutes(year: p.year).filter { index.uds[$0.source] == nil }
       if !missing.isEmpty {
@@ -494,6 +495,7 @@ struct SystemsView: View {
           if s.sdd?.hasMeasurements() == true { Button("SDD fields") { s.showFields(id) } }
         }
       }.card()
+      SnapshotRecords(s: s, source: id)
       if !faults.isEmpty {
         VStack(alignment: .leading, spacing: 10) {
           HStack {
@@ -537,7 +539,8 @@ struct FaultsView: View {
                 $0.localizedCaseInsensitiveContains(search)
               })
         }
-        let current = ids.first { $0 == selected } ?? ids.first
+        let current = ids.first { $0 == selected }
+          ?? ids.first { a.faults[$0].code == s.focusSnapshotCode } ?? ids.first
         HStack {
           TextField("Code, source, system or category", text: $search).textFieldStyle(
             .roundedBorder)
@@ -612,6 +615,10 @@ struct FaultsView: View {
           }
         }
       }.textSelection(.enabled).card()
+      if f.service == 0x59 {
+        SnapshotRecords(s: s, source: f.source, code: f.code)
+        SnapshotRequest(s: s, fault: f)
+      }
       references(f)
     }
   }

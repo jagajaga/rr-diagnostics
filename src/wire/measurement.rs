@@ -1,5 +1,6 @@
 //! An operator-selected 0x22 read. Addresses come from the compiled survey,
 //! never from the log, the UI, or the SDD index. No DID sweep.
+mod freeze;
 use super::{
     Link, Mode, MonitorControl, Pipe,
     jlr::Read,
@@ -188,7 +189,7 @@ impl Sdd {
 }
 
 impl<T: Pipe> Link<'_, T> {
-    fn quiet_after_read(&mut self) -> Result<(), String> {
+    pub(super) fn quiet_after_read(&mut self) -> Result<(), String> {
         self.collect(50)?;
         if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
             return Err("Unexpected additional response or incomplete adapter data".into());

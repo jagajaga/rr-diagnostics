@@ -171,6 +171,8 @@ struct MeasurementReview {
   @Published var vin = ""
   @Published var notice = ""
   @Published var focusFaultSource: String?
+  @Published var focusSnapshotCode: String?
+  @Published var activeSnapshot: SurveyControl?
   @Published var focusSystem: String?
   @Published var focusMeasurement: String?
   @Published var activeTimeline: TimelineControl?
@@ -326,6 +328,7 @@ struct MeasurementReview {
     sessionJournal = ""
     pendingReadings = []
     focusFaultSource = nil
+    focusSnapshotCode = nil
     focusSystem = nil
     focusMeasurement = nil
   }
@@ -596,6 +599,7 @@ struct MeasurementReview {
     sourceIndex = SourceIndex(result)
     sessionJournal = result.scanOutcome == nil ? "" : result.events.first ?? ""
     focusFaultSource = nil
+    focusSnapshotCode = nil
     focusSystem = nil
     focusMeasurement = nil
     pendingReadings = []
@@ -734,5 +738,84 @@ extension Session {
     guard picker.runModal() == .OK, let url = picker.url else { return }
     page = .reader
     read(url, rawMode: true)
+  }
+}
+
+extension Session {
+  func reviewSnapshot(_ fault: Fault) -> SnapshotApproval? {
+    guard fault.service == 0x59, !busy, !adapterActive, !example, captureURL != nil,
+      unsavedLog == nil, let originalLog, cleanSnapshotSource(fault.source),
+      capture?.faults.contains(fault) == true
+    else { return nil }
+    let details = snapshotReview(log: originalLog, source: fault.source, code: fault.code)
+    guard !details.isEmpty else { return nil }
+    return SnapshotApproval(
+      fault: fault, revision: captureRevision, year: profile.year, engine: profile.engine,
+      serial: transportSerial, details: details)
+  }
+
+  func stopSnapshot() {
+    activeSnapshot?.stop()
+    stopping = true
+  }
+
+  func stillCurrent(_ approved: SnapshotApproval) -> Bool {
+    page == .faults && approved.revision == captureRevision
+      && approved.year == profile.year && approved.engine == profile.engine
+      && approved.serial == transportSerial
+      && reviewSnapshot(approved.fault)?.details == approved.details
+  }
+
+  func readSnapshot(_ approved: SnapshotApproval) {
+    guard stillCurrent(approved), let originalLog else {
+      notice = "The fault or session changed. Review the snapshot request again."
+      return
+    }
+    let control = SurveyControl()
+    let source = approved.fault.source
+    let code = approved.fault.code
+    activeSnapshot = control
+    stopping = false
+    busy = true
+    adapterActive = true
+    usb = "Reading stored conditions · \(code)…"
+    Task {
+      defer {
+        activeSnapshot = nil
+        adapterActive = false
+        busy = false
+        stopping = false
+      }
+      let (report, log) = await Task.detached {
+        let header = [
+          "Stored conditions · \(source) · \(code)", Date().ISO8601Format(),
+          usbDescriptors(id: "18E1:0104"),
+        ]
+        let result = snapshotCapture(
+          log: originalLog, source: source, code: code, serial: approved.serial, confirmed: true,
+          control: control)
+        return ((header + [result.note]).joined(separator: "\n"), result.log)
+      }.value
+      usb = report
+      guard !log.isEmpty else {
+        notice = "No response log. The current session is unchanged. Check USB devices for details."
+        return
+      }
+      let result = await Task.detached { inspectLog(log: log, raw: false) }.value
+      adopt(result, rawMode: false, log: log)
+      sessionJournal = report
+      if result.faults.contains(where: {
+        $0.service == 0x59 && $0.source == source && $0.code == code
+      }) {
+        focusFaultSource = source
+        focusSnapshotCode = code
+        page = .faults
+      } else {
+        page = .systems
+      }
+      if result.freezeFrames.isEmpty {
+        notice = "No stored conditions decoded. See the session report for the ECU response."
+      }
+    }
   }
 }

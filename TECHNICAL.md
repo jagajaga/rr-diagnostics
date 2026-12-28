@@ -189,6 +189,10 @@ The confirmed monitor uses the same ISO channel, HS bus, power checks, 7DF desti
 
 The driver starts up to 36 data requests over a 60-second scheduling window after discovery. A stop request takes effect between requests. A missing, malformed, duplicate or conflicting response window halts polling. Each accepted source must have advertised the returned PID. A single valid reply can satisfy a window even if the second source is silent. The app drains accepted readings every half second. The original log can also contain rejected replies. Reopening or sharing that log performs ordinary response decoding without the live request checks. Save the report for the adapter journal. No physical timing or sampling frequency has been established.
 
+### UDS fault snapshots
+
+[Stored fault conditions](docs/snapshots.md) describes the fixed read sequence, evidence requirements and limits. A response log can carry the advisory operation `snapshot`. The app reconstructs the records from received ISO-TP bytes. Source and full three-byte code determine which fault details display them. Missing layouts leave raw data only.
+
 ### Manufacturer monitor
 
 This is an isolated bench experiment. The design combines [UDS ReadDataByIdentifier](https://uds.readthedocs.io/en/stable/pages/knowledge_base/service.html), [published live read research](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0022-live-reading-the-same-reads-repeated-at-a-stated-cadence.md), the [compiled survey routes](#two-bus-survey) and [verified SDD 169 snapshot layouts](#recorded-measurements). These sources do not demonstrate that a particular ECU will respond to a live read. The driver never sweeps identifiers.

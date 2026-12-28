@@ -177,7 +177,21 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     if !a.heater_traces.is_empty() {
         next.insert("Confirm heater and model year independently. Compare fan and both disputed bits against a known reference including shutdown. Do not equate missing data with heater off.".into());
     }
-    json!({"heater_ds2_label":heater_label,"heater_fault_candidates":a.heater_faults,
+    let stored = a
+        .freeze_frames
+        .iter()
+        .take(20)
+        .map(|f| {
+            let n = f.data.len().min(192);
+            json!({"source":f.source,"code":f.code,"record":f.record,"status":f.status,
+            "received_at":f.time,"identifier_count":f.count,"payload_length":f.data.len(),
+            "data_hex":f.data[..n].iter().map(|b|format!("{b:02X}")).collect::<String>(),
+            "data_truncated":n!=f.data.len()})
+        })
+        .collect::<Vec<_>>();
+    json!({"freeze_frame_count":a.freeze_frames.len(),"freeze_frames":stored,
+    "freeze_frame_limits":"UDS 59 04 response candidates. First 20 headers, each with up to 192 payload bytes. Receipt time is not fault time. These records are separate from live readings and fault counts. Check original bytes and vehicle applicability. Missing or unmatched values are unknown.",
+    "heater_ds2_label":heater_label,"heater_fault_candidates":a.heater_faults,
     "heater_can_candidates":a.heater_traces.iter().take(20).collect::<Vec<_>>(),
     "heater_limits":"DS2 codes are layout hypotheses from a labelled file. Occurrences are unverified bytes. CAN counts are raw observations matching a 2010 reference. Only paired reads contribute samples. The two status bits disagree. No flame, current condition or 2008 CAN compatibility inferred.",
     "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."},"network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),

@@ -409,3 +409,29 @@ with tempfile.TemporaryDirectory() as folder:
         assert tail['next_offset'] is None and len(tail['entries'])==4
         assert len({r['key'] for r in page['entries']+tail['entries']})==29
         print('Configuration summary paging and independent capture access passed')
+
+# Stored UDS fault values are neither live samples nor additional faults.
+with tempfile.TemporaryDirectory() as folder:
+    file = Path(folder) / 'stored.log'
+    original = Path('tests/fixtures/snapshot.log').read_text()
+    def stored_summary(text, share=True):
+        global proc
+        file.write_text(text)
+        command = [helper, '--capture', str(file)] + (['--sdd', index] if share and index else [])
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+            rpc('notifications/initialized',{},True)
+            result=json.loads(call('diagnose_session'))
+            assert result['freeze_frame_count']==1 and result['channels_count_min_max']=={}
+            assert result['fault_count']==1
+            return result['freeze_frames'][0]
+    frame = stored_summary(original,False)
+    assert frame['code']=='P132B-22' and frame['record']==1 and frame['identifier_count']==2
+    assert frame['data_hex']=='05040064050500C8' and not frame['data_truncated']
+    assert 'sdd_candidates' not in frame and frame['status']==9
+    if index:
+        values = stored_summary(original)['sdd_candidates']
+        assert [x['value'] for x in values]==[36,72]
+        for invalid in [original+'bad line\n', original.replace('18DAF110#10','18DAF118#10',1).replace('18DAF110#214C','18DAF118#214C').replace('18DAF110#2241','18DAF118#2241'), original.replace('220500C8','220400C8')]:
+            assert 'sdd_candidates' not in stored_summary(invalid)
+    print('UDS stored snapshot, raw bytes and data sharing checked. Library supplied',bool(index))

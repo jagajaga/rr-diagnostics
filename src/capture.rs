@@ -12,10 +12,11 @@ pub use timeline::EventMarker;
 mod uds;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 use std::collections::{BTreeSet, HashMap};
-pub use uds::UdsSource;
+pub use uds::{FreezeFrame, UdsSource};
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub freeze_frames: Vec<FreezeFrame>,
     pub heater_faults: Vec<HeaterFault>,
     pub heater_traces: Vec<HeaterTrace>,
     pub calendar_candidates: Vec<CalendarCandidate>,
@@ -51,7 +52,7 @@ pub struct Fault {
     pub status: Option<u8>,
     pub availability: Option<u8>,
 }
-fn dtc(bytes: &[u8]) -> String {
+pub(crate) fn dtc(bytes: &[u8]) -> String {
     DTC {
         format: DTCFormatType::Iso15031_6,
         raw: u16::from_be_bytes([bytes[0], bytes[1]]) as u32,
@@ -152,6 +153,9 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
+        [0x59, 3 | 4, ..] if !source.starts_with("K-line ") => {
+            uds::snapshot(data, source, time, out)
+        }
         [0x59, 2, mask, rest @ ..] if rest.len() % 4 == 0 => Some(format!(
             "UDS mask {mask:02X}  {}",
             rest.chunks_exact(4)
@@ -361,10 +365,10 @@ impl ScanOutcome {
             return false;
         }
         let survey = self.operation == "survey";
-        let uds = matches!(self.operation.as_str(), "uds" | "measurement");
+        let uds = matches!(self.operation.as_str(), "uds" | "measurement" | "snapshot");
         if !matches!(
             self.operation.as_str(),
-            "survey" | "uds" | "obd" | "scan" | "monitor" | "measurement"
+            "survey" | "uds" | "obd" | "scan" | "monitor" | "measurement" | "snapshot"
         ) || (!self.incomplete && !self.routes_not_reached.is_empty())
             || (self.operation != "uds" && self.discovery_fault_reads_skipped != 0)
             || (!survey && !uds && self.unanswered_windows != 0)

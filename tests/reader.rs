@@ -688,3 +688,99 @@ fn timeline_calendar_rollover_and_negative_controls() {
         assert!(inspect_log(bad, true).calendar_candidates.is_empty());
     }
 }
+
+#[test]
+fn snapshot_evidence_without_live_or_duplicate_faults() {
+    let log = include_str!("fixtures/snapshot.log");
+    let a = analyze(log.into());
+    assert_eq!(
+        (a.skipped, a.damaged, a.faults.len(), a.samples.len()),
+        (0, 0, 1, 0)
+    );
+    assert_eq!(a.packets.len(), 4);
+    let frame = &a.freeze_frames[0];
+    assert_eq!(
+        (&frame.source, &frame.code),
+        (&a.faults[0].source, &a.faults[0].code)
+    );
+    assert_eq!(
+        (frame.record, frame.status, frame.count, frame.time),
+        (1, 9, 2, 0.07)
+    );
+    assert_eq!(frame.data, [5, 4, 0, 100, 5, 5, 0, 200]);
+    assert!(inspect_log(log.into(), true).freeze_frames.is_empty());
+    let partial = annotate_scan(
+        log.into(),
+        "Incomplete session · 8 received frames".into(),
+        "snapshot".into(),
+        2008,
+    );
+    let saved = analyze(partial.clone());
+    assert!(saved.truncated && saved.scan_outcome.unwrap().incomplete);
+    assert_eq!(saved.freeze_frames.len(), 1);
+    assert!(snapshot_review(partial, frame.source.clone(), frame.code.clone()).is_empty());
+    let clean = annotate_scan(
+        log.into(),
+        "8 received frames".into(),
+        "snapshot".into(),
+        2008,
+    );
+    assert_eq!(analyze(clean).scan_outcome.unwrap().operation, "snapshot");
+    let standalone = log.lines().skip(5).collect::<Vec<_>>().join("\n");
+    let orphan = analyze(standalone.clone());
+    assert_eq!(orphan.freeze_frames.len(), 1);
+    assert!(orphan.faults.is_empty() && orphan.samples.is_empty());
+    assert!(orphan.uds_sources[0].module_candidate.is_none());
+    let many = analyze((standalone + "\n").repeat(25));
+    let report = summary(&many);
+    assert_eq!(report["freeze_frame_count"], 25);
+    assert_eq!(report["freeze_frames"].as_array().unwrap().len(), 20);
+}
+
+#[test]
+fn snapshot_identity_and_eligibility() {
+    let log = include_str!("fixtures/snapshot.log");
+    let src = "hs0 18DAF110";
+    let review = |s: &str| snapshot_review(s.into(), src.into(), "P132B-22".into());
+    assert!(review(log).contains("PCM"));
+    assert!(review(include_str!("survey.log")).contains("19 03"));
+    assert!(snapshot_review(log.into(), src.into(), "P132B-23".into()).is_empty());
+    assert!(snapshot_review(log.into(), "ms0 18DAF110".into(), "P132B-22".into()).is_empty());
+    for bad in [
+        log.replacen("18DAF110#0759", "18DAF118#0759", 1),
+        log.replace("18DAF110", "18DAF111"),
+        log.replace("5902AF", "590200"),
+        log.replace("2209\n(0.040", "2200\n(0.040"),
+        log.replace(
+            "2209\n(0.040",
+            "2209\n(0.032) hs0 18DAF110#035902AF\n(0.040",
+        ),
+        format!("{log}junk\n"),
+        format!(
+            "{log}{}",
+            log.replace("343536", "343537")
+                .replace("18DAF110", "18DAF118")
+        ),
+    ] {
+        assert_ne!(bad, log);
+        assert!(review(&bad).is_empty(), "{bad}");
+    }
+    for broken in ["210100", "21FF02", "210104"] {
+        let a = analyze(log.replace("210102", broken));
+        assert!(a.freeze_frames.is_empty() && a.skipped > 0);
+    }
+    let control = std::sync::Arc::new(SurveyControl::new());
+    let attempt = |confirmed| {
+        snapshot_capture(
+            log.into(),
+            src.into(),
+            "P132B-22".into(),
+            false,
+            confirmed,
+            control.clone(),
+        )
+    };
+    assert!(attempt(false).note.contains("confirmation"));
+    control.stop();
+    assert!(attempt(true).note.contains("Stopped by operator"));
+}

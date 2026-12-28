@@ -48,6 +48,10 @@ Use at least three different minute values. Repeat with negative controls and ch
 
 For the [Webasto evidence](docs/ahcm.md), check `heater_ds2_label` and `heater_fault_candidates` on a tagged 2007–09 3.6 TDV8 serial log. Search AHCM under the selected profile and match the local number and module. In raw CAN, `heater_can_candidates` summarizes the later recording format. Compare the paired channels with all status replies before drawing conclusions. Neither bit alone proves combustion.
 
+## Review stored fault conditions
+
+For an approved response log, `diagnose_session` includes `freeze_frame_count` and the first 20 [UDS snapshot records](docs/snapshots.md) under `freeze_frames`. Match by exact source and fault code, including the suffix. Each entry includes the receipt time, record number, status, identifier count and up to 192 payload bytes. Check `data_truncated` before using the payload. These are stored records, separate from current readings. With an explicitly shared library, eligible complete records can include `sdd_candidates`. Empty or missing fields are unknown. The helper has no command to initiate a snapshot read.
+
 ## Review a configuration summary
 
 Open a populated [SDD summary](docs/configuration.md) in **Configuration**. Go to **AI connection**, select your client and enable **Share this configuration summary**. Choose **No session** for configuration alone. Apply setup and restart the client. The app records the file path and SHA-256 fingerprint in the client settings. A changed file stops helper startup. Reopen, review and approve the new file or remove the grant.
@@ -119,7 +123,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
 | request_session | action of current, survey or release. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
-| diagnose_session | Summary of selected log, including counts, candidate IDs, faults, signal ranges and next checks |
+| diagnose_session | Summary of selected log, including counts, candidate IDs, faults, stored snapshots, signal ranges and next checks |
 | read_events | offset to a page of interpreted records, potentially including VINs |
 | analyze_capture | log as inline UTF-8 response data up to 256 KiB |
 | compare_scans | before and after logs, with changed fault records and responder coverage |
