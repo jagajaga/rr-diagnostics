@@ -74,6 +74,8 @@ For a **2010 CAN recording**, open raw CAN and use **View channels** on a matche
 
 ## Cluster and I-bus
 
+The [2008 instrument pack report](reports/2008%20L322%20instrument%20pack%20protocols.md) distinguishes enabling the factory Time field from adjusting the hands and showing temporary diagnostic text. All three OBD operations remain unverified.
+
 The [OBD-only clock investigation](reports/L322%20clock%20through%20OBD%20alone.md) covers the 2008 TDV8. Raw recordings are checked for calendar values that advance with elapsed time. Two 2010 recordings contain such values. Their source and a clock-setting procedure remain unverified.
 
 **Session → Open raw CAN** shows possible time jumps when the same source tracks elapsed time before and after the change. Inspect the frames and compare the marker time to an independent observation. The report and MCP include the before and after values. For the small display between the gauges, [compare_display](MCP.md#compare-labels-on-the-driver-display) checks whether different labels seen on the screen also appear as text in a saved recording. Both checks are read-only.
@@ -107,6 +109,8 @@ No reply is an unknown result. A zero count applies only to the responding addre
 ### Record both CAN buses
 
 On a qualified, independently monitored **isolated bench**, choose **USB devices → Record both CAN buses**. Select 15, 60 or 180 seconds, review the warning, confirm and choose a private local folder. Wait for the channel setup to finish before using **Mark event**. The app attempts simultaneous listen-only capture at both identifier widths. No physical adapter test has established concurrent reception or electrical silence.
+
+For a guided collection, use **AI connection → Ask in app → Allow until quit → Copy recording request** with a configured client. The Mac asks for approval to record and then to share. The [client can compare observations across file boundaries](MCP.md#request-a-dual-can-recording). Folder paths and the existing session stay private.
 
 Use **Stop** to end early. Keep session.txt and every clip. Use **Open clip** or **Session → Open raw CAN** to inspect one clip. Each marker compares stable bits in the preceding and following second. A difference is a lead to test independently. See [capture formats and timing](TECHNICAL.md#simultaneous-can-recordings).
 

@@ -505,6 +505,9 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     };
     let result = link.run(mode);
     let failures = link.close();
+    if let Some(recorder) = &link.recorder {
+        recorder.finish_channels(result.is_ok() && failures.is_empty());
+    }
     if let Some((module, vin)) = &label
         && !link.log.is_empty()
     {

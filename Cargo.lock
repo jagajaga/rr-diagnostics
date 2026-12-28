@@ -955,6 +955,7 @@ version = "0.3.0"
 dependencies = [
  "ecu_diagnostics",
  "flate2",
+ "libc",
  "nusb",
  "rmcp",
  "roxmltree",

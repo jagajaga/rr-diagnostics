@@ -25,6 +25,7 @@ import Foundation
     defer { if process.isRunning { process.terminate() } }
     let until = Date().addingTimeInterval(30)
     var declined = false
+    var declinedTimeline = false
     var approved = false
     while process.isRunning && Date() < until {
       s.refreshRequest()
@@ -37,7 +38,16 @@ import Foundation
         s.decline(r.id)
         declined = true
       }
-      if declined, !approved, let r = s.request, !r.board, !r.survey,
+      if declined, !declinedTimeline, let r = s.request, r.timeline,
+        let data = try? Data(contentsOf: home.appendingPathComponent("timeline.json")),
+        let message = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+        message["code"] == r.code, message["action"] == "timeline"
+      {
+        precondition(!s.canShare && s.timelineStart(r.id) != nil && s.unsavedLog == log)
+        s.decline(r.id)
+        declinedTimeline = true
+      }
+      if declinedTimeline, !approved, let r = s.request, !r.board, !r.survey, !r.timeline,
         let data = try? Data(contentsOf: home.appendingPathComponent("pending.json")),
         let message = try? JSONSerialization.jsonObject(with: data) as? [String: String],
         message["code"] == r.code, message["action"] == "current"
@@ -51,7 +61,7 @@ import Foundation
     if process.isRunning { process.terminate() }
     process.waitUntilExit()
     s.refreshRequest()
-    precondition(declined && approved && process.terminationStatus == 0 && s.request == nil)
+    precondition(declined && declinedTimeline && approved && process.terminationStatus == 0 && s.request == nil)
     try config.install(home: home, remove: true)
   }
 }

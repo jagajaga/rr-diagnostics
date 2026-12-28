@@ -3,6 +3,10 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.contains("--timeline") {
+      try testRelay(timelineOnly: true)
+      return
+    }
     if CommandLine.arguments.contains("--media") {
       try testRelay(mediaOnly: true)
       return
@@ -36,6 +40,7 @@ import SwiftUI
     try testRelay(identifyOnly: true)
     try testRelay(inspectionOnly: true)
     try testRelay(mediaOnly: true)
+    try testRelay(timelineOnly: true)
     try testRelay()
     let ccf = readConfiguration(path: "tests/fixtures/ccf.xml")
     precondition(ccf.error.isEmpty && ccf.year == 2008 && ccf.active == "IPC_SYSTEM")
@@ -386,7 +391,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false,
-            media: false, measurement: nil, shared: false)
+            media: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =

@@ -1,0 +1,29 @@
+# The L322 separates clock and display settings
+
+**RR Diagnostics cannot yet set the analogue clock or change the display between the gauges through OBD-II alone on a 2008 Range Rover L322 3.6 TDV8.** The 2008 handbook identifies a separate **Time** option for the trip display. That gives us a way to investigate a missing digital clock even if the hands show the correct time. GAP documents a temporary one-line diagnostic menu through the socket on this generation. Its firmware screen provides a useful reference for finding display traffic. No reviewed recording establishes the commands for that menu, a saved trip selection or a chosen clock correction on the 2008 diesel ([2008 handbook, pp. 95–96 and 322–323](https://www.notice-facile.com/en/manual/1411563/land%2Brover%2Brange-2008), [GAP EASControl, pp. 7–8 and 14](https://www.gap-diagnostic.com/wordpress/web-ajax/download.php?f=EASControlV2.15.01-RR06.pdf#page=14)).
+
+## A missing digital time can be a trip setting
+
+Both factory navigation variants list **Time** and **Date** independently. The version without navigation also offers **Arrival Time**. On a reference vehicle with factory controls, selecting **Trip → Time → OK** changes which readings can appear as the driver cycles through them with the indicator stalk. The clock adjustment has its own menu. These factory actions provide separate events to record at the socket ([trip display settings, pp. 95–96](https://www.notice-facile.com/en/manual/1411563/land%2Brover%2Brange-2008), [2008 quick guide, p. 34](https://lr-west.ru/images/rukovodstva_po_ekspluatacii/rr_l322/rr_2008/RR_2008_01.pdf#page=34)).
+
+For a controlled comparison, keep the clock unchanged. Record the original trip cycle, opening and cancelling the selection, changing **Time** alone with permission, and the resulting cycle. Confirm each change and restoration separately. With two independent recordings per state, RR Diagnostics’ [compare_states](https://github.com/jagajaga/rr-diagnostics/blob/f00393f433a7c0bbb3676443225a87b0f2f7068c/MCP.md#tools) can look for bits that track the choice. A setting transmitted only when saved could leave no recurring signal. Its storage location remains unknown.
+
+## A tool version offers a repeatable text sample
+
+GAP’s **EASControl** shows its own firmware version on the cluster. The older manual specifies the minus button and the later integrated interface specifies Speed +. Record the actual version and visible words. The same vendor’s IIDTool also documents a scrolling label beside a live reading. Start with the version screen because GAP warns that live data can trigger warning lights or communication faults ([EASControl 2006–09, p. 14](https://www.gap-diagnostic.com/wordpress/web-ajax/download.php?f=EASControlV2.15.01-RR06.pdf#page=14), [V3, pp. 20, 29 and 50](https://www.gap-diagnostic.com/wordpress/web-ajax/download.php?f=EASControlV3.00.pdf#page=29), [IIDTool, p. 26](https://www.fullfatrr.com/gallery/albums/userpics/10672/IIDToolV2.18.05-RR06.pdf#page=26)).
+
+On a matching isolated setup with a working, authorized tool, synchronize video and traffic through entry, menu, version, return and exit. [Compare_display](https://github.com/jagajaga/rr-diagnostics/blob/f00393f433a7c0bbb3676443225a87b0f2f7068c/MCP.md#compare-labels-on-the-driver-display) needs a control interval, three different observed labels and a repeated label. A scrolling window or locally stored message can evade the ASCII check. Verify that normal warnings retain priority and the original display returns. This experiment leaves arbitrary text and permanent custom pages unproven.
+
+## One later file repeats a single observation 4,165 times
+
+Two [2010 L322 recordings](https://github.com/TERRANZ/l322FBHMonitor/tree/61aebe29bad2ae7d113c274dc76019fa5395c731/tools/captures) contain **1,003** frames at numeric identifier `0x4D2` whose calendar values advance with elapsed time. The additional [ecu.log](https://raw.githubusercontent.com/TERRANZ/l322FBHMonitor/61aebe29bad2ae7d113c274dc76019fa5395c731/ecu.log) repeats one timestamp and payload 4,165 times. Its [logger](https://github.com/TERRANZ/l322FBHMonitor/blob/61aebe29bad2ae7d113c274dc76019fa5395c731/utils/can_log.py#L19-L52) repeatedly stores a reference to the same mutable dictionary. Exclude these duplicates from any timing analysis. A [2007 TDV8 owner](https://www.fullfatrr.com/forum/post744663.html) reports logging CAN with a MongoosePro JLR. The indexed account provides no downloadable clock trace or confirmation of the V168-labelled adapter.
+
+## An hour rollover tests both time fields
+
+First identify the cable with the vehicle disconnected and independently verify passive operation on a bench. On a stationary matching vehicle, record both socket CAN networks with a common time reference and video of the hands. Keep identifier widths and loss information. Pin 8 and the clock’s I-bus use separate cluster connections. **Never bridge them** ([socket](https://charm.li/images/IMP47Q313/euro190/336152086/), [I-bus](https://charm.li/images/IMP47Q313/euro190/334903533/)).
+
+Observe minutes **58, 59, 00 and 01** away from each transition. Use [compare_clock](https://github.com/jagajaga/rr-diagnostics/blob/f00393f433a7c0bbb3676443225a87b0f2f7068c/src/capture/time_evidence.rs#L52-L138) on a clean raw clip or candump log. Compare against the actual dashboard reading even when it differs from external time. Search all identifiers. Never replay a matching frame.
+
+## Conclusion
+
+The decisive evidence for clock control would be an independently successful correction through the socket alone. Preserve the tool and cluster versions, timed requests and replies, visible readback, retention after sleep and an explicitly approved restoration. Until then, keep display and clock analysis read-only.

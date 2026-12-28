@@ -176,3 +176,88 @@ pub(super) fn read(log: &str) -> Analysis {
     }
     a
 }
+
+// A normal file import still has its original per-clip limit. Only the
+// dedicated recording grant contains a single stream across all rotations.
+pub(crate) const MAX_FRAMES: usize = 2_000_000;
+
+#[cfg(any(feature = "mcp", test))]
+pub(crate) fn recording(log: &str) -> Option<Analysis> {
+    use std::collections::BTreeSet;
+    if log.len() > crate::bridge::TIMELINE_LIMIT || !log.ends_with('\n') {
+        return None;
+    }
+    let mut lines = log.lines();
+    if lines.next()? != HEADER {
+        return None;
+    }
+    let mut a = Analysis::default();
+    let mut last = 0;
+    let mut sources = BTreeSet::new();
+    for line in lines {
+        let n = a.packets.len();
+        last = parse(line, last, &mut a)?;
+        if a.packets.len() != n {
+            let frame = &a.packets[n];
+            // Bound memory for untrusted high-cardinality data and downstream
+            // source grouping, including marker, calendar and label comparisons.
+            if !sources.contains(&frame.source) {
+                sources.insert(frame.source.clone());
+            }
+            if a.packets.len() > MAX_FRAMES || sources.len() > 8192 {
+                return None;
+            }
+        }
+    }
+    if a.packets.is_empty()
+        || !matches!(a.clip_status.as_deref(), Some("elapsed" | "stopped"))
+        || a.markers.first().is_some_and(|m| m.number != 1)
+    {
+        return None;
+    }
+    for m in &mut a.markers {
+        compare(m, &a.packets);
+    }
+    super::time_evidence::detect(&mut a);
+    super::heater_can::detect(log, &mut a);
+    Some(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn timeline_grant_requires_one_complete_recording() {
+        let log = include_str!("../../tests/timeline.csv");
+        let a = recording(log).unwrap();
+        assert_eq!((a.packets.len(), a.markers.len()), (8, 1));
+        assert_eq!(a.markers[0].changed, 1);
+        assert!(a.vins.is_empty() && a.faults.is_empty() && a.uds_sources.is_empty());
+        for malformed in [
+            log.replace("mark,1", "mark,2"),
+            log.replace("stopped", "partial"),
+            log.replace("stopped", "next"),
+            log.replace("ms0", "ms1"),
+            log.replace("00000321", "321"),
+            log.replace("900000,,mark", "1,,mark"),
+            log.replace("2000000,,end", "200000001,,end"),
+            log.replace("2000000,,end,stopped,,", ""),
+            format!("{log}{log}"),
+            format!("{HEADER}\n1000000,,end,elapsed,,\n"),
+        ] {
+            assert!(recording(&malformed).is_none());
+        }
+    }
+
+    #[test]
+    fn timeline_grant_bounds_source_count() {
+        use std::fmt::Write as _;
+        let mut log = format!("{HEADER}\n");
+        for i in 0..8192 {
+            writeln!(log, "{i},0,ms0,{i:08X},00000100,FF").unwrap();
+        }
+        let end = "10000,,end,elapsed,,\n";
+        assert!(recording(&format!("{log}{end}")).is_some());
+        assert!(recording(&format!("{log}8192,0,hs0,321,00000000,FF\n{end}")).is_none());
+    }
+}

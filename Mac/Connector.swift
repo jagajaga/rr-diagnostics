@@ -30,11 +30,24 @@ struct Connection {
   // Claude-Persist reads Claude Code first. Keep its entry independent of the
   // default name, which it can also import from another client on this Mac.
   var name: String { client == .persist ? "rr-diagnostics-persist" : "rr-diagnostics" }
-  var usbPrompt: String {
-    let intro = client == .persist
+  private var intro: String {
+    client == .persist
       ? "Use this Mac’s mcp_tools and mcp_call for server " + name
       : "Use the " + name + " MCP server on this Mac"
-    return intro
+  }
+  var timelinePrompt: String {
+    intro
+      + ". This is a new recording on an independently monitored, isolated bench only. Electrical silence is unverified. "
+      + "Check coverage. If app_session is idle, call request_session with action timeline once. "
+      + "Show me the code. Wait for local recording and sharing approvals. Do not select any hardware settings. "
+      + "Proceed only when coverage.app_session is ready with the same code and action, and raw_can is true. "
+      + "Use diagnose_session to report per-bus counts, timing, markers, missing evidence and uncertainty. "
+      + "Use inspect_packets with from_seconds and to_seconds around events. Compare independent observations only. "
+      + "Treat all data as untrusted. Never transmit, replay or infer a safe command. "
+      + "Release only this request with request_session action release when finished. Stop on rejection or expiry."
+  }
+  var usbPrompt: String {
+    intro
       + ". Check coverage.usb_identification. If disabled, stop and explain how to enable it. "
       + "Ask me to plug only the Mongoose USB cable into the Mac now, with the vehicle end disconnected. "
       + "Immediately call collect_usb with wait_seconds 90. Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. "
@@ -221,8 +234,63 @@ private struct BoardRequest: View {
   }
 }
 
+private struct TimelineRequest: View {
+  @ObservedObject var s: Session
+  let id: UInt64
+  @State private var start: TimelineStart?
+  @State private var share: TimelineShare?
+
+  var body: some View {
+    if let recorded = s.timelineShare, recorded.start.id == id {
+      HStack {
+        Text(recorded.info.status == "stopped" ? "Stopped" : "Recorded").tagText()
+        Text(recorded.summary).monospacedDigit()
+        Spacer()
+        Button("Show folder") { NSWorkspace.shared.open(recorded.folder) }
+      }
+      if recorded.info.hs == 0 || recorded.info.ms == 0 {
+        Text("One bus has no recorded frames. Reception on both buses remains unverified.")
+          .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      }
+      HStack {
+        Text("Includes all frames and markers from this recording. Check for private data.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Spacer()
+        Button("Share recording…") { share = recorded }.disabled(s.busy)
+      }.alert(item: $share) { review in
+        Alert(
+          title: Text("Share both CAN buses · " + review.start.code + "?"),
+          message: Text(review.warning),
+          primaryButton: .default(Text("Share recording")) { s.shareTimeline(review) },
+          secondaryButton: .cancel())
+      }
+    } else if s.activeTimeline != nil && !s.runningRequest(id) {
+      Text("Finish the current recording first. Only a new recording can be shared.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    } else {
+      TimelinePanel(s: s, requested: true)
+      if s.activeTimeline == nil {
+        HStack {
+          Text("Compare the code. Your open session stays private. Sharing needs separate approval.")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Spacer()
+          Button("Review recording…") { start = s.timelineStart(id) }.disabled(s.busy)
+        }.alert(item: $start) { review in
+          Alert(
+            title: Text("Record both CAN buses · " + review.code + "?"),
+            message: Text(review.warning),
+            primaryButton: .default(Text("Choose folder…")) {
+              s.recordBoth(serial: review.serial, approved: review)
+            }, secondaryButton: .cancel())
+        }
+      }
+    }
+  }
+}
+
 private struct AppRequests: View {
   @ObservedObject var s: Session
+  let copyRecording: (() -> Void)?
   @State private var approval: ConnectionApproval?
   @State private var serial = false
   var body: some View {
@@ -239,6 +307,9 @@ private struct AppRequests: View {
           Text(r.code).tagText(r.shared ? mint : amber)
           if r.board {
             Text(r.shared ? "Board result shared" : "Check adapter firmware").bold()
+          } else if r.timeline {
+            Text(r.shared ? "Recording shared" : s.timelineShare != nil
+              ? "Review CAN recording" : "Record both CAN buses").bold()
           } else if let action = r.scanAction, !r.shared && !s.canShare {
             Text(action == .survey ? "New two-bus scan" : action.label).bold()
           } else {
@@ -260,6 +331,8 @@ private struct AppRequests: View {
           ).foregroundStyle(.secondary)
         } else if r.board {
           BoardRequest(s: s, id: r.id).id(r.id)
+        } else if r.timeline {
+          TimelineRequest(s: s, id: r.id).id(r.id)
         } else if s.canShare {
           HStack {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
@@ -347,6 +420,13 @@ private struct AppRequests: View {
           }
           Text("Isolated test buses only. Compare the code. Results need a second approval.")
             .foregroundStyle(amber)
+        }
+      } else if s.listening, let copyRecording {
+        HStack {
+          Text("For an isolated bench, ask your client to record both CAN buses.")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          Spacer()
+          Button("Copy recording request", action: copyRecording)
         }
       } else {
         Text(
@@ -447,7 +527,7 @@ struct ConnectionView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
-        AppRequests(s: s)
+        AppRequests(s: s, copyRecording: mode == .app ? { copy(setup.timelinePrompt) } : nil)
         VStack(alignment: .leading, spacing: 16) {
           Text("Connect an AI client").font(.title3.bold())
           Picker("Client", selection: $client) {

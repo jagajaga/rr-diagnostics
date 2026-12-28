@@ -76,7 +76,7 @@ func testConnection() throws {
 
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
-  mediaOnly: Bool = false
+  mediaOnly: Bool = false, timelineOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -161,7 +161,7 @@ func testConnection() throws {
     precondition(reply["code"] as? String == r.code && r.survey == (action == "survey"))
     precondition(r.board == (action == "board") && !s.busy && !s.adapterActive)
     precondition(r.vinSearch == (action == "identify") && r.inspection == (action == "inspection"))
-    precondition(r.media == (action == "media"))
+    precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     return r.id
   }
   _ = rpc(
@@ -184,6 +184,136 @@ func testConnection() throws {
     let until = Date().addingTimeInterval(5)
     while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     precondition(!s.busy)
+  }
+  if timelineOnly {
+    for client in Client.allCases {
+      let prompt = Connection(client: client, helper: bundled, args: ["--app"]).timelinePrompt
+      for term in ["isolated bench", "action timeline", "sharing approvals", "raw_can", "diagnose_session",
+        "from_seconds", "to_seconds", "action release"] {
+        precondition(prompt.contains(term))
+      }
+      precondition(!prompt.contains("action board") && !prompt.contains("action current"))
+      precondition(prompt.contains("mcp_call") == (client == .persist))
+      precondition(prompt.contains("rr-diagnostics-persist") == (client == .persist))
+    }
+    let blocked: Session.TimelineRunner = { _, _, _, _ in fatalError("Unauthorized recording") }
+    _ = call("request_session", ["action": "timeline", "seconds": 180], reject: true)
+    _ = call("request_session", ["action": "timeline", "serial": true], reject: true)
+    _ = call("request_session", ["action": "timeline", "folder": root.path], reject: true)
+    s.adopt(analyze(log: survey), rawMode: false, synthetic: true, sourceText: survey)
+    let old = s.captureRevision
+    let current = ask("current")
+    precondition(s.canShare && s.timelineStart(current) == nil)
+    s.decline(current)
+    waitFor("closed")
+
+    let id = ask("timeline")
+    precondition(!s.canShare && s.requestedCapture == nil && s.request?.scanAction == nil)
+    s.share(id, revision: old)
+    waitFor("waiting")
+    s.runAdapter(.survey, route: .ms11, serial: true, requestID: id,
+      runSurvey: { _, _, _, _ in fatalError("Timeline request approved a scan") })
+    precondition(!s.busy && !s.notice.isEmpty)
+    s.timelineSeconds = 120
+    precondition(s.timelineStart(id) == nil)
+    for seconds: UInt16 in [15, 60, 180] {
+      s.timelineSeconds = seconds
+      let review = s.timelineStart(id)!
+      precondition(review.seconds == seconds && !review.serial && review.revision == old)
+      for term in ["\(seconds) seconds", "Direct USB", "6/14", "3/11", "500 kbit/s", "125 kbit/s",
+        "No diagnostic messages", "electrical silence", "Isolated bench", "second approval"] {
+        precondition(review.warning.contains(term))
+      }
+    }
+    let approved = s.timelineStart(id)!
+    s.recordBoth(serial: false, approved: approved, chooseFolder: { nil }, run: blocked)
+    s.recordBoth(serial: false, approved: approved, chooseFolder: {
+      s.timelineSeconds = 15
+      return root
+    }, run: blocked)
+    s.timelineSeconds = approved.seconds
+    s.recordBoth(serial: false, approved: approved, chooseFolder: {
+      s.transportSerial = true
+      return root
+    }, run: blocked)
+    precondition(!s.busy && s.timelineStart(id)!.warning.contains("USB serial"))
+    s.transportSerial = false
+    s.recordBoth(serial: false, approved: approved, chooseFolder: {
+      s.decline(id)
+      return root
+    }, run: blocked)
+    waitFor("closed")
+    let next = ask("timeline")
+    s.recordBoth(serial: false, approved: approved,
+      chooseFolder: { fatalError("Old approval reused") }, run: blocked)
+    precondition(!s.busy && s.captureRevision == old)
+    s.recordBoth(serial: false, approved: s.timelineStart(next)!, chooseFolder: {
+      s.discardCapture()
+      return root
+    }, run: blocked)
+    waitFor("closed")
+    s.adopt(analyze(log: survey), rawMode: false, log: survey)
+    let untouched = s.captureRevision
+    s.transportSerial = true
+    let fake: Session.TimelineRunner = { path, seconds, serial, control in
+      precondition(path.contains("/RR-") && seconds == 180 && serial)
+      precondition(!control.enableReview(id: 99))
+      return "Test recording"
+    }
+    let cancelled = ask("timeline")
+    s.recordBoth(serial: true, approved: s.timelineStart(cancelled)!, chooseFolder: { root },
+      run: fake, delivery: { _ in fatalError("Released request received a recording") })
+    precondition(s.runningRequest(cancelled) && s.activeTimeline != nil)
+    _ = call("request_session", ["action": "release"])
+    waitFor("idle")
+    precondition(s.stopping)
+    finish()
+    precondition(!s.stopping && s.activeTimeline == nil && s.timelineShare == nil)
+
+    let failed = ask("timeline")
+    s.recordBoth(serial: true, approved: s.timelineStart(failed)!, chooseFolder: { root }, run: fake)
+    finish()
+    waitFor("closed")
+    precondition(s.timelineShare == nil && s.notice.contains("No recording"))
+
+    let info = TimelineInfo(hs: 120000, ms: 31000, marks: 3, elapsedMs: 135000, clips: 2, status: "stopped")
+    var grants: [UInt64] = []
+    func recorded() -> TimelineShare {
+      let request = ask("timeline")
+      s.recordBoth(serial: true, approved: s.timelineStart(request)!, chooseFolder: { root },
+        run: fake, delivery: { _ in (info, { _, id in grants.append(id); return true }) })
+      finish()
+      waitFor("waiting")
+      precondition(!s.canShare && s.timelineStart(request) == nil)
+      precondition(s.captureRevision == untouched && s.unsavedLog == survey && !s.raw)
+      precondition(s.timelineShare?.start.id == request && s.timelineShare?.info.status == "stopped")
+      return s.timelineShare!
+    }
+    let stale = recorded()
+    precondition(grants.isEmpty)
+    s.decline(stale.start.id)
+    waitFor("closed")
+    precondition(s.timelineShare == nil)
+    let result = recorded()
+    for term in ["HS 120000", "MS 31000", "3 markers", "2 clips", "VIN", "provider", "all raw CAN"] {
+      precondition(result.warning.contains(term))
+    }
+    s.shareTimeline(stale)
+    s.shareTimeline(TimelineShare(start: result.start, info: info, folder: result.folder))
+    precondition(grants.isEmpty)
+    s.shareTimeline(result)
+    s.shareTimeline(result)
+    precondition(grants == [result.start.id] && s.timelineShare == nil)
+    // Only the delivery closure is mocked. The real helper received no bytes.
+    waitFor("waiting")
+    s.decline(result.start.id)
+    waitFor("closed")
+    let revoked = recorded()
+    s.allowRequests(false)
+    s.shareTimeline(revoked)
+    precondition(s.timelineShare == nil && grants.count == 1)
+    print("Dual CAN · local approval, folder checks, recording cancellation and isolated sharing passed")
+    return
   }
   if mediaOnly {
     let action = AdapterAction.media

@@ -550,13 +550,13 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
                                clientInfo=dict(name='rr-check', version='1')))
         rpc('notifications/initialized', {}, True)
 
-    def wait_board(state, capture=False):
-        deadline = time.monotonic() + 3
+    def wait_board(state, capture=False, raw=False, timeout=None):
+        deadline = time.monotonic() + (timeout or (10 if raw else 3))
         while True:
             result = json.loads(call("coverage"))
             status = result["app_session"]
             if status["state"] == state:
-                assert result["operator_capture"] == capture and not result["raw_can"]
+                assert result["operator_capture"] == capture and result["raw_can"] == raw
                 if state != "ready" or capture:
                     assert "board" not in status
                 return status
@@ -568,7 +568,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V", "inspection": b"I", "media": b"A"}[action]
+        expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
+                    "inspection": b"I", "media": b"A", "timeline": b"T"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
         return peer
@@ -665,6 +666,128 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             reply_board(peer,media,0)
             wait_board("closed")
     print("Separate media approval, gateway scope, evidence and revocation passed")
+
+    # A single approved recording spans two local CSV files. Only the normalized
+    # bytes reach the helper. Place a marker between frames 90,000 and 90,001.
+    clip = Path("tests/timeline.csv").read_bytes()
+    header = clip.splitlines(keepends=True)[0]
+    labels = ["", "ONE", "TWO", "SIX", "ONE"]
+    display = [dict(seconds=16 + 32*i, label=label) for i, label in enumerate(labels)]
+    clock = [dict(seconds=t, hhmm=value) for t, value in [(30,"13:58"), (90,"13:59"), (150,"14:00")]]
+
+    def full_timeline():
+        rows = bytearray(header)
+        texts = [(label or "   ").encode().hex().upper() for label in labels]
+        for i in range(160_000):
+            if i == 90_000:
+                rows.extend(b"89999500,,mark,1,,\n")
+            us = 1000*i
+            if i % 2:
+                flag = "80" if i < 90_000 else "C0"
+                frame = f"hs0,00000321,00000100,{flag}{texts[i//32000]}00000000"
+            else:
+                hm = ("0D3A", "0D3B", "0E00")[i//60000]
+                frame = f"ms0,321,00000000,{hm}000000000000"
+            rows.extend(f"{us},{4000000000+us},{frame}\n".encode())
+        rows.extend(b"160000000,,end,stopped,,\n")
+        assert len(rows) > 8 * 1024**2
+        return bytes(rows)
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        for extra in [dict(seconds=180), dict(folder="/tmp"), dict(serial=True),
+                      dict(confirmed=True), dict(command="send"), dict(source="ms0 321")]:
+            rejected("request_session", action="timeline", **extra)
+        with ask_board("timeline") as peer:
+            rejected("request_session", action="current")
+            rejected("inspect_packets", offset=0)
+            reply_board(peer, full_timeline(), 1)
+            grant = wait_board("ready", capture=True, raw=True)
+            assert grant["action"] == "timeline" and not grant["synthetic"]
+            report = json.loads(call("diagnose_session"))
+            assert report["raw_can"] and report["clip_status"] == "stopped"
+            assert report["packet_count"] == 160_000 and not report["truncated"]
+            assert report["timeline"] == dict(hs_frames=80000, ms_frames=80000,
+                                               first_seconds=0, last_seconds=159.999)
+            assert report["packets_by_source"] == {"hs0 00000321": 80_000, "ms0 321": 80_000}
+            assert report["fault_count"] == report["malformed"] == report["responder_count"] == 0
+            marker, = report["event_markers"]
+            assert marker["number"] == 1 and marker["time"] == 89.9995
+            assert marker["compared"] == 2 and marker["changed"] == 1
+            assert "hs0 00000321 · mask 4000000000000000" in marker["differences"][0]
+            tail = json.loads(call("inspect_packets", offset=159_999))
+            assert tail["total"] == 160_000 and tail["packets"][0]["time"] == 159.999
+            window = dict(source="hs0 00000321", from_seconds=89.997, to_seconds=90.003)
+            page = json.loads(call("inspect_packets", offset=1, **window))
+            assert page["total"] == 4 and [p["time"] for p in page["packets"]] == [89.999, 90.001, 90.003]
+            assert [p["first_128_bytes"][:2] for p in page["packets"]] == ["80", "C0", "C0"]
+            point = json.loads(call("inspect_packets", offset=0, from_seconds=90, to_seconds=90))
+            assert point["total"] == 1 and point["packets"][0]["source"] == "ms0 321"
+            for bounds in [dict(from_seconds=1), dict(to_seconds=1), dict(from_seconds=-1, to_seconds=0),
+                           dict(from_seconds=2, to_seconds=1)]:
+                rejected("inspect_packets", offset=0, **bounds)
+            reading, = json.loads(call("compare_clock", observations=clock, radius_ms=120))["candidates"]
+            assert reading["source"] == "ms0 321" and reading["format"] == "binary HM"
+            label, = json.loads(call("compare_display", observations=display, radius_ms=120))["candidates"]
+            assert label["source"] == "hs0 00000321" and label["byte_index"] == 1
+            rejected("module_evidence", offset=0)
+            release_board()
+            assert peer.recv(1) == b""
+            rejected("inspect_packets", offset=0, **window)
+            rejected("compare_clock", observations=clock, radius_ms=120)
+        with ask_board("timeline") as peer:
+            reply_board(peer, header + b"0,1,ms0,321,00000000,FF\n15000000,,end,elapsed,,\n", 1)
+            wait_board("ready", capture=True, raw=True)
+            single = json.loads(call("diagnose_session"))
+            assert single["clip_status"] == "elapsed" and single["timeline"]["hs_frames"] == 0
+            assert any("no recorded frames" in text for text in single["next_checks"])
+        wait_board("closed")
+        rejected("inspect_packets", offset=0)
+        for flags, body in [
+            (0, clip), (2, clip), (3, clip), (1, fixture.read_bytes()), (1, media),
+            (1, header + b"15000000,,end,elapsed,,\n"), (1, clip + clip),
+            (1, clip.replace(b"stopped", b"partial")), (1, clip.replace(b"stopped", b"next")),
+            (1, clip.rsplit(b"2000000,,end,", 1)[0]), (1, clip + b"3000000,,end,stopped,,\n"),
+            (1, clip.replace(b"mark,1", b"mark,2")), (1, clip.replace(b"950000,", b"800000,")),
+            (1, clip.replace(b"2000000,,end", b"200000001,,end")),
+            (1, clip.replace(b"00000100,", b"00000000,")), (1, clip.replace(b"1100", b"11GG")),
+        ]:
+            with ask_board("timeline") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        for action, size in [("timeline", 0), ("timeline", 128*1024**2 + 1), ("current", 8*1024**2 + 1)]:
+            with ask_board(action) as peer:
+                peer.sendall(b"\x01" + size.to_bytes(4, "big"))
+                wait_board("closed")
+    print("Timeline approval, cross-file markers, time windows, clock, display and release passed")
+
+    # Opt in for the maximum-size transfer on the Mac. The two payloads
+    # differ by one frame, and are both below the independent byte limit.
+    if os.getenv("RR_TIMELINE_LIMIT_TEST") == "1":
+        row = b"100000000,4000000000,hs0,18DAF110,00000100,43123456789ABCDE\n"
+        footer = b"180000000,,end,elapsed,,\n"
+        with launch_board_helper() as proc:
+            initialize_board()
+            for extra in [False, True]:
+                with ask_board("timeline") as peer:
+                    peer.settimeout(20)
+                    size = len(header) + (2_000_000 + int(extra)) * len(row) + len(footer)
+                    peer.sendall(b"\x01" + size.to_bytes(4,"big") + header)
+                    block = row * 10000
+                    for _ in range(200):
+                        peer.sendall(block)
+                    peer.sendall((row if extra else b"") + footer)
+                    if extra:
+                        wait_board("closed", timeout=45)
+                        rejected("inspect_packets", offset=0)
+                    else:
+                        wait_board("ready", capture=True, raw=True, timeout=45)
+                        final = json.loads(call("inspect_packets", offset=1_999_999))
+                        assert final["total"] == 2_000_000 and len(final["packets"]) == 1
+                        assert final["packets"][0]["source"] == "hs0 18DAF110"
+                        release_board()
+        print("Maximum recording accepted and first excess frame rejected")
+
 
     # Exceed every summary cap, then retrieve the last response in each category.
     long_log = directory / "many.log"
@@ -769,7 +892,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "media"]:
+        for action in ["current", "survey", "identify", "inspection", "media", "timeline"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

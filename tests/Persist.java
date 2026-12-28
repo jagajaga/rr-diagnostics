@@ -47,6 +47,22 @@ public final class Persist {
             }
             if (!closed) throw new AssertionError("Mac did not decline the matching board request");
             System.out.println("Claude Persist board request and decline with no log access passed");
+            var recording = call(client, "request_session", "timeline");
+            if (!recording.contains("\"waiting\"")) throw new AssertionError(recording);
+            Files.writeString(home.toPath().resolve("timeline.json"), recording);
+            closed = false;
+            for (int i = 0; i < 100; i++) {
+                var state = call(client, "coverage", null);
+                if (state.contains("\"operator_capture\":true") || state.contains("\"raw_can\":true"))
+                    throw new AssertionError("Unexpected access during timeline review");
+                if (state.contains("\"closed\"")) {
+                    closed = true;
+                    break;
+                }
+                Thread.sleep(50);
+            }
+            if (!closed) throw new AssertionError("Mac did not decline the matching recording request");
+            System.out.println("Claude Persist dual CAN request and decline with no snapshot access passed");
             var pending = call(client, "request_session", "current");
             if (!pending.contains("\"waiting\"")) throw new AssertionError(pending);
             Files.writeString(home.toPath().resolve("pending.json"), pending);

@@ -66,7 +66,7 @@ params!(Plot {
     offset: usize
 });
 const MEASUREMENT_NOTE: &str = "Candidate SDD snapshot layouts. Check source, ECU, profile, unit and request independently. Blank group means no L322-specific restriction. A raw single frame can be a broadcast. Null value means raw counts only.";
-params!(Source{source:Option<String>,offset:usize});
+params!(Source{source:Option<String>,offset:usize,from_seconds:Option<f64>,to_seconds:Option<f64>});
 params!(ModulePage{source:Option<String>,offset:usize,snapshot:Option<usize>});
 params!(Extract {
     field: Field,
@@ -505,7 +505,7 @@ impl Diagnostics {
         })
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan (survey), a detailed scan for faults, indexed snapshots and ECU parts (inspection), or a separate 2010–12 MS-CAN media gateway and module fault scan (media). Media cannot check optical continuity. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan (survey), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), or a new raw HS/MS CAN recording (timeline). The Mac chooses transport, folder and duration. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
@@ -691,16 +691,29 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Inspect payloads in capture order (null time for untimed I-bus frames) including unknown records in an operator-selected file. Optional exact source from diagnose_session. Page by offset. Bytes depend on capture mode.",
+        description = "Inspect payloads in capture order (null time for untimed I-bus frames) including unknown records in an operator-selected file. Optional exact source from diagnose_session. For a time range supply both from_seconds and to_seconds, inclusive, on the recording clock. Page by offset within the selection. Bytes depend on capture mode.",
         annotations(read_only_hint = true)
     )]
     fn inspect_packets(&self, Parameters(p): Parameters<Source>) -> Result<String, String> {
         let view = self.snapshot();
         let a = view.capture.as_ref().ok_or("No operator-selected log")?;
-        let rows = a
-            .packets
-            .iter()
-            .filter(|v| p.source.as_ref().is_none_or(|s| s == &v.source));
+        let window = match (p.from_seconds, p.to_seconds) {
+            (None, None) => None,
+            (Some(start), Some(end))
+                if (0.0..1e11).contains(&start) && (start..1e11).contains(&end) =>
+            {
+                Some(start..=end)
+            }
+            _ => {
+                return Err(
+                    "Supply both time bounds in increasing order, starting at zero or later".into(),
+                );
+            }
+        };
+        let rows = a.packets.iter().filter(|v| {
+            p.source.as_ref().is_none_or(|s| s == &v.source)
+                && window.as_ref().is_none_or(|range| range.contains(&v.time))
+        });
         let total = rows.clone().count();
         let data=rows.skip(p.offset).take(50).map(|r|json!({"time":(r.time>=0.).then_some(r.time),"source":r.source,"length":r.bytes.len(),"first_128_bytes":r.bytes.iter().take(128).map(|b|format!("{b:02X}")).collect::<String>(),"decoded":r.description.as_ref().map(|s|s.chars().take(256).collect::<String>())})).collect::<Vec<_>>();
         Ok(json!({"total":total,"packets":data}).to_string())

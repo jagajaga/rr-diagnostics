@@ -1,7 +1,6 @@
 use super::*;
 use crate::{Analysis, inspect_log};
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 #[derive(Default)]
 pub struct AppClient(Mutex<Option<Pending>>);
@@ -40,6 +39,8 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
     let board = kind == b'B';
     let valid = if board {
         header[0] == BOARD_REPLY && size == BOARD_BYTES
+    } else if kind == b'T' {
+        header[0] == 1 && (1..=TIMELINE_LIMIT).contains(&size)
     } else if matches!(kind, b'I' | b'A') {
         matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
     } else if kind == b'V' {
@@ -50,9 +51,21 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
     if !valid || Instant::now() >= expires {
         return Err(io::Error::other("Unexpected or expired response"));
     }
-    socket.set_read_timeout(Some(Duration::from_secs(6)))?;
     let mut bytes = vec![0; size];
-    socket.read_exact(&mut bytes)?;
+    let deadline =
+        expires.min(Instant::now() + Duration::from_secs(if kind == b'T' { 21 } else { 6 }));
+    let mut tail = &mut bytes[..];
+    while !tail.is_empty() {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(ErrorKind::TimedOut)?;
+        socket.set_read_timeout(Some(remaining))?;
+        let n = socket.read(tail)?;
+        if n == 0 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        tail = &mut tail[n..];
+    }
     if Instant::now() >= expires {
         return Err(io::Error::other("Expired response"));
     }
@@ -70,7 +83,12 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
         if kind == b'I' && !crate::capture::inspection_log(&log) {
             return Err(io::Error::other("Expected detailed scan log"));
         }
-        let data = inspect_log(log, header[0] & 1 != 0);
+        let data = if kind == b'T' {
+            crate::capture::timeline::recording(&log)
+                .ok_or_else(|| io::Error::other("Expected a complete raw timeline"))?
+        } else {
+            inspect_log(log, header[0] & 1 != 0)
+        };
         if kind == b'V'
             && data
                 .vin_search
@@ -82,6 +100,9 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
         }
         Payload::Capture(Arc::new(data), header[0])
     };
+    if Instant::now() >= expires {
+        return Err(ErrorKind::TimedOut.into());
+    }
     Ok(Outcome::Ready(payload, Instant::now() + GRANT))
 }
 impl Pending {
@@ -187,6 +208,7 @@ impl AppClient {
             "survey" => b'S',
             "inspection" => b'I',
             "media" => b'A',
+            "timeline" => b'T',
             "board" => b'B',
             "release" => {
                 *current = None;
@@ -194,7 +216,7 @@ impl AppClient {
             }
             _ => {
                 return Err(
-                    "Expected current, identify, survey, inspection, media, board or release"
+                    "Expected current, identify, survey, inspection, media, timeline, board or release"
                         .into(),
                 );
             }

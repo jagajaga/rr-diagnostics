@@ -229,6 +229,38 @@ struct BoardReview: Identifiable {
   let check: BoardCheck
 }
 
+// Only the Mac chooses the duration, transport and destination. The capture
+// revision protects an unrelated open recording while a review is in progress.
+struct TimelineStart: Identifiable, Equatable {
+  let id: UInt64
+  let code: String
+  let revision: UUID
+  let seconds: UInt16
+  let serial: Bool
+  var warning: String {
+    "\(seconds) seconds · " + AdapterAction.timeline.warning(.hs29, serial: serial)
+      + "\n\nCompare the code with your chat. Sharing these new frames and markers requires a second approval."
+  }
+}
+
+// An alert holds only metadata. Revoking the request releases the private bytes
+// immediately, even if a confirmation sheet is still open.
+struct TimelineShare: Identifiable {
+  let id = UUID()
+  let start: TimelineStart
+  let info: TimelineInfo
+  let folder: URL
+  var duration: String { String(format: "%.1f s", Double(info.elapsedMs) / 1000) }
+  var summary: String {
+    "\(duration) · HS \(info.hs) · MS \(info.ms) · \(info.marks) markers · \(info.clips) clips"
+  }
+  var warning: String {
+    summary + "\n\nShare all raw CAN frames and markers from this recording with this client? "
+      + "This can include VINs and private vehicle data. Your client may send results to a provider. "
+      + "Folder paths, the session report and the open session stay private. Check the code before approving."
+  }
+}
+
 @MainActor final class Session: ObservableObject {
   let options = profiles()
   @Published var configuration = ConfigurationReview()
@@ -255,6 +287,8 @@ struct BoardReview: Identifiable {
   @Published var timelineSeconds: UInt16 = 60
   @Published var timelineProgress: TimelineProgress?
   @Published var timelineFolder: URL?
+  @Published var timelineShare: TimelineShare?
+  private var sendTimeline: ((AppRelay, UInt64) -> Bool)?
   @Published var activeMonitor: MonitorControl?
   @Published var activeMeasurement: MonitorOption?
   @Published var useSddMonitor = false
@@ -364,11 +398,14 @@ struct BoardReview: Identifiable {
     let next = listening ? relay.poll() : nil
     if next?.id != request?.id {
       if let scanningFor, scanningFor == request?.id {
-        if activeMeasurement != nil { stopMonitor() } else { stopSurvey() }
+        if activeTimeline != nil { stopTimeline() }
+        else if activeMeasurement != nil { stopMonitor() }
+        else { stopSurvey() }
       }
+      clearTimelineShare()
       sharedBoardSummary = nil
       requestedCapture =
-        next?.board == false && next?.scanAction == nil
+        next?.board == false && next?.timeline == false && next?.scanAction == nil
           && next?.measurement == nil && originalLog != nil
         ? captureRevision : nil
     }
@@ -379,7 +416,7 @@ struct BoardReview: Identifiable {
     refreshRequest()
   }
   var canShare: Bool {
-    request?.board == false && requestedCapture == captureRevision && capture != nil
+    request?.board == false && request?.timeline == false && requestedCapture == captureRevision && capture != nil
       && originalLog?.isEmpty == false
   }
   // The client can request a review. Only the Mac chooses the transport and
@@ -447,7 +484,7 @@ struct BoardReview: Identifiable {
   }
   func discardCapture() {
     clearSearchVIN()
-    if let request, requestedCapture != nil { decline(request.id) }
+    if let request, requestedCapture != nil || request.timeline { decline(request.id) }
     originalLog = nil
     example = false
     raw = false
@@ -787,7 +824,7 @@ struct BoardReview: Identifiable {
     _ result: Analysis, rawMode: Bool, url: URL? = nil, log: String? = nil, synthetic: Bool = false,
     sourceText: String? = nil
   ) {
-    if let request, requestedCapture != nil { decline(request.id) }
+    if let request, requestedCapture != nil || request.timeline { decline(request.id) }
     clearSearchVIN()
     originalLog = log ?? sourceText
     sourceIndex = SourceIndex(result)
@@ -890,8 +927,32 @@ extension Session {
     guard let activeTimeline else { return }
     if activeTimeline.mark() { timelineProgress = activeTimeline.progress() }
   }
-  func recordBoth(serial: Bool) {
-    guard !busy else { return }
+  func timelineStart(_ id: UInt64) -> TimelineStart? {
+    refreshRequest()
+    guard let r = request, r.timeline, r.id == id, !r.shared, requestedCapture == nil,
+      timelineShare == nil, !busy, !adapterActive, [15, 60, 180].contains(timelineSeconds)
+    else { return nil }
+    return TimelineStart(
+      id: id, code: r.code, revision: captureRevision, seconds: timelineSeconds, serial: transportSerial)
+  }
+  private func clearTimelineShare() {
+    sendTimeline = nil
+    timelineShare = nil
+  }
+  func shareTimeline(_ review: TimelineShare) {
+    refreshRequest()
+    guard let r = request, r.timeline, !r.shared,
+      r.id == review.start.id, r.code == review.start.code, review.start.revision == captureRevision,
+      timelineShare?.id == review.id, !busy, !adapterActive, let sendTimeline,
+      sendTimeline(relay, r.id)
+    else {
+      notice = "This recording or request changed. Nothing was shared."
+      return
+    }
+    clearTimelineShare()
+    refreshRequest()
+  }
+  static func recordingFolder() -> URL? {
     let picker = NSOpenPanel()
     picker.canChooseFiles = false
     picker.canChooseDirectories = true
@@ -899,10 +960,53 @@ extension Session {
     picker.message =
       "Choose a local folder. RR Diagnostics creates a new private subfolder for the clips and session report."
     picker.prompt = "Start recording"
-    guard picker.runModal() == .OK, let base = picker.url, !busy else { return }
-    let url = base.appendingPathComponent("RR-" + UUID().uuidString, isDirectory: true)
+    return picker.runModal() == .OK ? picker.url : nil
+  }
+  typealias TimelineRunner = @Sendable (String, UInt16, Bool, TimelineControl) -> String
+  typealias TimelineDelivery = (TimelineInfo, (AppRelay, UInt64) -> Bool)
+  func recordBoth(
+    serial: Bool, approved: TimelineStart? = nil,
+    chooseFolder: @MainActor () -> URL? = { Session.recordingFolder() },
+    run: @escaping TimelineRunner = { path, seconds, serial, control in
+      recordNetworks(folder: path, seconds: seconds, serial: serial, confirmed: true, control: control)
+    },
+    delivery: @escaping (TimelineControl) -> TimelineDelivery? = { control in
+      guard let review = control.takeReview() else { return nil }
+      return (review.info(), { relay, id in
+        relay.shareTimeline(id: id, confirmed: true, review: review)
+      })
+    }
+  ) {
     let seconds = timelineSeconds
+    let revision = captureRevision
+    func current() -> Bool {
+      guard !busy, !adapterActive, transportSerial == serial, timelineSeconds == seconds,
+        revision == captureRevision
+      else { return false }
+      guard let approved else { return true }
+      return timelineStart(approved.id) == approved
+    }
+    guard current() else {
+      notice = "The setup or request changed. Review the recording again."
+      return
+    }
+    guard let base = chooseFolder() else { return }
+    // NSOpenPanel runs a nested event loop. Recheck the request and all local choices.
+    guard current() else {
+      notice = "The setup or request changed. Review the recording again."
+      return
+    }
+    let url = base.appendingPathComponent("RR-" + UUID().uuidString, isDirectory: true)
     let control = TimelineControl()
+    if let approved {
+      guard control.enableReview(id: approved.id) else {
+        notice = "Cannot prepare this recording for review."
+        return
+      }
+      scanningFor = approved.id
+    } else if let timelineShare {
+      decline(timelineShare.start.id)
+    }
     timelineFolder = nil
     timelineProgress = control.progress()
     activeTimeline = control
@@ -912,16 +1016,28 @@ extension Session {
     usb = "Opening HS and MS channels…"
     Task {
       let result = await Task.detached {
-        recordNetworks(
-          folder: url.path, seconds: seconds, serial: serial, confirmed: true, control: control)
+        run(url.path, seconds, serial, control)
       }.value
       timelineProgress = control.progress()
       activeTimeline = nil
+      scanningFor = nil
       if FileManager.default.fileExists(atPath: url.path) { timelineFolder = url }
       usb = result
       busy = false
       adapterActive = false
       stopping = false
+      guard let approved else { return }
+      refreshRequest()
+      guard let r = request, r.id == approved.id, r.code == approved.code, r.timeline,
+        !r.shared, approved.revision == captureRevision
+      else { return }
+      guard let (info, send) = delivery(control) else {
+        decline(r.id)
+        notice = "No recording is available to share. Review the output in USB devices."
+        return
+      }
+      sendTimeline = send
+      timelineShare = TimelineShare(start: approved, info: info, folder: url)
     }
   }
   func openClip() {

@@ -9,6 +9,9 @@ RR_DIAGNOSTICS_SCREENSHOTS="$PWD/out" "$app/Contents/MacOS/RRDiagnostics" --veri
 for screen in Systems "Fault codes"; do
   RR_SCREEN="$screen" RR_SURVEY_FIXTURE="$PWD/tests/survey.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
+RR_TIMELINE_IDLE=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_TIMELINE_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_TIMELINE_REVIEW=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_MEDIA_FIXTURE="$PWD/tests/fixtures/media.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_MEDIA_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_MEDIA_EARLY=1 RR_SCREEN="USB devices" RR_OPERATION=media "$app/Contents/MacOS/RRDiagnostics" --verify-package

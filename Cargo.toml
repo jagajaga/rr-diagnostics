@@ -12,6 +12,7 @@ generator = ["uniffi/cli"]
 name = "bindings"
 required-features = ["generator"]
 [dependencies]
+libc = "0.2"
 ecu_diagnostics = { version = "0.108", default-features = false }
 uniffi = "0.29"
 nusb = "0.2"

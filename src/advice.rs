@@ -120,7 +120,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     if a.packets.iter().any(|p| p.source.starts_with("DS2 ")) {
         next.insert("DS2 candidates retain complete frames. Verify the module variant and response meaning. Check any labelled AHCM candidates separately. No L322 compatibility is established.".into());
     }
-    let mut by_source = BTreeMap::<String, usize>::new();
+    let mut by_source = BTreeMap::<&str, usize>::new();
     let mut replies = BTreeMap::<&str, BTreeMap<&str, u8>>::new();
     for pkt in &a.packets {
         if a.clip_status.is_none()
@@ -136,9 +136,26 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
             };
             replies.entry(&pkt.source).or_default().insert(category, *n);
         }
-        *by_source.entry(pkt.source.clone()).or_default() += 1;
+        *by_source.entry(&pkt.source).or_default() += 1;
     }
-    if a.vin_search.is_some() {
+    let mut timeline = serde_json::Value::Null;
+    if a.clip_status.is_some() {
+        let count = |prefix: &str| {
+            by_source
+                .iter()
+                .filter(|(k, _)| k.starts_with(prefix))
+                .map(|(_, n)| *n)
+                .sum::<usize>()
+        };
+        let (hs, ms) = (count("hs0 "), count("ms0 "));
+        timeline = json!({"hs_frames":hs,"ms_frames":ms,
+            "first_seconds":a.packets.first().map(|p| p.time),
+            "last_seconds":a.packets.last().map(|p| p.time)});
+        if hs == 0 || ms == 0 {
+            next.insert("At least one CAN bus has no recorded frames. Check the adapter and bus routing before comparing networks.".into());
+        }
+        next.insert("Raw CAN observations only. Compare independent times and labels. Do not infer a command or ECU health from traffic.".into());
+    } else if a.vin_search.is_some() {
         next.insert("VIN search only. Compare the VIN to the vehicle. A fault survey needs a separate approval and a matching profile.".into());
     } else if a.faults.is_empty() {
         next.insert("No supported DTC records found. Obtain a full module scan. This cannot exclude faults.".into());
@@ -228,7 +245,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         "conflicting_part_replies":conflicts,
         "module_parts":a.module_parts.iter().take(100).collect::<Vec<_>>(),
         "module_part_limits":"First 100 untrusted response candidates. Hex retains padding. Check UDS source and VIN. Missing or conflicting values cannot establish a fitted part. No firmware compatibility or update status inferred.",
-    "calendar_steps":a.calendar_steps,"step_limits":"Up to 20 changes between stable calendar runs. Approximate shift excludes elapsed host time. A marker within two seconds is a timing comparison only. No cause, dashboard association or command inferred.",
+    "timeline":timeline,"calendar_steps":a.calendar_steps,"step_limits":"Up to 20 changes between stable calendar runs. Approximate shift excludes elapsed host time. A marker within two seconds is a timing comparison only. No cause, dashboard association or command inferred.",
     "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."}});
     if let (Some(fields), serde_json::Value::Object(extra)) = (report.as_object_mut(), recording) {
         fields.extend(extra);

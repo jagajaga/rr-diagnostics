@@ -76,7 +76,9 @@ struct Desk: View {
             Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }
               .disabled(s.stopping)
           }
-          if s.activeTimeline != nil && s.page != .adapter {
+          if s.activeTimeline != nil && !(s.page == .adapter && action == .timeline)
+            && !(s.page == .assistant && s.request.map { s.runningRequest($0.id) } == true)
+          {
             Button("Recording · Stop") { s.stopTimeline() }.disabled(s.stopping)
           }
           if s.activeMonitor != nil && s.page != .signals {
@@ -736,8 +738,9 @@ struct Explorer: View {
   }
 }
 
-private struct TimelinePanel: View {
+struct TimelinePanel: View {
   @ObservedObject var s: Session
+  var requested = false
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       HStack(spacing: 12) {
@@ -760,7 +763,12 @@ private struct TimelinePanel: View {
             Text("3 min").tag(UInt16(180))
           }.pickerStyle(.segmented).frame(width: 250).disabled(s.busy)
           Spacer()
-          if let url = s.timelineFolder {
+          if requested {
+            Picker("Transport", selection: $s.transportSerial) {
+              Text("Direct USB").tag(false)
+              Text("USB serial").tag(true)
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 210).disabled(s.busy)
+          } else if let url = s.timelineFolder {
             Button("Show folder") { NSWorkspace.shared.open(url) }
             Button("Open clip…") { s.openClip() }.disabled(s.busy || s.unsavedLog != nil)
           }

@@ -12,16 +12,54 @@ use std::sync::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CLIP_FRAMES: u32 = 90000;
-const TOTAL_FRAMES: usize = 2000000;
+use crate::capture::timeline::MAX_FRAMES;
 #[derive(Default)]
 struct Clock {
     start: Option<Instant>,
     marks: Vec<u64>,
     elapsed: u64,
 }
+#[derive(Clone, uniffi::Record)]
+pub struct TimelineInfo {
+    pub hs: u32,
+    pub ms: u32,
+    pub marks: u32,
+    pub elapsed_ms: u64,
+    pub clips: u32,
+    pub status: String,
+}
+
+#[derive(uniffi::Object)]
+pub struct TimelineReview {
+    pub(crate) id: u64,
+    pub(crate) bytes: Arc<Vec<u8>>,
+    pub(crate) info: TimelineInfo,
+}
+
+#[uniffi::export]
+impl TimelineReview {
+    pub fn info(&self) -> TimelineInfo {
+        self.info.clone()
+    }
+}
+
+// One lock orders opt-in, preparation and handoff. The recorder owns the
+// buffer while both buses are active, so frame reception never takes this lock.
+#[derive(Default)]
+enum Review {
+    #[default]
+    Idle,
+    Enabled(u64),
+    Recording,
+    Pending(Arc<TimelineReview>),
+    Closed(Arc<TimelineReview>),
+    Ready(Arc<TimelineReview>),
+    Finished,
+}
+
 #[derive(Default, uniffi::Object)]
 pub struct TimelineControl {
-    used: AtomicBool,
+    review: Mutex<Review>,
     stopped: AtomicBool,
     hs: AtomicU32,
     ms: AtomicU32,
@@ -48,6 +86,23 @@ impl TimelineControl {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn enable_review(&self, id: u64) -> bool {
+        let mut state = self.review.lock().unwrap();
+        if id == 0 || self.stopped.load(Ordering::Acquire) || !matches!(*state, Review::Idle) {
+            return false;
+        }
+        *state = Review::Enabled(id);
+        true
+    }
+    pub fn take_review(&self) -> Option<Arc<TimelineReview>> {
+        let mut state = self.review.lock().unwrap();
+        let Review::Ready(review) = &*state else {
+            return None;
+        };
+        let review = review.clone();
+        *state = Review::Finished;
+        Some(review)
+    }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release)
     }
@@ -71,10 +126,69 @@ impl TimelineControl {
         }
     }
 }
+impl TimelineControl {
+    fn begin_recording(&self) -> Result<Option<u64>, String> {
+        let mut state = self.review.lock().unwrap();
+        if self.stopped.load(Ordering::Acquire) {
+            return Err("Start a fresh recording".into());
+        }
+        let request = match *state {
+            Review::Idle => None,
+            Review::Enabled(id) => Some(id),
+            _ => return Err("Start a fresh recording".into()),
+        };
+        *state = Review::Recording;
+        Ok(request)
+    }
+
+    pub(crate) fn discard_review(&self) {
+        *self.review.lock().unwrap() = Review::Finished;
+    }
+
+    // Only make the review visible after the channel and transport have
+    // closed and the session report has been saved successfully.
+    pub(crate) fn finish_review(&self, report_ok: bool) {
+        let mut state = self.review.lock().unwrap();
+        if let Review::Closed(review) = std::mem::replace(&mut *state, Review::Finished)
+            && report_ok
+        {
+            *state = Review::Ready(review);
+        }
+    }
+}
+
+// The memory copy receives only the rows accepted by the file writer.
+// Rotation headers and "next" footers go directly to the disk clips.
+// No path is ever reopened to obtain data for sharing.
+struct Output {
+    file: BufWriter<File>,
+    mirror: Option<(u64, Vec<u8>)>,
+    mirror_failed: bool,
+}
+impl IoWrite for Output {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(data)?;
+        if let Some((_, bytes)) = &mut self.mirror {
+            if n > crate::bridge::TIMELINE_LIMIT.saturating_sub(bytes.len())
+                || bytes.try_reserve(n).is_err()
+            {
+                self.mirror = None;
+                self.mirror_failed = true;
+            } else {
+                bytes.extend_from_slice(&data[..n]);
+            }
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
 pub(crate) struct Recorder {
     control: Arc<TimelineControl>,
     folder: PathBuf,
-    writer: BufWriter<File>,
+    writer: Output,
     duration: Duration,
     clip: u32,
     frames: u32,
@@ -111,6 +225,18 @@ pub(crate) fn report(dir: &Path, note: &str) -> Result<(), String> {
     f.sync_all().map_err(error)
 }
 impl Recorder {
+    pub(crate) fn control(&self) -> Arc<TimelineControl> {
+        self.control.clone()
+    }
+    pub(super) fn finish_channels(&self, success: bool) {
+        let mut state = self.control.review.lock().unwrap();
+        if let Review::Pending(review) = std::mem::replace(&mut *state, Review::Finished)
+            && success
+        {
+            *state = Review::Closed(review);
+        }
+    }
+
     pub(crate) fn prepare(
         folder: &Path,
         seconds: u16,
@@ -119,9 +245,7 @@ impl Recorder {
         if !matches!(seconds, 15 | 60 | 180) || !folder.is_absolute() {
             return Err("Select 15, 60 or 180 seconds and a new recording folder".into());
         }
-        if control.stopped.load(Ordering::Acquire) || control.used.swap(true, Ordering::AcqRel) {
-            return Err("Start a fresh recording".into());
-        }
+        let request = control.begin_recording()?;
         DirBuilder::new()
             .mode(0o700)
             .create(folder)
@@ -129,7 +253,15 @@ impl Recorder {
         Ok(Box::new(Self {
             control,
             folder: folder.into(),
-            writer: clip(folder, 1)?,
+            writer: Output {
+                file: clip(folder, 1)?,
+                mirror: request.map(|id| {
+                    let mut bytes = Vec::with_capacity(4096);
+                    writeln!(bytes, "{}", crate::capture::timeline::HEADER).unwrap();
+                    (id, bytes)
+                }),
+                mirror_failed: false,
+            },
             duration: Duration::from_secs(seconds.into()),
             clip: 1,
             frames: 0,
@@ -175,7 +307,7 @@ impl Recorder {
         let t = self.stamp(true)?;
         writeln!(self.writer, "{t},,end,{status},,").map_err(error)?;
         self.writer.flush().map_err(error)?;
-        self.writer.get_ref().sync_all().map_err(error)
+        self.writer.file.get_ref().sync_all().map_err(error)
     }
     fn frame(&mut self, b: &[u8]) -> Result<(), String> {
         if !self.active {
@@ -196,9 +328,9 @@ impl Recorder {
         let width = if ext { 8 } else { 3 };
         let now = self.stamp(false)?;
         if self.frames == self.clip_frames {
-            writeln!(self.writer, "{now},,end,next,,").map_err(error)?;
+            writeln!(self.writer.file, "{now},,end,next,,").map_err(error)?;
             self.writer.flush().map_err(error)?;
-            self.writer = clip(&self.folder, self.clip + 1)?;
+            self.writer.file = clip(&self.folder, self.clip + 1)?;
             self.clip += 1;
             self.frames = 0;
         }
@@ -276,7 +408,7 @@ impl<T: Pipe> Link<'_, T> {
                 if stopped() {
                     return Ok("stopped");
                 }
-                if self.count >= TOTAL_FRAMES {
+                if self.count >= MAX_FRAMES {
                     return Err("Two million frame limit reached".into());
                 }
                 let until = end.min(Instant::now() + Duration::from_millis(100));
@@ -308,6 +440,31 @@ impl<T: Pipe> Link<'_, T> {
         if let Err(e) = saved {
             return Err(format!("{} · {e}", run.err().unwrap_or_default()));
         }
-        run.map(|_| ())
+        let status = run?;
+        if r.writer.mirror_failed {
+            writeln!(
+                self.journal,
+                "Recording review exceeded memory limits. Only disk clips are available."
+            )
+            .unwrap();
+        }
+        if let Some((id, bytes)) = r.writer.mirror.take()
+            && (p.hs != 0 || p.ms != 0)
+        {
+            let info = TimelineInfo {
+                hs: p.hs,
+                ms: p.ms,
+                marks: p.marks,
+                elapsed_ms: p.elapsed_ms,
+                clips: r.clip,
+                status: status.to_owned(),
+            };
+            *control.review.lock().unwrap() = Review::Pending(Arc::new(TimelineReview {
+                id,
+                bytes: Arc::new(bytes),
+                info,
+            }));
+        }
+        Ok(())
     }
 }

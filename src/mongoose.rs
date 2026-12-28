@@ -200,10 +200,17 @@ fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
         return run(&mut usb).map(|note| (note, String::new()));
     };
     let mut pipe = pipes(&claims, bulk)?;
+    let timeline = match &mode {
+        Mode::Timeline(recorder) => Some(recorder.control()),
+        _ => None,
+    };
     let (opened, closed) = session(&mut usb, || exchange(&mut pipe, mode));
     let (mut note, log) =
         opened.unwrap_or_else(|e| (format!("USB open failed · {e}"), String::new()));
     if let Err(e) = closed {
+        if let Some(control) = timeline {
+            control.discard_review();
+        }
         note.push_str(&format!(" USB close failed · {e}"))
     }
     Ok((note, log))
@@ -457,7 +464,7 @@ pub fn record_networks(
         return "Explicit operator confirmation required".into();
     }
     let folder = std::path::Path::new(&folder);
-    let recorder = match timeline::Recorder::prepare(folder, seconds, control) {
+    let recorder = match timeline::Recorder::prepare(folder, seconds, control.clone()) {
         Ok(r) => r,
         Err(e) => return e,
     };
@@ -467,7 +474,9 @@ pub fn record_networks(
         if serial { "USB serial" } else { "Direct USB" },
         result.note
     );
-    if let Err(e) = timeline::report(folder, &note) {
+    let report = timeline::report(folder, &note);
+    control.finish_review(report.is_ok());
+    if let Err(e) = report {
         note.push_str(&format!("\nSession report failed · {e}"))
     }
     note

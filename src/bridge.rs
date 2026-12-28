@@ -9,11 +9,14 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 const LIMIT: usize = 8_388_608;
+// A whole recording can include 2,000,000 rows of at most 60 bytes
+// plus a single header, markers and footer. Only a typed review can use it.
+pub(crate) const TIMELINE_LIMIT: usize = 128 * 1024 * 1024;
 // Snapshot flags use only bits 0 (raw) and 1 (synthetic). A board result
 // has a separate, fixed wire format and can never carry a recording.
 const BOARD_REPLY: u8 = 4;
@@ -79,6 +82,7 @@ pub struct RelayRequest {
     pub vin_search: bool,
     pub inspection: bool,
     pub media: bool,
+    pub timeline: bool,
     pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
 }
@@ -116,7 +120,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' | b'B' | b'V' | b'I' | b'A' => None,
+                b'C' | b'S' | b'B' | b'V' | b'I' | b'A' | b'T' => None,
                 b'M' => match RelayMeasurement::decode(&self.header[5..]) {
                     Some(m) => Some(m),
                     None => return false,
@@ -135,6 +139,7 @@ impl Peer {
                 vin_search: self.header[0] == b'V',
                 inspection: self.header[0] == b'I',
                 media: self.header[0] == b'A',
+                timeline: self.header[0] == b'T',
                 shared: false,
             });
             self.deadline = Instant::now() + REQUEST;
@@ -246,7 +251,18 @@ impl AppRelay {
             return false;
         }
         let flags = (raw as u8) | ((synthetic as u8) << 1);
-        self.deliver(id, flags, log.into_bytes())
+        self.deliver(id, Delivery::Snapshot(flags, log.into_bytes()))
+    }
+    pub fn share_timeline(
+        &self,
+        id: u64,
+        confirmed: bool,
+        review: Arc<crate::TimelineReview>,
+    ) -> bool {
+        confirmed
+            && id == review.id
+            && (1..=TIMELINE_LIMIT).contains(&review.bytes.len())
+            && self.deliver(id, Delivery::Timeline(review))
     }
     pub fn share_board(
         &self,
@@ -258,21 +274,57 @@ impl AppRelay {
             return false;
         }
         let bytes = report.payload();
-        bytes.len() == BOARD_BYTES && self.deliver(id, BOARD_REPLY, bytes)
+        bytes.len() == BOARD_BYTES && self.deliver(id, Delivery::Board(bytes))
     }
 }
 
+// The reader and the writer share a nonblocking file description. Changing
+// O_NONBLOCK here could stall the Mac UI during its request/revocation check.
+// Wait for the socket to drain instead of sleeping once per small send buffer.
+fn writable(socket: &UnixStream, until: Instant) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut entry = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        let timeout = left.as_millis().clamp(1, i32::MAX as u128) as i32;
+        // SAFETY: entry is one writable pollfd and socket stays open for this call.
+        let n = unsafe { libc::poll(&mut entry, 1, timeout) };
+        if n < 0 && io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+            continue;
+        }
+        return n > 0 && entry.revents == libc::POLLOUT;
+    }
+    false
+}
+
+enum Delivery {
+    Snapshot(u8, Vec<u8>),
+    Board(Vec<u8>),
+    Timeline(Arc<crate::TimelineReview>),
+}
+
 impl AppRelay {
-    fn deliver(&self, id: u64, flags: u8, bytes: Vec<u8>) -> bool {
+    fn deliver(&self, id: u64, delivery: Delivery) -> bool {
         let (Some(listener), seq) = &mut *self.0.lock().unwrap() else {
             return false;
         };
         let Some(request) = listener.poll(seq) else {
             return false;
         };
-        if request.id != id || request.shared || request.board != (flags == BOARD_REPLY) {
+        if request.id != id || request.shared {
             return false;
         }
+        let (flags, bytes) = match delivery {
+            Delivery::Timeline(review) if request.timeline => (1, review.bytes.clone()),
+            Delivery::Board(bytes) if request.board => (BOARD_REPLY, Arc::new(bytes)),
+            Delivery::Snapshot(flags, bytes) if !request.board && !request.timeline => {
+                (flags, Arc::new(bytes))
+            }
+            _ => return false,
+        };
         if request.media
             && (flags & 1 != 0 || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::media_log))
         {
@@ -299,17 +351,22 @@ impl AppRelay {
         peer.request.as_mut().unwrap().shared = true;
         peer.deadline = Instant::now() + GRANT;
         std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_secs(5);
+            let until = Instant::now() + Duration::from_secs(if request.timeline { 20 } else { 5 });
             for mut part in [
                 &[flags][..],
                 &(bytes.len() as u32).to_be_bytes(),
                 &bytes[..],
             ] {
                 while !part.is_empty() {
+                    if Instant::now() >= until {
+                        let _ = writer.shutdown(Shutdown::Both);
+                        return;
+                    }
                     match writer.write(part) {
                         Ok(n) if n > 0 => part = &part[n..],
-                        Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < until => {
-                            std::thread::sleep(Duration::from_millis(5))
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == ErrorKind::WouldBlock && writable(&writer, until) => {
+                            continue;
                         }
                         _ => {
                             let _ = writer.shutdown(Shutdown::Both);
@@ -331,6 +388,134 @@ pub use client::{AppClient, SessionView};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timeline_sends_full_size_without_blocking_revoke() {
+        let dir = std::env::temp_dir().join(format!("rr-max-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = || {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(8)))
+                .unwrap();
+            socket.write_all(b"T1234").unwrap();
+            (socket, relay.poll().unwrap().id)
+        };
+        // Exercise the send buffer at the size of two million maximum-length
+        // rows. The helper parser has a separate test with actual CSV rows.
+        let bytes = Arc::new(vec![0x5a; 120_000_128]);
+        let review = |id| {
+            Arc::new(crate::TimelineReview {
+                id,
+                bytes: bytes.clone(),
+                info: crate::TimelineInfo {
+                    hs: 2_000_000,
+                    ms: 0,
+                    marks: 0,
+                    elapsed_ms: 180000,
+                    clips: 23,
+                    status: "elapsed".into(),
+                },
+            })
+        };
+        let (mut socket, id) = open();
+        assert!(relay.share_timeline(id, true, review(id)));
+        let mut header = [0; 5];
+        socket.read_exact(&mut header).unwrap();
+        assert_eq!(header[1..], (bytes.len() as u32).to_be_bytes());
+        let mut buf = vec![0; 65536];
+        for chunk in bytes.chunks(65536) {
+            socket.read_exact(&mut buf[..chunk.len()]).unwrap();
+            assert!(chunk == &buf[..chunk.len()]);
+        }
+        relay.dismiss(id);
+        let (mut slow, id) = open();
+        assert!(relay.share_timeline(id, true, review(id)));
+        slow.read_exact(&mut header).unwrap();
+        assert!(relay.poll().unwrap().shared);
+        relay.dismiss(id);
+        let mut received = 0;
+        loop {
+            match slow.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => received += n,
+                Err(e) if e.kind() == ErrorKind::ConnectionReset => break,
+                other => panic!("unexpected read after revoke: {other:?}"),
+            }
+        }
+        assert!(received < bytes.len());
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn timeline_only_shares_the_fresh_confirmed_review() {
+        let dir = std::env::temp_dir().join(format!("rrt-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = |kind| {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(&[kind, 1, 2, 3, 4]).unwrap();
+            (socket, relay.poll().unwrap())
+        };
+        let log = include_str!("../tests/timeline.csv");
+        let review = |id| {
+            Arc::new(crate::TimelineReview {
+                id,
+                bytes: Arc::new(log.as_bytes().to_vec()),
+                info: crate::TimelineInfo {
+                    hs: 4,
+                    ms: 4,
+                    marks: 1,
+                    elapsed_ms: 2000,
+                    clips: 1,
+                    status: "stopped".into(),
+                },
+            })
+        };
+        for &kind in b"CSVIAB" {
+            let (_socket, req) = open(kind);
+            assert!(!req.timeline && !relay.share_timeline(req.id, true, review(req.id)));
+            relay.dismiss(req.id);
+        }
+        let (mut socket, old) = open(b'T');
+        assert!(
+            old.timeline
+                && !old.board
+                && !old.survey
+                && !old.media
+                && !old.inspection
+                && !old.vin_search
+        );
+        let stale = review(old.id);
+        relay.dismiss(old.id);
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        let (mut socket, req) = open(b'T');
+        assert_ne!(req.id, old.id);
+        assert_eq!(req.code, old.code);
+        assert!(!relay.share_timeline(req.id, true, stale));
+        assert!(!relay.share_timeline(req.id, false, review(req.id)));
+        for raw in [false, true] {
+            assert!(!relay.share(req.id, true, raw, false, log.into()));
+        }
+        assert!(!relay.poll().unwrap().shared);
+        assert!(relay.share_timeline(req.id, true, review(req.id)));
+        assert!(!relay.share_timeline(req.id, true, review(req.id)));
+        let mut data = vec![0; log.len() + 5];
+        socket.read_exact(&mut data).unwrap();
+        assert_eq!(data[0], 1);
+        assert_eq!(data[1..5], (log.len() as u32).to_be_bytes());
+        assert_eq!(&data[5..], log.as_bytes());
+        relay.stop();
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn board_result_requires_one_current_confirmed_board_request() {
         let dir = std::env::temp_dir().join(format!("rrb-{}", std::process::id()));
@@ -355,6 +540,8 @@ mod tests {
             b"S1234",
             b"V1234",
             b"I1234",
+            b"A1234",
+            b"T1234",
             b"M1234\x07\xd8\0\0\0\x01\x07",
         ] {
             let mut socket = open(header);

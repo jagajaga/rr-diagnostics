@@ -45,6 +45,20 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 A client cannot choose transport, send bytes, start an unattended read or retrieve the previous session through this request. A profile, session, library, transport or request change invalidates a pending approval when it no longer matches. The Mac requests a stop if the client drops its request during recording. An in-flight exchange can finish.
 
+## Request a dual CAN recording
+
+Use this **only on an independently monitored, isolated bench**. First identify the adapter with the vehicle end disconnected. USB identification cannot establish electrical silence, channel routing or correct timing. A recording starts only after local review. There is no live stream to the client.
+
+1. Choose **AI connection → Ask in app** and enable **Allow until quit**. Select the configured client, then **Copy recording request** and paste it into your trusted chat. For Claude-Persist, the prompt names the Mac server and its client tools. No independent USB inventory permission is needed for this request.
+2. The client calls `coverage` and, with the session idle, `request_session` with `{"action":"timeline"}`. Compare the displayed code. The app keeps the previous session private. The client cannot pass a path, duration, transport, marker or CAN payload.
+3. On the Mac select 15 seconds, 1 minute or 3 minutes, and Direct USB or USB serial. Choose **Review recording…**, check both bus settings and select a private local folder. **Mark event** uses the recorder’s elapsed time. **Stop** ends the run early. A refused, expired or disconnected request cancels the recording and invalidates access.
+4. Review the counts and local files. **Share recording…** covers all raw frames and markers from the new recording, including data across clip boundaries. The folder and session report stay local. Traffic can include private information and the client may send results to a provider. Sharing is optional. The app withholds empty recordings and recordings with known capture or cleanup errors.
+5. The client waits for the same code, action `timeline`, state `ready` and `raw_can` set to true in `coverage`. Start with `diagnose_session`. Check `timeline.hs_frames`, `timeline.ms_frames`, first and last frame times, `clip_status` and `event_markers`. A missing bus leaves reception unknown. A clean file cannot rule out dropped traffic.
+6. For example, inspect one second either side of a marker at 90 seconds with `inspect_packets` and `{"from_seconds":89,"to_seconds":91,"offset":0}`. Add an exact `source` to narrow the results. Times are inclusive and use elapsed host seconds from the beginning of the recording. Page within this selection. Compare only independently observed [clock readings](#review-saved-evidence) and [display labels](#compare-labels-on-the-driver-display). A correlation does not establish a safe command.
+7. Choose **Revoke** or call `request_session` with `{"action":"release"}` when done. Revocation prevents further reads. The client may retain results already received.
+
+The [recording limits and tests](TECHNICAL.md#whole-recording-approval) apply to this dedicated request. To review a single saved clip later, open it in **Session** and use `current` instead.
+
 ## Review saved evidence
 
 A saved scan can retain an untrusted `scan_outcome` header. Review incomplete operations, skipped routes and cleanup warnings separately from actual replies. An absent header leaves the outcome unknown.
@@ -55,11 +69,11 @@ Share one raw recording or clip through the app or launch with `--raw` and an op
 {"observations":[{"seconds":1,"hhmm":"13:58"},{"seconds":61,"hhmm":"13:59"},{"seconds":121,"hhmm":"14:00"}],"radius_ms":120}
 ```
 
-Use at least three different minute values. Repeat with negative controls and changed hours. A match cannot authorize replay or clock correction. The helper cannot start a dual recording or send a clock command.
+Use at least three different minute values. Repeat with negative controls and changed hours. A match cannot authorize replay or clock correction. Only the operator can start a recording. The helper cannot send a clock command.
 
 ### Compare labels on the driver display
 
-For a saved raw CAN clip or candump log, record which text you independently saw between the gauges and when. Use a synchronized video or notes with the recording’s timestamp scale. Supply an empty label for a control period when none of the labels was visible. Repeat a label after another one. This synthetic example uses three short labels.
+For a shared timeline, saved raw CAN clip or candump log, record which text you independently saw between the gauges and when. Use a synchronized video or notes with the recording’s timestamp scale. Supply an empty label for a control period when none of the labels was visible. Repeat a label after another one. This synthetic example uses three short labels.
 
 ```json
 {"observations":[{"seconds":1,"label":""},{"seconds":2,"label":"ONE"},{"seconds":3,"label":"TWO"},{"seconds":4,"label":"SIX"},{"seconds":5,"label":"ONE"}],"radius_ms":120}
@@ -175,7 +189,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, inspection, media, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, inspection, media, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |
@@ -185,14 +199,14 @@ Test logs live in the source repository only. The app sends only an approved sna
 | lookup_code | year, engine as listed by coverage, and prefix |
 | list_configuration | Requires --ccf. Use query up to 256 UTF-8 bytes and zero-based offset. Optional filter of all, differences or unavailable. Search setting identifiers, labels, groups, scopes, values and active, differing or unavailable source names. |
 | list_services | With service_library enabled, use year, engine, query and numeric offset. Up to 50 references per page. Older imports require an update. No service execution. |
-| compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean clip or candump log. |
+| compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean recording, clip or candump log. |
 | compare_display | Raw CAN only. Provide 5–16 ordered observations with seconds and label, plus radius_ms from 1 to 2,000. Use disjoint windows, three different labels, a return to a previous label and an empty control. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |
 | list_monitor_options | year and engine. Requires library permission. Lists Mac bench candidates and the keys used to request review. |
 | request_measurement | year, engine and key from list_monitor_options. Requires app mode and library access. Review and share separately in the app. |
 | list_measurements | year, engine, query and offset. Optional l322_only excludes broader tables. Optional source selects matching recorded 62 replies. Up to 50 fields. |
 | measurement_series | year, engine, source, key from list_measurements and offset. Up to 500 points with time, raw counts, value and state. Null values indicate unverified scaling or interpretation. |
-| inspect_packets | offset, optional source. Up to 50 records with timestamps, length, first 128 payload bytes and available interpretation |
+| inspect_packets | offset, optional source and paired from_seconds and to_seconds bounds. Offset counts matching packets only. Up to 50 records with timestamps, length, first 128 payload bytes and available interpretation |
 | extract_field | offset and field definition. Returns up to 500 time and value pairs. Always a hypothesis. |
 | compare_series | reference and observed arrays of 2 to 10,000 aligned measurements in the same units. Returns delta statistics. |
 | compare_states | off_1, on_1, off_2, on_2 as separate raw candump logs. At least three frames per ID and length per trial. Byte and bit numbering starts at zero. |

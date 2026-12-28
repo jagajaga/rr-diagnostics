@@ -67,7 +67,7 @@ pub fn match_clock(
         })
         || a.packets.windows(2).any(|p| p[0].time > p[1].time)
     {
-        return Err("Require a clean single raw CAN clip or time-ordered candump recording".into());
+        return Err("Require a clean raw CAN recording or time-ordered candump log".into());
     }
     if !(3..=32).contains(&observations.len()) || !(1..=2000).contains(&radius_ms) {
         return Err("Use 3 to 32 observations and a radius from 1 to 2000 milliseconds".into());

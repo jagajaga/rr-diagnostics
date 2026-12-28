@@ -81,7 +81,12 @@ pub fn match_display(
         || a.sequence_gaps != 0
         || a.skipped != 0
         || a.packets.is_empty()
-        || a.packets.len() > 100_000
+        || a.packets.len()
+            > if a.clip_status.is_some() {
+                super::timeline::MAX_FRAMES
+            } else {
+                100_000
+            }
         || a.packets.iter().any(|p| {
             !(0.0..1e11).contains(&p.time)
                 || p.source.starts_with("csv")

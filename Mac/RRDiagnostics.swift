@@ -137,7 +137,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false,
-            media: false, measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: option.key),
+            media: false, timeline: false, measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: option.key),
             shared: false)
           session.page = .assistant
         }
@@ -259,7 +259,10 @@ import SwiftUI
     }
     let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
     let inspection = ProcessInfo.processInfo.environment["RR_INSPECTION_REQUEST"] == "1"
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || media {
+    let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
+    let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
+    let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
+    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || media || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -268,10 +271,24 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !media, vinSearch: search,
-        inspection: inspection, media: media, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !media && !timeline, vinSearch: search,
+        inspection: inspection, media: media, timeline: timeline, measurement: nil, shared: false)
+      if timelineIdle { session.request = nil }
+      if timeline {
+        session.timelineSeconds = 180
+        if reviewTimeline {
+          let start = TimelineStart(
+            id: 1, code: "D45C2107", revision: session.captureRevision, seconds: 180, serial: false)
+          session.timelineShare = TimelineShare(
+            start: start,
+            info: TimelineInfo(hs: 183245, ms: 59461, marks: 5, elapsedMs: 180041, clips: 3, status: "elapsed"),
+            folder: home)
+        }
+      }
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
-      print(media ? "Media scan · pending review without a capture grant"
+      print(timelineIdle ? "Dual CAN · local client prompt"
+                   : timeline ? "Dual CAN · recording request without a capture grant"
+                   : media ? "Media scan · pending review without a capture grant"
                    : inspection ? "Detailed scan · pending review without a capture grant"
                    : search ? "VIN · pending identification without a capture grant"
                    : "USB · pending board review without a capture grant")
