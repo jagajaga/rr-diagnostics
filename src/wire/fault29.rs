@@ -1,11 +1,10 @@
 //! Functional HS-CAN emissions fault reads. ISO 15765-4:2005 tables 5 and 7.
 //! Only a first frame from a discovered source can elicit physical flow control.
-use super::obd29::{FUNCTIONAL, MASK, RESPONSE, row};
-use super::{Bus, CAN, Link, Pipe, SurveyControl, Transmission, long, word};
+use super::obd29::{RESPONSE, row};
+
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::fmt::Write;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 const SERVICES: [u8; 5] = [1, 3, 7, 10, 1];
 
@@ -14,7 +13,6 @@ struct Transfer {
     bytes: Vec<u8>,
     seq: u8,
     last: u32,
-    released: bool,
 }
 
 #[derive(Default)]
@@ -42,7 +40,7 @@ impl Source {
 }
 
 #[derive(Default)]
-struct Session {
+pub(super) struct Session {
     index: usize,
     sources: BTreeMap<u8, Source>,
     seen: BTreeSet<u8>,
@@ -62,7 +60,11 @@ fn check_codes(data: &[u8]) -> Result<(), String> {
 }
 
 impl Session {
-    fn finish(&mut self) -> Result<(), String> {
+    pub(super) fn request(&self) -> Option<[u8; 8]> {
+        let sid = *SERVICES.get(self.index)?;
+        Some([if sid == 1 { 2 } else { 1 }, sid, 0, 0, 0, 0, 0, 0])
+    }
+    pub(super) fn finish(&mut self) -> Result<(), String> {
         if self.sources.is_empty()
             || !self.transfers.is_empty()
             || (matches!(self.index, 1 | 4) && self.seen.len() != self.sources.len())
@@ -74,7 +76,7 @@ impl Session {
         Ok(())
     }
 
-    fn frame(&mut self, id: u32, time: u32, f: &[u8]) -> Result<(), String> {
+    pub(super) fn frame(&mut self, id: u32, time: u32, f: &[u8]) -> Result<(), String> {
         let src = id as u8;
         if id & !0xff != RESPONSE
             || matches!(src, 0xf1 | 0xff)
@@ -95,7 +97,7 @@ impl Session {
                 .transfers
                 .get_mut(&src)
                 .ok_or("Unexpected consecutive frame")?;
-            if !t.released || f[0] & 15 != t.seq || time - t.last > 1_000_000 {
+            if f[0] & 15 != t.seq || time - t.last > 1_000_000 {
                 return Err("Early, late or out-of-sequence consecutive frame".into());
             }
             t.last = time;
@@ -165,7 +167,6 @@ impl Session {
                     bytes: bytes.to_vec(),
                     seq: 1,
                     last: time,
-                    released: false,
                 },
             );
         } else {
@@ -177,7 +178,7 @@ impl Session {
         Ok(())
     }
 
-    fn summary(&self) -> String {
+    pub(super) fn summary(&self) -> String {
         let show = |n: Option<usize>| n.map(|v| v.to_string()).unwrap_or("unavailable".into());
         self.sources
             .iter()
@@ -234,9 +235,6 @@ fn verify(log: &str) -> Option<Session> {
             s.finish().ok()?;
         }
         s.frame(r.id, r.time, &f).ok()?;
-        if let Some(t) = s.transfers.get_mut(&(r.id as u8)) {
-            t.released = true;
-        }
     }
     if s.index != 4 {
         return None;
@@ -285,134 +283,6 @@ pub fn fault29_report(log: &str) -> Option<serde_json::Value> {
         "sources":sources,"codes":codes,"refusals":refusals,
         "limits":"Emissions only. Null means unavailable, including silence or refusal. Counts are per response. Addresses do not establish ECU identity. No physical validation."
     }))
-}
-
-#[derive(Default)]
-pub(super) struct Guard {
-    session: Session,
-    active: bool,
-    request_confirmed: bool,
-    flow: Option<u8>,
-}
-
-impl Guard {
-    pub(super) fn check(&mut self, b: &[u8], seq: u16, sent: bool) -> Result<(), String> {
-        if !self.active || b.len() < 20 || word(b, 0) != 0 || word(b, 2) != CAN {
-            return Err("Unexpected 29-bit fault traffic outside active CAN request".into());
-        }
-        let status = long(b, 12);
-        match word(b, 4) {
-            10 if !sent && word(b, 6) == seq && b.len() == 20 && status == 0x106 => {
-                if let Some(src) = self.flow.take() {
-                    self.session
-                        .transfers
-                        .get_mut(&src)
-                        .ok_or("Missing flow control target")?
-                        .released = true;
-                } else if self.request_confirmed {
-                    return Err("Duplicate 29-bit fault request confirmation".into());
-                } else {
-                    self.request_confirmed = true;
-                }
-                Ok(())
-            }
-            9 if self.request_confirmed
-                && status == 0x100
-                && b.len() == 36
-                && word(b, 20) == 12
-                && word(b, 22) == 12 =>
-            {
-                let id = u32::from_be_bytes(b[24..28].try_into().unwrap());
-                self.session.frame(id, long(b, 16), &b[28..])
-            }
-            _ => Err("Unexpected 29-bit fault adapter status, confirmation or response".into()),
-        }
-    }
-}
-
-impl<T: Pipe> Link<'_, T> {
-    fn fault29_send(
-        &mut self,
-        id: u32,
-        frame: [u8; 8],
-        control: &SurveyControl,
-    ) -> Result<(), String> {
-        let mut data = 0x100u32.to_le_bytes().to_vec();
-        data.extend(1000u32.to_le_bytes());
-        data.extend(12u32.to_le_bytes());
-        data.extend(id.to_be_bytes());
-        data.extend(frame);
-        control.check()?;
-        self.command(CAN, 8, &data)?;
-        Ok(())
-    }
-
-    fn fault29_window(&mut self, control: &SurveyControl, sid: u8) -> Result<(), String> {
-        control.check()?;
-        self.power()?;
-        control.check()?;
-        control.step.fetch_add(1, Ordering::Release);
-        let g = self.fault29.as_mut().unwrap();
-        g.active = true;
-        g.request_confirmed = false;
-        writeln!(self.journal, "{FUNCTIONAL:08X} · service {sid:02X}").unwrap();
-        let size = if sid == 1 { 2 } else { 1 };
-        self.fault29_send(FUNCTIONAL, [size, sid, 0, 0, 0, 0, 0, 0], control)?;
-        let end = Instant::now() + Duration::from_millis(1300);
-        loop {
-            control.check()?;
-            // Drain complete or fragmented USB messages before issuing a
-            // physical CTS. Other sources may respond during a CTS command.
-            if self.rx.is_empty() && self.tx == Transmission::Confirmed {
-                let g = self.fault29.as_mut().unwrap();
-                if let Some((&src, _)) = g.session.transfers.iter().find(|(_, t)| !t.released) {
-                    if Instant::now() >= end {
-                        return Err("Flow control window expired".into());
-                    }
-                    g.flow = Some(src);
-                    let dest = 0x18da00f1 | (u32::from(src) << 8);
-                    writeln!(self.journal, "{dest:08X} · ISO-TP flow control").unwrap();
-                    self.fault29_send(dest, [0x30, 0, 0, 0, 0, 0, 0, 0], control)?;
-                    continue;
-                }
-            }
-            let Some(b) = self.next(end)? else { break };
-            self.ingest(&b)?;
-        }
-        let g = self.fault29.as_mut().unwrap();
-        g.active = false;
-        if self.tx != Transmission::Confirmed
-            || !self.rx.is_empty()
-            || g.flow.is_some()
-            || !g.request_confirmed
-        {
-            return Err("Incomplete 29-bit fault transmission or adapter reply".into());
-        }
-        g.session.finish()?;
-        control.check()
-    }
-
-    pub(super) fn read_fault29(&mut self, control: &SurveyControl) -> Result<(), String> {
-        control.check()?;
-        self.fault29 = Some(Guard::default());
-        self.start_raw(Bus::Hs29, false)?;
-        self.discovering = false;
-        let mut filter = Bus::Hs29.filter(None);
-        filter[8..12].copy_from_slice(&MASK.to_be_bytes());
-        filter[12..].copy_from_slice(&RESPONSE.to_be_bytes());
-        control.check()?;
-        self.add_filter(CAN, &filter)?;
-        for sid in SERVICES {
-            self.fault29_window(control, sid)?;
-        }
-        writeln!(
-            self.journal,
-            "{}",
-            self.fault29.as_ref().unwrap().session.summary()
-        )
-        .unwrap();
-        Ok(())
-    }
 }
 
 #[cfg(test)]

@@ -279,7 +279,7 @@ struct CalibrationEvidence: View {
       HStack {
         Text("Calibration IDs and verification numbers").font(.headline)
         Spacer()
-        Text("MODE 09").tagText()
+        Text(analysis.calibrationRoute + " · MODE 09").tagText()
       }
       if analysis.calibrations.isEmpty {
         Text(CalibrationSource.incomplete).foregroundStyle(amber)
@@ -353,9 +353,14 @@ extension Analysis {
     return "Address scan · \(answered.count) of \(addressResults.count) returned fault lists · \(unconfirmed) without a matching VIN"
   }
 
+  var isCalibrationRead: Bool {
+    scanOutcome?.operation == "calibration" || scanOutcome?.operation == "cal29"
+  }
+  var calibrationRoute: String { scanOutcome?.operation == "cal29" ? "29-bit" : "11-bit" }
+
   var calibrationLines: [String] {
-    guard scanOutcome?.operation == "calibration" else { return [] }
-    var lines = ["", "OBD calibration IDs and verification numbers · Mode 09", CalibrationSource.scope]
+    guard isCalibrationRead else { return [] }
+    var lines = ["", "OBD calibration IDs and verification numbers · Mode 09 · " + calibrationRoute, CalibrationSource.scope]
     if calibrations.isEmpty { lines.append(CalibrationSource.incomplete) }
     for row in calibrations {
       lines.append("\(row.source) · Support mask \(row.mask)")

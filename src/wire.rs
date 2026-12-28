@@ -1,5 +1,6 @@
 //! MongoosePro JLR application framing. Evidence and limits in TECHNICAL.md.
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
+pub(crate) mod cal29;
 pub(crate) mod calibration;
 pub(crate) mod fault29;
 pub(crate) mod freeze;
@@ -7,6 +8,7 @@ mod jlr;
 mod measurement;
 pub(crate) mod monitor;
 mod obd29;
+mod segmented;
 pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
 pub use obd29::emissions_log;
 mod pin8;
@@ -76,6 +78,7 @@ pub(crate) enum Mode {
     Address(u16, String, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
+    Cal29(std::sync::Arc<SurveyControl>),
     Fault29(std::sync::Arc<SurveyControl>),
     Obd29(std::sync::Arc<SurveyControl>),
     Scan,
@@ -135,7 +138,7 @@ struct Link<'a, T: Pipe> {
     tx: Transmission,
     freeze: Option<freeze::Window>,
     calibration: Option<calibration::Guard>,
-    fault29: Option<fault29::Guard>,
+    segmented: Option<segmented::Guard>,
     obd29: Option<obd29::Guard>,
     journal: String,
     extended: bool,
@@ -179,7 +182,7 @@ impl<T: Pipe> Link<'_, T> {
         if word(b, 4) & 0x8000 != 0 {
             return Err("Unexpected adapter reply outside the matching command".into());
         }
-        if let Some(guard) = self.fault29.as_mut() {
+        if let Some(guard) = self.segmented.as_mut() {
             guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
         }
         if let Some(guard) = self.obd29.as_mut() {
@@ -415,6 +418,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Parking(reference, _) => self.parking(reference)?,
             Mode::Body(reference, _) => self.body(reference)?,
             Mode::Heater(reference, _) => self.heater(reference)?,
+            Mode::Cal29(control) => self.read_cal29(&control)?,
             Mode::Fault29(control) => self.read_fault29(&control)?,
             Mode::Obd29(control) => self.read_obd29(&control)?,
             Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_) => {
@@ -600,7 +604,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         tx: Transmission::Idle,
         freeze: None,
         calibration: None,
-        fault29: None,
+        segmented: None,
         obd29: None,
         journal: String::new(),
         extended: false,
@@ -624,7 +628,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     };
     link.ds2 = mode.ds2_control().cloned();
     let emissions = match &mode {
-        Mode::Fault29(c) | Mode::Obd29(c) => Some(c.clone()),
+        Mode::Cal29(c) | Mode::Fault29(c) | Mode::Obd29(c) => Some(c.clone()),
         _ => None,
     };
     let mut result = emissions
@@ -670,6 +674,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 mod tests {
     mod address_tests;
     mod body_tests;
+    mod cal29_tests;
     mod calibration_tests;
     mod fault29_tests;
     mod filter_trace;

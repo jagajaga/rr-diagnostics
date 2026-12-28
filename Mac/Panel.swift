@@ -228,7 +228,7 @@ struct Desk: View {
         HStack {
           metric("Sources", s.counts.count)
           metric("Packets", a.packets.count)
-          if a.scanOutcome?.operation == "calibration" {
+          if a.isCalibrationRead {
             metric("Calibration IDs", a.calibrations.reduce(0) { $0 + $1.identifiers.count })
           } else if !s.raw && !s.counts.keys.allSatisfy({ $0.hasPrefix("DS2 ") || $0.hasPrefix("I-bus ") })
           {
@@ -280,7 +280,7 @@ struct Desk: View {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
             if let coverage = s.fault29Coverage { Fault29Evidence(coverage: coverage) }
-            if a.scanOutcome?.operation == "calibration" {
+            if a.isCalibrationRead {
               CalibrationEvidence(analysis: a, filter: filter)
             }
             if let memory = a.bodyMemory { BodyEvidence(s: s, memory: memory) }

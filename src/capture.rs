@@ -474,6 +474,7 @@ impl ScanOutcome {
                 | "obd"
                 | "obd29"
                 | "fault29"
+                | "cal29"
                 | "freeze"
                 | "calibration"
                 | "scan"
@@ -490,7 +491,7 @@ impl ScanOutcome {
                 && (self.missing_primary != 0
                     || self.missing_secondary != 0
                     || self.unanswered_windows > 8))
-            || ((survey || uds || self.operation == "fault29")
+            || ((survey || uds || matches!(self.operation.as_str(), "fault29" | "cal29"))
                 && (self.missing_primary != 0 || self.missing_secondary != 0))
         {
             return false;

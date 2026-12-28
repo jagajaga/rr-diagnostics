@@ -11,7 +11,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, obd29, fault29, scan, freeze, calibration, monitor, parking, heater, body
+  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, obd29, fault29, cal29, scan, freeze, calibration, monitor, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -31,6 +31,7 @@ enum AdapterAction: String, CaseIterable {
     case .obd: return "Read OBD identity"
     case .obd29: return "Read 29-bit emissions"
     case .fault29: return "Read 29-bit OBD faults"
+    case .cal29: return "Read 29-bit calibration IDs"
     case .scan: return "Scan OBD responses"
     case .freeze: return "Read OBD freeze frame"
     case .calibration: return "Read OBD calibration IDs"
@@ -50,7 +51,7 @@ enum AdapterAction: String, CaseIterable {
       ? "Media scan requires a 2010–12 L322. Earlier gateway addresses are unverified."
       : "Two-bus scan available for 2007–12 only."
   }
-  var usesExtendedObd: Bool { self == .obd29 || self == .fault29 }
+  var usesExtendedObd: Bool { self == .obd29 || self == .fault29 || self == .cal29 }
   var readsObd: Bool { self == .freeze || self == .calibration || usesExtendedObd }
   var usesSurveyControl: Bool { self == .identify || readsObd || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
@@ -118,6 +119,9 @@ enum AdapterAction: String, CaseIterable {
     case .monitor:
       return
         "Check 01 00, then poll advertised 01 PIDs 0C, 05, 0D, 04, 0B and 10 on 7DF. Up to 36 reads. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
+    case .cal29:
+      return
+        "Send up to five requests to 18DB33F1, up to 12 seconds each. Check 09 00 before and after advertised IDs (09 04) and verification numbers (09 06). Repeat 09 04 when used. Up to eight 18DAF1xx responders and 24 ISO-TP flow controls on 18DAxxF1. No VIN query or writes."
     case .calibration:
       return
         "Check support on 7DF (09 00). Read advertised calibration IDs (09 04) and verification numbers (09 06), then recheck supported IDs. Up to four response windows of 12 seconds each. ISO-TP flow control on 7E0 and 7E1 for 7E8 and 7E9. No writes."
@@ -198,7 +202,7 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { telemetry || address || calibration || obd29 || fault29 || !ds2.isEmpty }
+  var usesSharedTransport: Bool { telemetry || address || calibration || obd29 || fault29 || cal29 || !ds2.isEmpty }
   var scanAction: AdapterAction? {
     if !ds2.isEmpty {
       guard let action = AdapterAction(rawValue: ds2), action.usesDS2 else { return nil }
@@ -213,6 +217,7 @@ extension RelayRequest {
     if calibration { return .calibration }
     if obd29 { return .obd29 }
     if fault29 { return .fault29 }
+    if cal29 { return .cal29 }
     if telemetry { return .monitor }
     return nil
   }
@@ -961,6 +966,10 @@ struct TimelineShare: Identifiable {
       serial, control in
       fault29Capture(serial: serial, confirmed: true, control: control)
     },
+    runCal29: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
+      serial, control in
+      cal29Capture(serial: serial, confirmed: true, control: control)
+    },
     runIdentification: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
       vehicleSearch(serial: serial, confirmed: true, control: control)
@@ -1078,6 +1087,7 @@ struct TimelineShare: Identifiable {
           if action == .calibration { return responses(runCalibration(serial, survey)) }
           if action == .obd29 { return responses(runEmissions(serial, survey)) }
           if action == .fault29 { return responses(runFault29(serial, survey)) }
+          if action == .cal29 { return responses(runCal29(serial, survey)) }
           if action == .identify { return responses(runIdentification(serial, survey)) }
           if action == .address { return responses(runAddress(year, engine, serial, survey)) }
           let run = action == .inspection ? runInspection : action == .media ? runMedia : runSurvey
@@ -1148,7 +1158,7 @@ struct TimelineShare: Identifiable {
           page = .faults
         } else if action == .obd29 {
           page = result.samples.isEmpty ? .reader : .signals
-        } else if action == .calibration {
+        } else if action == .calibration || action == .cal29 {
           page = .reader
           if result.calibrations.isEmpty {
             notice = CalibrationSource.incomplete
@@ -1192,7 +1202,10 @@ struct TimelineShare: Identifiable {
           } else if action.readsObd || obdMonitor {
             refreshRequest()
             let valid: Bool
-            if action == .fault29 {
+            if action == .cal29 {
+              valid = serial == transportSerial && !result.calibrations.isEmpty
+                && cal29Log(log: savedLog)
+            } else if action == .fault29 {
               valid = serial == transportSerial && fault29Log(log: savedLog)
             } else if action == .obd29 {
               valid = serial == transportSerial && emissionsLog(log: savedLog)

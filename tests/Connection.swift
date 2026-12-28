@@ -77,7 +77,7 @@ func testConnection() throws {
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
-  freezeOnly: Bool = false, calibrationOnly: Bool = false, emissionsOnly: Bool = false, fault29Only: Bool = false, ds2Only: Bool = false,
+  freezeOnly: Bool = false, calibrationOnly: Bool = false, emissionsOnly: Bool = false, fault29Only: Bool = false, cal29Only: Bool = false, ds2Only: Bool = false,
   telemetryOnly: Bool = false, addressOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
@@ -167,6 +167,7 @@ func testConnection() throws {
     precondition(r.freeze == (action == "freeze"))
     precondition(r.calibration == (action == "calibration"))
     precondition(r.fault29 == (action == "fault29"))
+    precondition(r.cal29 == (action == "cal29"))
     precondition(r.obd29 == (action == "obd29"))
     precondition(r.ds2 == (["body", "heater", "parking"].contains(action) ? action : ""))
     precondition(r.telemetry == (action == "telemetry"))
@@ -637,10 +638,10 @@ func testConnection() throws {
     print("OBD · Mac telemetry review, stop, stale grants, partial logs, second approval and revocation passed")
     return
   }
-  if calibrationOnly || emissionsOnly || fault29Only {
-    let action: AdapterAction = fault29Only ? .fault29 : emissionsOnly ? .obd29 : .calibration
+  if calibrationOnly || emissionsOnly || fault29Only || cal29Only {
+    let action: AdapterAction = cal29Only ? .cal29 : fault29Only ? .fault29 : emissionsOnly ? .obd29 : .calibration
     let name = action.rawValue
-    let file = fault29Only ? "fault29.log" : emissionsOnly ? "obd29.log" : "obd-calibration.log"
+    let file = calibrationOnly ? "obd-calibration.log" : name + ".log"
     let blocked: @Sendable (Bool, SurveyControl) -> VehicleCapture = { _, _ in
       fatalError("Unauthorized emissions request")
     }
@@ -655,9 +656,12 @@ func testConnection() throws {
     func start(_ request: UInt64, _ runner: @escaping Read) {
       s.runAdapter(action, route: .hs11, serial: true, requestID: request, describeAdapter: { "" },
         runCalibration: calibrationOnly ? runner : blocked, runEmissions: emissionsOnly ? runner : blocked,
-        runFault29: fault29Only ? runner : blocked)
+        runFault29: fault29Only ? runner : blocked, runCal29: cal29Only ? runner : blocked)
     }
-    if fault29Only {
+    if cal29Only {
+      precondition(cal29Capture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
+      precondition(cal29Log(log: log) && !cal29Log(log: survey) && !calibrationLog(log: log))
+    } else if fault29Only {
       precondition(fault29Capture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
       precondition(fault29Log(log: log) && !fault29Log(log: survey) && !emissionsLog(log: log))
       let corrupt = log.replacingOccurrences(of: "210101", with: "220101")
@@ -670,13 +674,13 @@ func testConnection() throws {
       precondition(emissionsLog(log: log) && !emissionsLog(log: survey))
     } else {
       precondition(calibrationCapture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
-      precondition(calibrationLog(log: log) && !calibrationLog(log: survey))
+      precondition(calibrationLog(log: log) && !calibrationLog(log: survey) && !cal29Log(log: log))
     }
     s.adopt(analyze(log: log), rawMode: false, synthetic: true, sourceText: log)
     let prior = s.captureRevision
     s.transportSerial = true
     _ = call("request_session", ["action": name, "pid": 4], reject: true)
-    let wrong = ask(fault29Only ? "obd29" : "freeze")
+    let wrong = ask(cal29Only ? "calibration" : calibrationOnly ? "cal29" : fault29Only ? "obd29" : "freeze")
     start(wrong, blocked)
     precondition(!s.busy && !s.canShare)
     s.decline(wrong)
@@ -731,7 +735,11 @@ func testConnection() throws {
     waitFor("waiting")
     precondition(s.canShare && s.captureRevision != replacement && s.page == (fault29Only ? .faults : emissionsOnly ? .signals : .reader))
     precondition(s.activeSurvey == nil)
-    if fault29Only {
+    if cal29Only {
+      precondition(s.capture?.calibrations.count == 2 && s.capture?.scanOutcome?.operation == name)
+      precondition(s.diagnosticReport.contains("Mode 09 · 29-bit"))
+      precondition(s.diagnosticReport.contains("CALID  DEMO-GEARBOX · CVN  00001234"))
+    } else if fault29Only {
       let expected = "hs0 18DAF110 · Stored 3 · Pending 1 · Permanent 1\nhs0 18DAF118 · Stored 0 · Pending 0 · Permanent unavailable"
       precondition(s.capture?.faults.count == 5 && s.fault29Coverage == expected)
       precondition(s.capture?.faults.map(\.listTitle) == [
@@ -770,7 +778,7 @@ func testConnection() throws {
       precondition(samples.count == 7)
     } else {
       let rows = reply["calibrations"] as! [Object]
-      let source = rows.first { $0["source"] as? String == "hs0 7E9" }
+      let source = rows.first { $0["source"] as? String == (cal29Only ? "hs0 18DAF118" : "hs0 7E9") }
       precondition(rows.count == 2 && source?["cvns"] as? [String] == ["00001234"])
     }
     precondition(reply["fault_count"] as? Int == (fault29Only ? 5 : 0))

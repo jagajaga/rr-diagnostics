@@ -26,6 +26,8 @@ RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CODEX_VIEW=1 RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_ARCHIVE_FIXTURE="$PWD/tests/fixtures/archive.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_PARTS_FIXTURE="$PWD/tests/fixtures/parts.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CAL29_FIXTURE="$PWD/tests/fixtures/cal29.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CAL29_FIXTURE="$PWD/tests/fixtures/cal29.log" RR_CONFIGURATION_VIEW=factory "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CALIBRATION_FIXTURE="$PWD/tests/fixtures/obd-calibration.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_DS2_REQUEST=heater "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_DS2_REQUEST=parking "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -37,6 +39,7 @@ for screen in Session "Fault codes"; do
   RR_SCREEN="$screen" RR_FAULT29_FIXTURE="$PWD/tests/fixtures/fault29.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_OBD29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CAL29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CALIBRATION_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_OBD_FREEZE_FIXTURE="$PWD/tests/fixtures/obd-freeze.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -62,7 +65,7 @@ done
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-for operation in fault29 obd29 calibration media address inspection identify pin8 parking heater body timeline; do
+for operation in cal29 fault29 obd29 calibration media address inspection identify pin8 parking heater body timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package

@@ -483,18 +483,19 @@ private struct HeightReview: View {
   }
 }
 
+extension Analysis {
+  var factoryCandidates: [String] {
+    let parts = moduleParts.filter { !$0.conflict }.compactMap { $0.value }
+    return Array(Set(parts + calibrations.flatMap { $0.identifiers })).sorted()
+  }
+}
+
 private struct FactoryReview: View {
   @ObservedObject var s: Session
   @State private var vin = ""
   @State private var part = ""
   @State private var loading = false
   @State private var result: FactoryPackages?
-
-  var candidates: [String] {
-    guard let a = s.capture else { return [] }
-    let parts = a.moduleParts.filter { !$0.conflict }.compactMap { $0.value }
-    return Array(Set(parts + a.calibrations.flatMap { $0.identifiers })).sorted()
-  }
 
   var body: some View {
     ScrollView {
@@ -513,7 +514,7 @@ private struct FactoryReview: View {
           HStack {
             Text("Software number").frame(width: 115, alignment: .leading)
             TextField("Exact part or calibration ID, without .zip", text: $part)
-            if !candidates.isEmpty {
+            if let candidates = s.capture?.factoryCandidates, !candidates.isEmpty {
               Menu("From session") {
                 ForEach(candidates, id: \.self) { value in Button(value) { part = value } }
               }.fixedSize()

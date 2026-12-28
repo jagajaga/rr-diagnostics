@@ -160,7 +160,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     } else if a
         .scan_outcome
         .as_ref()
-        .is_some_and(|s| s.operation == "calibration")
+        .is_some_and(|s| matches!(s.operation.as_str(), "calibration" | "cal29"))
     {
         if a.calibrations.is_empty() {
             next.insert("No complete calibration result. Review the support masks, replies and identifier recheck before comparing software records.".into());

@@ -274,6 +274,20 @@ fn replay(log: &str, a: &Analysis) -> Result<Vec<CalibrationSource>, String> {
 pub(super) fn summarize(log: &str, a: &mut Analysis) {
     if a.scan_outcome
         .as_ref()
+        .is_some_and(|m| m.operation == "cal29")
+    {
+        if let Some(rows) = crate::wire::cal29::verify(log)
+            .filter(|_| !a.truncated && a.damaged == 0 && a.skipped == 0)
+        {
+            a.calibrations = rows;
+        } else {
+            a.events
+                .push("Incomplete or inconsistent 29-bit calibration inventory".into());
+        }
+        return;
+    }
+    if a.scan_outcome
+        .as_ref()
         .is_some_and(|m| m.operation == "calibration")
     {
         match replay(log, a) {
@@ -286,9 +300,11 @@ pub(super) fn summarize(log: &str, a: &mut Analysis) {
 }
 
 pub(crate) fn calibration_log(log: &str) -> bool {
-    log.len() <= CALIBRATION_LIMIT
-        && log.starts_with(super::SCAN_HEADER)
-        && !super::analyze(log.into()).calibrations.is_empty()
+    if log.len() > CALIBRATION_LIMIT || !log.starts_with(super::SCAN_HEADER) {
+        return false;
+    }
+    let a = super::analyze(log.into());
+    a.scan_outcome.is_some_and(|m| m.operation == "calibration") && !a.calibrations.is_empty()
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ Native SwiftUI diagnostics for Apple Silicon with a Rust capture reader, experim
 
 **No physical adapter or L322 has been validated.** CAN operations are for an isolated bench. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
 
-[Download the Apple Silicon build](https://github.com/jagajaga/rr-diagnostics/releases/latest) · [Connect an AI client](MCP.md) · [System coverage and sources](COVERAGE.md)
+[Download the Apple Silicon build](https://github.com/jagajaga/rr-diagnostics/releases/latest) · [Connect an AI client](MCP.md) · [System coverage and sources](COVERAGE.md) · [2008 TDV8 research guide](docs/2008-tdv8.md)
 
 ![RR Diagnostics showing a synthetic capture](docs/session.png)
 
@@ -73,6 +73,8 @@ In **Configuration → Factory files** enter a VIN or exact software number, or 
 See the [2008 TDV8 technical report](reports/L322%20live%20controls%20and%20verification.md) for what would verify these functions on the vehicle.
 
 ## Identify emissions software
+
+For extended CAN use **USB devices → Read 29-bit calibration IDs** on an isolated bench. This [Mode 09 read](TECHNICAL.md#29-bit-emissions-software) checks the source list and support masks again after reading calibration identifiers and verification numbers. Each [MCP request](docs/cal29-mcp.md) is approved separately. No VIN or software write is requested.
 
 On an isolated bench, **USB devices → Read OBD calibration IDs** asks which information each source supports. Review the request before starting it. **Session** and **Report** show the calibration identifiers (CALIDs) and verification numbers (CVNs) by response address. The app reads the identifiers again to check that they stayed the same. You can reopen a saved log with **Session → Open responses**. An [MCP request](MCP.md#request-obd-calibration-identifiers) needs separate approval to read and to share.
 

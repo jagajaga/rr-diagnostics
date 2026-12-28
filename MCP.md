@@ -71,6 +71,10 @@ Inspect the result in **Telemetry** and approve **Share snapshot** separately. A
 
 For saved logs, `analyze_capture` returns the same field. A null result means the sequence could not be established. A plausible sequence alone cannot prove vehicle identity, physical origin or a failed component.
 
+## Request 29-bit calibration identifiers
+
+Use `request_session` with `{"action":"cal29"}` for the [29-bit Mode 09 read](docs/cal29-mcp.md). A previous 11-bit grant cannot authorize this operation. Use the source and paired flag for each entry in `calibrations`.
+
 ## Request OBD calibration identifiers
 
 With **Ask in app** and the listener enabled, call `request_session` with `{"action":"calibration"}` on an isolated bench. Compare the code on the Mac and review the transport and read plan. The operator approves the new read first and decides separately whether to share the result. No SDD library is required. The client cannot choose a PID, address, command or transport.
@@ -312,7 +316,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, address, inspection, media, freeze, [obd29](#request-29-bit-emissions), [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, address, inspection, media, freeze, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

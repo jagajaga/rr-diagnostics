@@ -18,6 +18,7 @@ use std::{
 const LIMIT: usize = 8_388_608;
 const DS2_LIMIT: usize = 65_536;
 const OBD29_LIMIT: usize = 16_384;
+const CAL29_LIMIT: usize = 32_768;
 const FAULT29_LIMIT: usize = 131_072;
 // One fixed action byte and the four-byte review code. The app alone
 // selects the independent reference, address, profile and transport.
@@ -126,6 +127,7 @@ pub struct RelayRequest {
     pub calibration: bool,
     pub obd29: bool,
     pub fault29: bool,
+    pub cal29: bool,
     pub ds2: String,
     pub telemetry: bool,
     pub timeline: bool,
@@ -176,7 +178,7 @@ impl Peer {
             let measurement = match self.header[0] {
                 _ if ds2.is_some() => None,
                 b'C' | b'S' | b'B' | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E' | b'J'
-                | b'P' | b'T' => None,
+                | b'L' | b'P' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -203,6 +205,7 @@ impl Peer {
                 calibration: self.header[0] == b'K',
                 obd29: self.header[0] == b'E',
                 fault29: self.header[0] == b'J',
+                cal29: self.header[0] == b'L',
                 ds2: ds2.unwrap_or_default().into(),
                 telemetry: self.header[0] == b'P',
                 timeline: self.header[0] == b'T',
@@ -421,6 +424,13 @@ impl AppRelay {
         {
             return false;
         }
+        if request.cal29
+            && (!matches!(flags, 0 | 2)
+                || !(1..=CAL29_LIMIT).contains(&bytes.len())
+                || !std::str::from_utf8(&bytes).is_ok_and(|log| crate::cal29_log(log.to_owned())))
+        {
+            return false;
+        }
         if request.fault29
             && (!matches!(flags, 0 | 2)
                 || !(1..=FAULT29_LIMIT).contains(&bytes.len())
@@ -560,6 +570,7 @@ mod tests {
                     && !req.calibration
                     && !req.obd29
                     && !req.fault29
+                    && !req.cal29
                     && !req.telemetry
                     && req.measurement.is_none()
             );
@@ -601,6 +612,16 @@ mod tests {
     }
 
     #[test]
+    fn cal29_grant_requires_approval_and_complete_rechecked_read() {
+        check_emission_grant(
+            "cal29",
+            b"L1234",
+            include_str!("../tests/fixtures/cal29.log"),
+            CAL29_LIMIT,
+        );
+    }
+
+    #[test]
     fn fault29_grant_requires_approval_and_complete_rechecked_read() {
         check_emission_grant(
             "fault29",
@@ -635,6 +656,7 @@ mod tests {
             assert!(
                 req.obd29 == (name == "obd29")
                     && req.fault29 == (name == "fault29")
+                    && req.cal29 == (name == "cal29")
                     && !req.calibration
                     && !req.freeze
                     && !req.telemetry
@@ -665,7 +687,11 @@ mod tests {
                 log.replace("hs0", "ms0"),
                 log.replace(name, "obd"),
                 log.replace("18DAF110", "7E8"),
-                log.replacen("064100", "0641FF", 1),
+                log.replacen(
+                    if name == "cal29" { "064900" } else { "064100" },
+                    "0641FF",
+                    1,
+                ),
                 log.replace(r#""operator_stop":false"#, r#""operator_stop":true"#),
                 log.replace(
                     r#""cleanup_uncertain":false"#,
@@ -724,6 +750,7 @@ mod tests {
             req.calibration
                 && !req.obd29
                 && !req.fault29
+                && !req.cal29
                 && !req.freeze
                 && !req.telemetry
                 && !req.shared
@@ -743,6 +770,7 @@ mod tests {
         for invalid in [
             include_str!("../tests/fixtures/obd-freeze.log").to_owned(),
             include_str!("../tests/fixtures/obd-telemetry.log").to_owned(),
+            include_str!("../tests/fixtures/cal29.log").to_owned(),
             log.replace("calibration", "scan"),
             log.replace("7E9", "7EA"),
             log.replace(
@@ -795,6 +823,7 @@ mod tests {
                 && !req.calibration
                 && !req.obd29
                 && !req.fault29
+                && !req.cal29
                 && !req.telemetry
                 && !req.shared
                 && !req.timeline
@@ -877,6 +906,7 @@ mod tests {
                 && !req.calibration
                 && !req.obd29
                 && !req.fault29
+                && !req.cal29
                 && !req.telemetry
                 && !req.shared
                 && req.measurement.is_none()
@@ -935,6 +965,7 @@ mod tests {
                 && !req.calibration
                 && !req.obd29
                 && !req.fault29
+                && !req.cal29
                 && !req.timeline
                 && !req.survey
                 && !req.board

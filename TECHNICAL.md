@@ -210,6 +210,9 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Extended records | [One selected fault](docs/snapshots.md#extended-fault-records) on a survey route, VIN, 19 02 AF, 19 06 for that DTC and a fault recheck | Up to 192 bytes following the DTC status, candidate counters and adapter journal |
 | Record SDD measurement | One candidate route, VIN check and individual 22 reads for one to six identifiers | Up to 30 replies total and all eligible fields in the selected identifiers |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
+| Read 29-bit emissions | [Support and live values](docs/obd29.md) on raw 0501 to 18DB33F1 | Up to eight 18DAF1xx addresses, no flow control |
+| Read 29-bit OBD faults | [Stored, pending and permanent](docs/fault29.md) on raw 0501 to 18DB33F1 | Physical flow control for validated first frames only |
+| Read 29-bit calibration IDs | [Service 09](#29-bit-emissions-software) on raw 0501 to 18DB33F1 | Rechecked identifiers and support masks, no VIN query |
 | Read OBD calibration IDs | [Service 09](#obd-calibration-identifiers) on 0601 to 7DF. Support, advertised identifiers and verification numbers, ID recheck. | 7E8 and 7E9, up to four requests |
 | Read OBD freeze frame | [Service 02](#obd-freeze-frames) on 0601 to 7DF. Frame 00 only. | 7E8 and 7E9, up to nine requests |
 | Scan OBD responses | Same channel and destination, 09 0A, 03, 07, 0A, 01 05, 01 0C, 01 0D | 7E8 and 7E9, flow control on 7E0 and 7E1 |
@@ -283,6 +286,19 @@ The normal response window is 1.3 seconds. During `09 06`, a `7F 09 78` response
 Accept up to 16 records per type and source. Each identifier occupies 16 bytes of printable ASCII with optional trailing zero padding. Preserve spaces and all eight hexadecimal digits of each four-byte CVN. When both counts match, show the values together in reply order. Otherwise keep separate lists because an identifier can have several CVNs. A source address alone cannot identify a physical module or establish that a calibration is original.
 
 Both ends of the [MCP exchange](MCP.md#request-obd-calibration-identifiers) check the complete tagged recording, capped at 16,384 bytes. Individual untagged replies can still appear in the packet list. The [synthetic recording](tests/fixtures/obd-calibration.log) exercises Session and Report. The [software peer](src/wire/tests/calibration_tests.rs) also exercises interleaved frames, sequence wraparound, malformed inputs and a delayed response over a virtual Mac serial pair. No physical adapter or ECU was involved.
+
+### 29-bit emissions software
+
+This separate isolated bench read uses the [same Mode 09 identifier and CVN definitions](#obd-calibration-identifiers). The [network layer](src/wire/segmented.rs) follows the 29-bit addressing and flow-control layout from [ISO 15765-4:2005, tables 5 and 7](https://law.resource.org/pub/us/cfr/ibr/inc/iso/iso.15765-4.2005.pdf#page=19). The operator chooses this read explicitly. There is no automatic switch of protocol or fallback on silence.
+
+1. On HS-CAN at 500 kbit/s on pins 6/14, send `09 00` to 18DB33F1. Accept up to eight 18DAF1xx addresses, excluding F1 and FF. Record each support mask separately.
+2. Send `09 04` if advertised by any responder. Expect exactly the sources advertising 04. Repeat with `09 06` for the sources advertising 06. Keep support-only addresses separate. Stop if none advertises either type.
+3. For a valid segmented first frame, send a single physical Continue To Send on 18DAxxF1 to that source. Require its confirmation before accepting that source's consecutive frames. Other sources can still reply while a transmission is in progress. This bounds the operation at five functional requests and 24 physical flow controls.
+4. Repeat `09 04` when used. Require exact agreement including record order. Finish with `09 00` and require identical sources and masks. These checks cover what was reported during one operation. They cannot authenticate the controller, determine whether the firmware was modified or prove a file is safe to install.
+
+Only CVN requests can extend a 1.3-second window on a valid `7F 09 78`. Each responder has its own pending timer, with at most four extensions of up to five seconds each and a twelve-second cap on the window. After all expected replies resolve, preserve the original window and at least 100 ms to detect extra replies, subject to the cap. The [driver tests](src/wire/tests/cal29_tests.rs) include a delayed response on a Mac virtual serial port. A [full-capacity synthetic test](src/wire/cal29.rs) replays eight addresses with 16 IDs and 16 verification numbers each. No vehicle compatibility follows from these checks.
+
+The [MCP request](docs/cal29-mcp.md) uses a separate grant from the 11-bit operation. A clean recording up to 32,768 bytes must replay in full. Reports preserve each source and pair IDs with CVNs only where counts match. A software number chosen in **Configuration → Factory files** remains a private [catalogue search](docs/factory-packages.md).
 
 ### OBD freeze frames
 

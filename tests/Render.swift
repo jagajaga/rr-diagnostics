@@ -6,6 +6,11 @@ import SwiftUI
     testHeightSheet()
     testEventReview()
     testExtendedObdReview()
+    if CommandLine.arguments.contains("--cal29") {
+      try testCalibration(extended: true)
+      try testRelay(cal29Only: true)
+      return
+    }
     if CommandLine.arguments.contains("--fault29") {
       try testRelay(fault29Only: true)
       return
@@ -101,6 +106,8 @@ import SwiftUI
     try testRelay(ds2Only: true)
     try testCalibration()
     try testRelay(calibrationOnly: true)
+    try testCalibration(extended: true)
+    try testRelay(cal29Only: true)
     try testRelay(fault29Only: true)
     try testRelay(emissionsOnly: true)
     try testRelay(mediaOnly: true)
@@ -459,7 +466,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, fault29: false, ds2: "", telemetry: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, ds2: "", telemetry: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =
@@ -942,48 +949,68 @@ import SwiftUI
   print("UDS · archive, missing and unlisted snapshots, reports and approval isolation verified")
 }
 
-@MainActor private func testCalibration() throws {
+@MainActor private func testCalibration(extended: Bool = false) throws {
   let s = Session(loadLibrary: false)
-  let log = try String(contentsOfFile: "tests/fixtures/obd-calibration.log", encoding: .utf8)
+  let filename = extended ? "cal29.log" : "obd-calibration.log"
+  let log = try String(contentsOfFile: "tests/fixtures/\(filename)", encoding: .utf8)
+  let srcA = extended ? "hs0 18DAF110" : "hs0 7E8"
+  let srcB = extended ? "hs0 18DAF118" : "hs0 7E9"
+  let operation = extended ? "cal29" : "calibration"
   let analysis = inspectLog(log: log, raw: false)
   s.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
-  precondition(calibrationLog(log: log) && analysis.scanOutcome?.operation == "calibration")
+  precondition(cal29Log(log: log) == extended && calibrationLog(log: log) != extended)
+  precondition(analysis.isCalibrationRead && analysis.scanOutcome?.operation == operation)
+  precondition(analysis.factoryCandidates == ["DEMO-ENGINE-A", "DEMO-ENGINE-B", "DEMO-GEARBOX"])
   precondition(analysis.calibrations.count == 2 && analysis.obdFrames.isEmpty && analysis.faults.isEmpty)
   let sources = Dictionary(uniqueKeysWithValues: analysis.calibrations.map { ($0.source, $0) })
-  let first = sources["hs0 7E8"]!
+  let first = sources[srcA]!
   precondition(first.mask == "14000000" && first.calibrationPairs.count == 2)
   precondition(first.calibrationPairs.map { $0.id } == ["DEMO-ENGINE-A", "DEMO-ENGINE-B"])
   precondition(first.calibrationPairs.map { $0.cvn } == ["12345678", "ABCDEF01"])
-  precondition(sources["hs0 7E9"]?.calibrationPairs.first?.cvn == "00001234")
+  precondition(sources[srcB]?.calibrationPairs.first?.cvn == "00001234")
   let report = s.diagnosticReport
+  precondition(report.contains(extended ? "Mode 09 · 29-bit" : "Mode 09 · 11-bit"))
+  precondition(report.contains(srcA) && report.contains(srcB))
   precondition(report.contains("CALID  DEMO-ENGINE-B · CVN  ABCDEF01"))
   precondition(report.contains("CALID  DEMO-GEARBOX · CVN  00001234"))
   precondition(report.contains(CalibrationSource.scope) && !report.contains("No confirmed pairing"))
   let multiple = log.replacingOccurrences(
-    of: "0749060100001234", with: "100B490602000012\n(5.016000) hs0 7E9#21340000CAFE0000")
+    of: "0749060100001234", with: "100B490602000012\n(5.016000) \(srcB)#21340000CAFE0000")
   let unpaired = analyze(log: multiple)
   s.adopt(unpaired, rawMode: false, synthetic: true, sourceText: multiple)
-  let second = unpaired.calibrations.first { $0.source == "hs0 7E9" }!
+  let second = unpaired.calibrations.first { $0.source == srcB }!
   precondition(second.calibrationPairs.isEmpty && second.unpairedLines.count == 4)
   precondition(second.unpairedLines.last == "CVN  0000CAFE")
   precondition(s.diagnosticReport.contains("No confirmed pairing"))
   precondition(!s.diagnosticReport.contains("CALID  DEMO-GEARBOX · CVN"))
-  let action = AdapterAction.calibration
+  let action: AdapterAction = extended ? .cal29 : .calibration
   precondition(action.usesSurveyControl && action.replacesSession && !action.selectable)
-  precondition(!action.scansModules && action.operation(.ms29) == "calibration")
-  let review = s.adapterReview(action, route: .ms29)
-  for token in ["7DF", "09 00", "09 04", "09 06", "7E8", "7E9", "HS · 11-bit", "6 and 14", "No writes"] {
-    precondition(review.warning.contains(token))
+  precondition(!action.scansModules && action.readsObd && action.usesExtendedObd == extended)
+  let addresses = extended
+    ? ["18DB33F1", "18DAF1xx", "18DAxxF1", "HS · 29-bit", "Repeat 09 04", "No VIN query or writes"]
+    : ["7DF", "7E8", "7E9", "HS · 11-bit", "No writes"]
+  for route in CanRoute.allCases {
+    precondition(action.operation(route) == operation)
+    s.transportSerial = false
+    let direct = s.adapterReview(action, route: route)
+    s.transportSerial = true
+    let serial = s.adapterReview(action, route: route)
+    precondition(direct != serial && !direct.serial && serial.serial)
+    for info in [direct, serial] {
+      for token in addresses + ["09 00", "09 04", "09 06", "500 kbit/s", "6 and 14", "Isolated"] {
+        precondition(info.warning.contains(token), token)
+      }
+      precondition(!info.warning.contains(extended ? "7DF" : "18DB33F1"))
+    }
   }
-  s.transportSerial.toggle()
-  precondition(review != s.adapterReview(action, route: .ms29))
   let partial = log.split(separator: "\n").dropLast().joined(separator: "\n") + "\n"
   s.adopt(analyze(log: partial), rawMode: false, synthetic: true, sourceText: partial)
   precondition(s.capture?.calibrations.isEmpty == true && s.diagnosticReport.contains(CalibrationSource.incomplete))
+  precondition(s.capture?.factoryCandidates.isEmpty == true)
   precondition(!s.diagnosticReport.contains("CALID  DEMO-ENGINE-B · CVN  ABCDEF01"))
   s.discardCapture()
   precondition(s.diagnosticReport.isEmpty)
-  print("OBD · calibration pairs, independent lists, reports and adapter review verified")
+  print("\(operation) · calibration pairs, independent lists, reports and adapter review verified")
 }
 
 @MainActor private func testObdFrame() throws {

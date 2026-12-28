@@ -852,7 +852,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer.settimeout(3)
         expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "telemetry": b"P",
-                    "calibration": b"K", "obd29": b"E", "fault29": b"J", "timeline": b"T", "heater": b"H", "parking": b"R",
+                    "calibration": b"K", "obd29": b"E", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
@@ -1107,92 +1107,99 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     # FAULT29 end
 
     # OBD calibration start
-    calibration_path = Path("tests/fixtures/obd-calibration.log")
-    calibration = calibration_path.read_bytes()
-    changed_id = calibration.replace(b"22452D4100000044", b"22452D4300000044", 1)
-    assert changed_id != calibration
+    for operation, filename, other, engine, gearbox, limit in [
+        ("calibration", "obd-calibration.log", "cal29.log", "hs0 7E8", "hs0 7E9", 16384),
+        ("cal29", "cal29.log", "obd-calibration.log", "hs0 18DAF110", "hs0 18DAF118", 32768),
+    ]:
+        calibration_path = Path("tests/fixtures") / filename
+        calibration = calibration_path.read_bytes()
+        changed_id = calibration.replace(b"22452D4100000044", b"22452D4300000044", 1)
+        assert changed_id != calibration
 
-    def check_calibrations(report):
-        assert report["scan_outcome"]["operation"] == "calibration"
-        assert not report["channels_count_min_max"] and not report["obd_telemetry"]
-        assert report["fault_count"] == report["obd_frame_count"] == 0
-        assert report["freeze_frame_count"] == report["module_part_count"] == 0
-        assert len(report["calibrations"]) == 2
-        rows = {r["source"]: r for r in report["calibrations"]}
-        assert all(r["mask"] == "14000000" and r["paired"] for r in rows.values())
-        assert rows["hs0 7E8"]["identifiers"] == ["DEMO-ENGINE-A", "DEMO-ENGINE-B"]
-        assert rows["hs0 7E8"]["cvns"] == ["12345678", "ABCDEF01"]
-        assert rows["hs0 7E9"]["identifiers"] == ["DEMO-GEARBOX"]
-        assert rows["hs0 7E9"]["cvns"] == ["00001234"]
-        assert "authenticity" in report["calibration_limits"]
-        assert any("Mode 09" in line for line in report["next_checks"])
+        def check_calibrations(report):
+            assert report["scan_outcome"]["operation"] == operation
+            assert not report["channels_count_min_max"] and not report["obd_telemetry"]
+            assert report["fault_count"] == report["obd_frame_count"] == 0
+            assert report["freeze_frame_count"] == report["module_part_count"] == 0
+            assert len(report["calibrations"]) == 2
+            rows = {r["source"]: r for r in report["calibrations"]}
+            assert all(r["mask"] == "14000000" and r["paired"] for r in rows.values())
+            assert rows[engine]["identifiers"] == ["DEMO-ENGINE-A", "DEMO-ENGINE-B"]
+            assert rows[engine]["cvns"] == ["12345678", "ABCDEF01"]
+            assert rows[gearbox]["identifiers"] == ["DEMO-GEARBOX"]
+            assert rows[gearbox]["cvns"] == ["00001234"]
+            assert "authenticity" in report["calibration_limits"]
+            assert any("Mode 09" in line for line in report["next_checks"])
 
-    with subprocess.Popen([helper, "--capture", str(calibration_path)], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True) as proc:
-        initialize_board()
-        rejected("request_session", action="calibration")
-        check_calibrations(json.loads(call("diagnose_session")))
-        check_calibrations(json.loads(call("analyze_capture", log=calibration.decode())))
-        assert not json.loads(call("analyze_capture", log=changed_id.decode()))["calibrations"]
-        # Two verification numbers and one ID from 7E9 must stay independent.
-        unequal = calibration.replace(b"0749060100001234",
-            b"100B490602000012\n(5.016000) hs0 7E9#21340000CAFE0000")
-        report = json.loads(call("analyze_capture", log=unequal.decode()))
-        rows = {r["source"]: r for r in report["calibrations"]}
-        assert rows["hs0 7E8"]["paired"] and not rows["hs0 7E9"]["paired"]
-        assert rows["hs0 7E9"]["identifiers"] == ["DEMO-GEARBOX"]
-        assert rows["hs0 7E9"]["cvns"] == ["00001234", "0000CAFE"]
-        assert any("unpaired" in line for line in report["next_checks"])
+        with subprocess.Popen([helper, "--capture", str(calibration_path)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as proc:
+            initialize_board()
+            rejected("request_session", action=operation)
+            check_calibrations(json.loads(call("diagnose_session")))
+            check_calibrations(json.loads(call("analyze_capture", log=calibration.decode())))
+            assert not json.loads(call("analyze_capture", log=changed_id.decode()))["calibrations"]
+            # Two verification numbers and one ID from one source must stay independent.
+            unequal = calibration.replace(b"0749060100001234",
+                f"100B490602000012\n(5.016000) {gearbox}#21340000CAFE0000".encode())
+            report = json.loads(call("analyze_capture", log=unequal.decode()))
+            rows = {r["source"]: r for r in report["calibrations"]}
+            assert rows[engine]["paired"] and not rows[gearbox]["paired"]
+            assert rows[gearbox]["identifiers"] == ["DEMO-GEARBOX"]
+            assert rows[gearbox]["cvns"] == ["00001234", "0000CAFE"]
+            assert any("unpaired" in line for line in report["next_checks"])
 
-    with launch_board_helper() as proc:
-        initialize_board()
-        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
-        assert "calibration" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
-        for extra in [dict(pid=6), dict(address=0x7DF), dict(raw=True), dict(confirmed=True),
-                      dict(command="write"), dict(serial=True), dict(path=str(calibration_path))]:
-            rejected("request_session", action="calibration", **extra)
-        wait_board("idle")
-        with ask_board("calibration"):
-            assert "No operator-selected log" in call("diagnose_session")
-        wait_board("closed")
-        for flags in [2, 0]:
-            with ask_board("calibration") as peer:
-                rejected("request_session", action="current")
-                rejected("inspect_packets", offset=0)
-                reply_board(peer, calibration, flags)
-                state = wait_board("ready", capture=True)
-                assert state["action"] == "calibration" and state["synthetic"] == bool(flags & 2)
-                report = json.loads(call("diagnose_session"))
-                assert report["app_session"] == state and not report["raw_can"]
-                check_calibrations(report)
-                rejected("request_session", action="telemetry")
-                if flags == 2:
-                    release_board()
-                    assert peer.recv(1) == b""
-            wait_board("idle" if flags == 2 else "closed")
-            assert "No operator-selected log" in call("diagnose_session")
-        for flags, body in [
-            (1, calibration), (3, calibration), (0, b"\xff"), (2, changed_id),
-            (0, Path("tests/fixtures/obd-freeze.log").read_bytes()),
-            (0, Path("tests/fixtures/obd-telemetry.log").read_bytes()),
-            (0, calibration.replace(b"calibration", b"scan")),
-            (0, calibration.replace(b"hs0", b"ms0")),
-            (2, calibration.replace(b"490014000000", b"490010000000", 1)),
-            (0, calibration.replace(b'"incomplete":false', b'"incomplete":true')),
-            (2, calibration.replace(b'"cleanup_uncertain":false', b'"cleanup_uncertain":true')),
-            (0, calibration + b"(9) hs0 7E8#04410C0C80\n"),
-        ]:
-            with ask_board("calibration") as peer:
-                reply_board(peer, body, flags)
-                wait_board("closed")
-        with ask_board("calibration") as peer:
-            peer.sendall(bytes([0]) + (16385).to_bytes(4, "big"))
+        with launch_board_helper() as proc:
+            initialize_board()
+            tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+            assert operation in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+            for extra in [dict(pid=6), dict(address=0x7DF), dict(raw=True), dict(confirmed=True),
+                          dict(command="write"), dict(serial=True), dict(path=str(calibration_path))]:
+                rejected("request_session", action=operation, **extra)
+            wait_board("idle")
+            with ask_board(operation):
+                assert "No operator-selected log" in call("diagnose_session")
             wait_board("closed")
-        for action in ["freeze", "telemetry", "survey"]:
-            with ask_board(action) as peer:
-                reply_board(peer, calibration, 2)
+            for grant, flags in [(operation, 2), (operation, 0), ("current", 2)]:
+                with ask_board(grant) as peer:
+                    rejected("request_session", action="current")
+                    rejected("inspect_packets", offset=0)
+                    reply_board(peer, calibration, flags)
+                    state = wait_board("ready", capture=True)
+                    assert state["action"] == grant and state["synthetic"] == bool(flags & 2)
+                    report = json.loads(call("diagnose_session"))
+                    assert report["app_session"] == state and not report["raw_can"]
+                    check_calibrations(report)
+                    rejected("request_session", action="telemetry")
+                    if flags == 2:
+                        release_board()
+                        assert peer.recv(1) == b""
+                wait_board("idle" if flags == 2 else "closed")
+                assert "No operator-selected log" in call("diagnose_session")
+            for flags, body in [
+                (0, (calibration_path.parent / other).read_bytes()),
+                (0, Path("tests/fixtures/fault29.log").read_bytes()),
+                (0, Path("tests/fixtures/obd29.log").read_bytes()),
+                (1, calibration), (3, calibration), (0, b"\xff"), (2, changed_id),
+                (0, Path("tests/fixtures/obd-freeze.log").read_bytes()),
+                (0, Path("tests/fixtures/obd-telemetry.log").read_bytes()),
+                (0, calibration.replace(operation.encode(), b"scan")),
+                (0, calibration.replace(b"hs0", b"ms0")),
+                (2, calibration.replace(b"490014000000", b"490010000000", 1)),
+                (0, calibration.replace(b'"incomplete":false', b'"incomplete":true')),
+                (2, calibration.replace(b'"cleanup_uncertain":false', b'"cleanup_uncertain":true')),
+                (0, calibration + b"(9) hs0 7E8#04410C0C80\n"),
+            ]:
+                with ask_board(operation) as peer:
+                    reply_board(peer, body, flags)
+                    wait_board("closed")
+            with ask_board(operation) as peer:
+                peer.sendall(bytes([0]) + (limit+1).to_bytes(4, "big"))
                 wait_board("closed")
-    print("MCP calibration support masks, pairing, identifier recheck, scope and release passed")
+            for action in ["freeze", "telemetry", "survey", "fault29", "obd29"]:
+                with ask_board(action) as peer:
+                    reply_board(peer, calibration, 2)
+                    wait_board("closed")
+    print("MCP calibration support masks for 11 and 29 bits, pairing, identifier recheck, scope and release passed")
     # OBD calibration end
 
     # OBD freeze start
@@ -1752,7 +1759,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "obd29", "fault29",
+        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "obd29", "fault29", "cal29",
                        "telemetry", "timeline", "heater", "parking", "body"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)

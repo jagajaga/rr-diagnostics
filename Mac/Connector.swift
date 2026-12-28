@@ -200,7 +200,7 @@ struct ConnectionApproval: Identifiable {
     case .address: return "Address scan"
     case .inspection: return "Detailed scan"
     case .media: return "Media scan"
-    case .freeze, .calibration, .obd29, .fault29, .monitor, .heater, .parking, .body: return scan.label
+    case .freeze, .calibration, .obd29, .fault29, .cal29, .monitor, .heater, .parking, .body: return scan.label
     default: return "Start test scan"
     }
   }
@@ -441,7 +441,9 @@ private struct AppRequests: View {
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
-            if r.fault29 {
+            if r.cal29 {
+              Text("Reading 29-bit calibration IDs…")
+            } else if r.fault29 {
               Text("Reading 29-bit OBD faults…")
             } else if r.obd29 {
               Text("Reading 29-bit emissions…")
