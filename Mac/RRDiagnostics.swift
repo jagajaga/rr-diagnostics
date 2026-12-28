@@ -190,7 +190,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, telemetry: false, timeline: false,
+            media: false, freeze: false, calibration: false, ds2: "", telemetry: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
@@ -443,6 +443,7 @@ import SwiftUI
         try? FileManager.default.removeItem(at: requestHome)
       }
     }
+    let ds2 = ProcessInfo.processInfo.environment["RR_DS2_REQUEST"] ?? ""
     let calibration = ProcessInfo.processInfo.environment["RR_CALIBRATION_REQUEST"] == "1"
     let freeze = ProcessInfo.processInfo.environment["RR_FREEZE_REQUEST"] == "1"
     let telemetry = ProcessInfo.processInfo.environment["RR_TELEMETRY_REQUEST"] == "1"
@@ -452,7 +453,7 @@ import SwiftUI
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || telemetry || timeline || timelineIdle {
+    if !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || telemetry || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -461,8 +462,21 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !address && !media && !freeze && !calibration && !telemetry && !timeline, vinSearch: search,
-        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !telemetry && !timeline, vinSearch: search,
+        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, ds2: ds2, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
+      if !ds2.isEmpty {
+        guard let action = session.request?.scanAction, action.usesDS2,
+          ConnectionApproval.ds2(in: session) == nil else { exit(1) }
+        if let file = ProcessInfo.processInfo.environment["RR_DS2_REFERENCE"] {
+          let path = URL(fileURLWithPath: file)
+          let log = try Session.captureText(path)
+          session.adopt(inspectLog(log: log, raw: false), rawMode: false, url: path, sourceText: log)
+          guard let review = ConnectionApproval.ds2(in: session), review.scan == action,
+            review.currentScan(in: session, serial: false) == action,
+            review.detail.contains("Expected ID reply"), review.detail.contains("Permitted reads")
+          else { exit(1) }
+        }
+      }
       if timelineIdle { session.request = nil }
       if timeline {
         session.timelineSeconds = 180
@@ -480,7 +494,8 @@ import SwiftUI
       if calibration, session.request?.scanAction != .calibration { exit(1) }
       if freeze, session.request?.scanAction != .freeze { exit(1) }
       if telemetry, session.request?.scanAction != .monitor { exit(1) }
-      print(timelineIdle ? "Dual CAN · local client prompt"
+      print(!ds2.isEmpty ? "DS2 · pending " + ds2 + " request without a capture grant"
+                   : timelineIdle ? "Dual CAN · local client prompt"
                    : telemetry ? "OBD · pending telemetry request without a capture grant"
                    : calibration ? "OBD · pending calibration read without a capture grant"
                    : freeze ? "OBD · pending freeze frame request without a capture grant"

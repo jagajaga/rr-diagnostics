@@ -208,7 +208,9 @@ impl Pipe for Peer {
                 r[last - 1] ^= 1;
                 r[last] ^= 1;
             }
-            (0, "stop after identity") | (2, "stop during read") => self.control.stop(),
+            (0, "stop after identity") | (2, "stop during read") | (3, "stop on last record") => {
+                self.control.stop()
+            }
             (1, "negative") => r = frame(&[0xb1]),
             (1, "silent") => r.clear(),
             (1, "wrong address") => {
@@ -244,6 +246,13 @@ impl Pipe for Peer {
 fn accepted(script: Script, reference: &str, fault: &'static str) -> crate::Analysis {
     let mut p = Peer::new(script, fault);
     let result = p.run(reference);
+    assert!(crate::ds2_result_matches(
+        reference.into(),
+        result.1.clone(),
+        "body".into(),
+        2008,
+        ENGINE.into()
+    ));
     p.check(result)
 }
 
@@ -348,6 +357,7 @@ fn body_aborts_on_adapter_identity_or_power_failure_without_retries() {
         ("duplicate", 3),
         ("two echoes", 3),
         ("stop during read", 3),
+        ("stop on last record", 4),
         ("repeat identity", 3),
         ("close", 4),
     ] {

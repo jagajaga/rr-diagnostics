@@ -124,6 +124,23 @@ fn capture(tape: &[Bulk]) -> Vec<u8> {
     file
 }
 
+// Exercise the boundary between the USB importer and the Mac approval
+// checks with synthetic input only. No file is written or sent to a device.
+fn check_ds2_export(reference: &str, action: &str) {
+    assert!(!crate::ds2_recording(reference, action));
+    let log = reference.replace("reference", "recording");
+    assert!(crate::ds2_result_matches(
+        reference.into(),
+        log.clone(),
+        action.into(),
+        2008,
+        ENGINE.into()
+    ));
+    for other in ["parking", "heater", "body"] {
+        assert_eq!(crate::ds2_recording(&log, other), other == action);
+    }
+}
+
 fn check_body(file: Vec<u8>) {
     let r = inspect_usb_trace(file, "BPM".into(), VIN.into());
     assert!(r.ds2, "{}", r.summary);
@@ -133,6 +150,7 @@ fn check_body(file: Vec<u8>) {
     assert_eq!(h["vin"], VIN);
     assert_eq!(h["module"], "BPM");
     assert_eq!(h["pin"], 8);
+    check_ds2_export(&log, "body");
     let expected = crate::body_review(log.clone(), 2008, ENGINE.into()).unwrap();
     assert_eq!(r.review.as_deref(), Some(expected.as_str()));
     let a = crate::analyze(log);
@@ -309,6 +327,7 @@ fn trace_export_uses_the_specific_parking_or_heater_method() {
         close(&mut t);
         let result = inspect_usb_trace(capture(&t), name.into(), VIN.into());
         let reference = result.reference.expect(&result.summary);
+        check_ds2_export(&reference, if name == "PAM" { "parking" } else { "heater" });
         let review = if name == "PAM" {
             crate::gateway_review(reference, 2008, ENGINE.into())
         } else {

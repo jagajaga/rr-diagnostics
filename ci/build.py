@@ -25,6 +25,7 @@ for command in [
     ["cargo", "test", "--locked", "--lib", "wire::measurement::"],
     ["cargo", "test", "--locked", "--lib", "capture::calibration::"],
     ["cargo", "test", "--locked", "--lib", "wire::tests::calibration_tests::serial_stream", "--", "--ignored", "--exact"],
+    ["cargo", "test", "--locked", "--lib", "capture::ds2_result::"],
     ["cargo", "test", "--locked", "--lib", "capture::heater_"],
     ["cargo", "test", "--locked", "--lib", "--features", "mcp", "bridge::"],
     ["cargo", "test", "--locked", "--lib", "sdd::"],

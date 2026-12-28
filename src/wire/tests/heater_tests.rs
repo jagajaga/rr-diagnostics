@@ -63,7 +63,9 @@ impl Pipe for Peer {
         let mut done = hex("1400f251000001030a000b0001000000060100001c0a5c00");
         done[10..12].copy_from_slice(&b[10..12]);
         match (i, fault) {
-            (0, "stop after id") | (2, "stop after record") => self.control.stop(),
+            (0, "stop after id") | (2, "stop after record") | (3, "stop on last record") => {
+                self.control.stop()
+            }
             (2, "stale") => done[10] = 0,
             (2, "failure") => done[16] = 1,
             (2, "missing") => done.clear(),
@@ -152,6 +154,39 @@ fn run(fault: &'static str, max_records: u8, count: u8) -> (String, String, Fake
     (note, log, peer.fake)
 }
 
+// This independent synthetic reference has the approved identity and upper
+// bound, but its numbered entries deliberately differ from the peer's.
+fn trace(limit: u8) -> String {
+    let mut s = include_str!("../../../tests/fixtures/ahcm.jsonl")
+        .lines()
+        .next()
+        .unwrap()
+        .replace("synthetic", "reference");
+    let mut add = |step: u8, tx: Vec<u8>, rx: Vec<u8>| {
+        for (dir, data, t) in [("tx", tx, step as f64), ("rx", rx, step as f64 + 0.05)] {
+            s.push('\n');
+            s.push_str(
+                &serde_json::json!({"t":t, "dir":dir, "data":crate::gateway::hex(&data)})
+                    .to_string(),
+            );
+        }
+    };
+    add(0, frame(vec![NODE, 4, 0]), identity());
+    add(
+        1,
+        frame(vec![NODE, 5, 4, 0]),
+        frame(vec![NODE, 5, 0xa0, limit]),
+    );
+    for i in 1..=limit {
+        add(
+            i + 1,
+            frame(vec![NODE, 5, 4, i]),
+            frame(vec![NODE, 8, 0xa0, limit, i, 4, 0]),
+        );
+    }
+    s
+}
+
 #[test]
 fn reads_only_the_current_count_up_to_the_demonstrated_limit() {
     for (limit, count) in [(0, 0), (2, 0), (2, 1), (2, 2), (8, 8)] {
@@ -162,6 +197,13 @@ fn reads_only_the_current_count_up_to_the_demonstrated_limit() {
             assert_eq!(peer.reads.len(), usize::from(count) + 2);
             assert!(log.contains("recording") && log.contains("AHCM"));
             assert!(Reference::load(&log, 2008, "3.6 TDV8").is_err());
+            assert!(crate::ds2_result_matches(
+                trace(limit),
+                log.clone(),
+                "heater".into(),
+                2008,
+                "3.6 TDV8".into()
+            ));
             let a = crate::inspect_log(log, false);
             assert!(a.vins.is_empty() && a.faults.is_empty() && a.uds_sources.is_empty());
             assert_eq!(a.heater_faults.len(), usize::from(count));
@@ -214,6 +256,7 @@ fn no_retries_or_partial_diagnoses() {
         ("missing", 3),
         ("duplicate ack", 3),
         ("stop after record", 3),
+        ("stop on last record", 4),
         ("repeated record", 4),
     ] {
         let (note, log, peer) = run(fault, 2, 2);

@@ -55,7 +55,10 @@ pub(crate) fn response<'a>(req: &[u8], data: &'a [u8]) -> Result<&'a [u8], Strin
 
 impl Reference {
     pub(crate) fn load(log: &str, year: u16, engine: &str) -> Result<Self, String> {
-        let (r, _, origin) = parse(log)?;
+        let (r, blocks, origin) = parse(log)?;
+        if blocks.contains(&r.identity) {
+            return Err("Ambiguous parking-aid identification reply.".into());
+        }
         let p = crate::identify(r.vin.clone()).ok_or("Unknown VIN")?;
         if p.year != year || p.engine != engine || origin != "reference" {
             return Err(
@@ -71,8 +74,10 @@ impl Reference {
             .collect::<Vec<_>>()
             .join("  ");
         format!(
-            "VIN {} (file label) · DS2 {:02X} · identification and two fault blocks\n{requests}",
-            self.vin, self.node
+            "PAM · VIN {} (file label) · DS2 {:02X} · identification and two fault blocks\nExpected ID reply {}\nPermitted reads {requests}",
+            self.vin,
+            self.node,
+            hex(&self.identity)
         )
     }
 }
@@ -143,6 +148,17 @@ fn parse(log: &str) -> Result<(Reference, Vec<Vec<u8>>, String), String> {
         h.origin,
     ))
 }
+pub(crate) fn recorded(log: &str, expected: Option<&Reference>) -> bool {
+    let Ok((result, blocks, origin)) = parse(log) else {
+        return false;
+    };
+    origin == "recording"
+        && !blocks.contains(&result.identity)
+        && expected.is_none_or(|r| {
+            r.node == result.node && r.vin == result.vin && r.identity == result.identity
+        })
+}
+
 #[uniffi::export]
 pub fn gateway_review(log: String, year: u16, engine: String) -> Option<String> {
     Reference::load(&log, year, &engine)

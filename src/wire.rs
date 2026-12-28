@@ -50,7 +50,7 @@ pub(crate) enum Mode {
     VinSearch(std::sync::Arc<SurveyControl>),
     CheckPin8,
     Timeline(Box<timeline::Recorder>),
-    Parking(crate::gateway::Reference),
+    Parking(crate::gateway::Reference, std::sync::Arc<SurveyControl>),
     Body(
         crate::capture::body_ds2::Reference,
         std::sync::Arc<SurveyControl>,
@@ -84,6 +84,15 @@ pub(crate) enum Mode {
         Vec<u32>,
         std::sync::Arc<MonitorControl>,
     ),
+}
+
+impl Mode {
+    pub(crate) fn ds2_control(&self) -> Option<&std::sync::Arc<SurveyControl>> {
+        match self {
+            Self::Parking(_, c) | Self::Heater(_, c) | Self::Body(_, c) => Some(c),
+            _ => None,
+        }
+    }
 }
 
 fn word(b: &[u8], i: usize) -> u16 {
@@ -126,6 +135,7 @@ struct Link<'a, T: Pipe> {
     discovering: bool,
     inbox: jlr::Inbox,
     line: pin8::Line,
+    ds2: Option<std::sync::Arc<SurveyControl>>,
     recorder: Option<Box<timeline::Recorder>>,
     previous_channel: Option<(u16, Vec<u32>)>,
 }
@@ -269,6 +279,16 @@ impl<T: Pipe> Link<'_, T> {
         let mut buffered = self.rx.len();
         self.seq = self.seq % 255 + 1;
         let seq = self.seq;
+        if let Some(control) = &self.ds2 {
+            control.check()?;
+        }
+        // Only attempt cleanup for an open we actually tried to send.
+        // An error during send still leaves device state uncertain.
+        match (node, op) {
+            (DEVICE, 3) => self.opened = true,
+            (pin8::LINE, 6) => self.channel = Some(node),
+            _ => {}
+        }
         self.pipe.send(&request(node, op, seq, data))?;
         let deadline = Instant::now() + NORMAL;
         while let Some(b) = self.next(deadline)? {
@@ -351,7 +371,6 @@ impl<T: Pipe> Link<'_, T> {
         if state == 2 {
             self.command(DEVICE, 0x103, &[])?;
         }
-        self.opened = true;
         self.command(DEVICE, 3, &[])?;
         let b = self.command(DEVICE, 0x109, &[])?;
         if b.len() != 180 || b[20] != kind || b[21] != 1 || long(&b, 36) != fw {
@@ -380,9 +399,9 @@ impl<T: Pipe> Link<'_, T> {
                 self.survey(year, &engine, &control, Scan::Inspection)?
             }
             Mode::Identify | Mode::CheckPin8 => unreachable!(),
-            Mode::Parking(reference) => self.parking(reference)?,
-            Mode::Body(reference, control) => self.body(reference, &control)?,
-            Mode::Heater(reference, control) => self.heater(reference, &control)?,
+            Mode::Parking(reference, _) => self.parking(reference)?,
+            Mode::Body(reference, _) => self.body(reference)?,
+            Mode::Heater(reference, _) => self.heater(reference)?,
             Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_) => {
                 if matches!(mode, Mode::Freeze(_)) {
                     self.freeze = Some(freeze::Window::Idle);
@@ -571,6 +590,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         discovering: false,
         inbox: jlr::Inbox::default(),
         line: pin8::Line::default(),
+        ds2: None,
         recorder: None,
         previous_channel: None,
     }
@@ -580,13 +600,20 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     let mut link = link(io);
     let identity_only = matches!(mode, Mode::Identify | Mode::CheckPin8);
     let label = match &mode {
-        Mode::Parking(r) => Some(("PAM".to_string(), r.vin.clone())),
+        Mode::Parking(r, _) => Some(("PAM".to_string(), r.vin.clone())),
         Mode::Heater(r, _) => Some(("AHCM".to_string(), r.vin.clone())),
         Mode::Body(r, _) => Some((r.module.clone(), r.vin.clone())),
         _ => None,
     };
-    let result = link.run(mode);
+    link.ds2 = mode.ds2_control().cloned();
+    let mut result = link.run(mode);
+    // Finish the in-flight response. Stop must never block channel or device
+    // release, but a stop during either close still invalidates the recording.
+    let ds2 = link.ds2.take();
     let failures = link.close();
+    if let Some(control) = ds2 {
+        result = result.and_then(|info| control.check().map(|_| info));
+    }
     if let Some(recorder) = &link.recorder {
         recorder.finish_channels(result.is_ok() && failures.is_empty());
     }

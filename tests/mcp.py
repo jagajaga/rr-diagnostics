@@ -45,6 +45,17 @@ def ds2_frame(data):
     return data + f'{check:02X}'
 
 
+def parking_trace():
+    # Synthetic peer only. Exercise a complete response without an adapter.
+    parts = [dict(event="session",version=1,pin=8,protocol="DS2",module="PAM",
+                  vin="SALLMAM738A123456",origin="recording")]
+    for t, (q, response) in enumerate([("430400","430AA0112233445566"),
+                                        ("43050401","4320A000008000"+"00"*24),
+                                        ("43050402","4320A000"+"00"*24+"004000")]):
+        parts.extend([dict(t=t,dir="tx",data=ds2_frame(q)),dict(t=t+.1,dir="rx",data=ds2_frame(response))])
+    return "\n".join(map(json.dumps, parts))
+
+
 def check_catalog():
     tools = rpc('tools/list', {})['result']['tools']
     requests = {'request_session', 'request_measurement'}
@@ -317,14 +328,7 @@ try:
     assert observed["display_time_candidates"]["last"].endswith("17:49")
     assert observed["candidate_ids"] == ["DS2 43"] and not observed["obd_last_reported_counts"]
     assert not observed["parking_aid_candidates"] and not observed["profile_candidates"]
-    # Synthetic peer only. The inline tool has no connection to the adapter.
-    parts = [dict(event="session",version=1,pin=8,protocol="DS2",module="PAM",
-                  vin="SALLMAM738A123456",origin="recording")]
-    for t, (q, response) in enumerate([("430400","4307A0112233"),
-                                        ("43050401","4320A000008000"+"00"*24),
-                                        ("43050402","4320A000"+"00"*24+"004000")]):
-        parts.extend([dict(t=t,dir="tx",data=ds2_frame(q)),dict(t=t+.1,dir="rx",data=ds2_frame(response))])
-    pam = json.loads(call("analyze_capture",log="\n".join(map(json.dumps,parts))))
+    pam = json.loads(call("analyze_capture",log=parking_trace()))
     assert pam["parking_aid_candidates"][2].endswith("slot 18 · 40 · present bit")
     assert not pam["fault_count"] and not pam["profile_candidates"]
     print("Paired observations, untied VIN labels and candidate fault blocks passed")
@@ -798,7 +802,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer.settimeout(3)
         expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "telemetry": b"P",
-                    "calibration": b"K", "timeline": b"T"}[action]
+                    "calibration": b"K", "timeline": b"T", "heater": b"H", "parking": b"R",
+                    "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
         return peer
@@ -814,6 +819,72 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         initialize_board()
         rejected("request_session", action="board")
         wait_board("idle")
+
+    # DS2 requests start
+    # Emulate fresh responses on the local socket only. Give the heater
+    # fixture a separate identification exchange before its count read.
+    body_rows = list(map(json.loads, Path("tests/fixtures/body.jsonl").read_text().splitlines()))
+    heater_rows = list(map(json.loads, Path("tests/fixtures/ahcm.jsonl").read_text().splitlines()))
+    def ds2_reply(rows):
+        return "\n".join(map(json.dumps, [dict(rows[0], origin="recording"), *rows[1:]])).encode()
+
+    replies = {
+        "body": ds2_reply(body_rows),
+        "heater": ds2_reply([heater_rows[0], *body_rows[1:5],
+                             *[dict(row, t=row["t"] + 1) for row in heater_rows[1:]]]),
+        "parking": parking_trace().encode(),
+    }
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "DS2" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+        for action, payload in replies.items():
+            assert action in tool["description"]
+            for extra in [dict(module="BPM"), dict(pin=8), dict(address=237), dict(serial=True),
+                          dict(confirmed=True), dict(command="clear"), dict(path="body.jsonl"),
+                          dict(reference=payload.decode()), dict(data="00")]:
+                rejected("request_session", action=action, **extra)
+            wait_board("idle")
+            with ask_board(action) as peer:
+                rejected("request_session", action="current")
+                rejected("inspect_packets", offset=0)
+                assert "No operator-selected log" in call("diagnose_session")
+                reply_board(peer, payload, 0)
+                status = wait_board("ready", capture=True)
+                assert status["action"] == action and not status["synthetic"]
+                report = json.loads(call("diagnose_session"))
+                assert report["app_session"] == status and not report["raw_can"]
+                assert not report["fault_count"] and not report["profile_candidates"]
+                assert bool(report["body_memory"]) == (action == "body")
+                assert bool(report["heater_ds2_label"]) == (action == "heater")
+                assert bool(report["parking_aid_candidates"]) == (action == "parking")
+                if action == "body":
+                    assert report["body_memory"]["module"] == "BPM"
+                    assert report["body_memory"]["origin"] == "recording"
+                    assert len(report["body_memory"]["faults"]) == 2
+                elif action == "heater":
+                    assert [f["code"] for f in report["heater_fault_candidates"]] == ["0x0608", "0x0B04"]
+                else:
+                    assert report["parking_aid_candidates"][2].endswith("slot 18 · 40 · present bit")
+                rejected("request_session", action="freeze")
+                release_board()
+                assert peer.recv(1) == b""
+            assert "No operator-selected log" in call("diagnose_session")
+            invalid = [(flag, payload) for flag in (1, 2, 3)]
+            invalid += [(0, data) for other, data in replies.items() if action != other]
+            invalid += [(0, payload.replace(b"recording", label))
+                        for label in (b"incomplete", b"synthetic", b"reference")]
+            invalid += [(0, payload.rsplit(b"\n", 1)[0]), (0, b"\xff"), (0, fixture.read_bytes())]
+            for flags, data in invalid:
+                with ask_board(action) as peer:
+                    reply_board(peer, data, flags)
+                    wait_board("closed")
+            with ask_board(action) as peer:
+                peer.sendall(bytes([0]) + (65537).to_bytes(4, "big"))
+                wait_board("closed")
+            release_board()
+    print("MCP DS2 heater, parking aid and body approvals, result isolation and release passed")
+    # DS2 requests end
 
     # OBD calibration start
     calibration_path = Path("tests/fixtures/obd-calibration.log")
@@ -1461,7 +1532,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "telemetry", "timeline"]:
+        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration",
+                       "telemetry", "timeline", "heater", "parking", "body"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

@@ -36,6 +36,21 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 **File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
 
+## Request a DS2 fault read
+
+These are isolated bench operations for 2007–09 L322 profiles. The [pin 8 route and adapter](TECHNICAL.md#pin-8-and-the-cluster) still need physical verification. For a first USB connection keep the vehicle end disconnected and use the board check above. Use `current` to discuss an existing recording without requesting a new read.
+
+| Arguments to `request_session` | Required local reference | Fields in `diagnose_session` |
+| --- | --- | --- |
+| `{"action":"heater"}` | [AHCM or FBH](docs/ahcm.md#guarded-bench-read), 3.6 TDV8 only | `heater_ds2_label`, `heater_fault_candidates` |
+| `{"action":"parking"}` | [PAM](TECHNICAL.md#parking-aid-reference) | `parking_aid_candidates` |
+| `{"action":"body"}` | One [BPM, HVAC, LCM, RAIN or SCLM](docs/body-ds2.md) | `body_memory`, `body_memory_limits` |
+
+1. On the Mac select the matching year and engine. In **Session → Open responses**, open an independent reference JSONL from the same controller with a successful identification and fault read. Keep the original trace and a trusted tool report. Never substitute a test file or relabel a recording.
+2. With **Ask in app** and the listener enabled, request one action from the table. The client cannot send a file, path, address, command, module, transport or approval. Compare the code in **AI connection**. Verify the reference, identity, transport and permitted reads before approving. The controller may wake. The Mac checks identity before asking for faults.
+3. Inspect the new log and decide separately whether to **Share snapshot**. It includes the VIN label and identification reply. The Mac checks the read against the approved reference. Both relay endpoints require a complete matching DS2 recording of at most 65,536 bytes. A raw, synthetic, reference or incomplete log cannot satisfy the request. The client does not receive the reference file through this grant. File labels and flags cannot establish authenticity.
+4. Wait for the matching action, code and `ready` state in `coverage.app_session`. Use `diagnose_session` and `inspect_packets`. These local codes and flags are provisional and separate from the standard fault count. Keep the vehicle and controller identity unverified until independently confirmed. Revoke in the app or call `request_session` with `{"action":"release"}`.
+
 ## Request OBD telemetry
 
 Choose **Ask in app** and turn on the listener. On an isolated bench, call `request_session` with `{"action":"telemetry"}`. No SDD library is needed. Match the code on the Mac, select the transport and choose **Review recording…**. Only the operator can start recording. The [Mode 01 monitor](TECHNICAL.md#obd-monitor) checks advertised signals before polling. The client cannot supply PIDs, addresses or diagnostic bytes.
@@ -121,7 +136,7 @@ Use the Mac [USBPcap reviewer](docs/usb-traces.md) locally. The MCP helper canno
 
 ### Review DS2 body module records
 
-Use `diagnose_session` on a shared recording or `analyze_capture` with the complete [DS2 body module JSONL](docs/body-ds2.md). The helper cannot start a DS2 read. For 2007–09 recordings labelled BPM, HVAC, LCM, RAIN or SCLM, inspect `body_memory` and `body_memory_limits`. A null result means no complete supported exchange. An empty `body_memory.faults` array requires an explicit empty reply under the selected layout. Neither result proves the vehicle is fault-free.
+Use `diagnose_session` on a shared recording or `analyze_capture` with the complete [DS2 body module JSONL](docs/body-ds2.md). A [fresh read](#request-a-ds2-fault-read) needs separate approval on the Mac. For 2007–09 recordings labelled BPM, HVAC, LCM, RAIN or SCLM, inspect `body_memory` and `body_memory_limits`. A null result means no complete supported exchange. An empty `body_memory.faults` array requires an explicit empty reply under the selected layout. Neither result proves the vehicle is fault-free.
 
 Keep the source, module label, origin, profile, block and raw bytes together. File labels cannot authenticate the module or VIN. Treat `present_bit` and `occurrences` as possible interpretations. Null means unknown. Local codes stay separate from `fault_count`, UDS results and automatic SDD matches.
 
@@ -248,7 +263,7 @@ For measurements, check `coverage.measurement_library`. If false, reimport the i
 
 For a USB capture, share the unsaved session or use **Save CAN log** for file-based access. Only received data is in the capture. In `diagnose_session`, `obd_last_reported_counts` includes only categories with decoded replies. An absent category is unknown. A zero is an explicit reported count.
 
-The helper accepts [I-bus logs and paired observations](TECHNICAL.md#i-bus-recordings) in response mode. Use `analyze_capture` for inline text or `diagnose_session` for shared data. `display_time_candidates` reports the first and last observed BMW time displays. `first_50_pin8_windows` lists timing associations only. `parking_aid_candidates` preserves the file label and possible slot flags separately from confirmed VIN replies and DTCs. Treat file labels as untrusted personal data. Use `inspect_packets` for the bytes and timestamps. Unknown times are null. No MCP tool can select pin 8, run the parking-aid experiment, forward I-bus messages or set a clock.
+The helper accepts [I-bus logs and paired observations](TECHNICAL.md#i-bus-recordings) in response mode. Use `analyze_capture` for inline text or `diagnose_session` for shared data. `display_time_candidates` reports the first and last observed BMW time displays. `first_50_pin8_windows` lists timing associations only. `parking_aid_candidates` preserves the file label and possible slot flags separately from confirmed VIN replies and DTCs. Treat file labels as untrusted personal data. Use `inspect_packets` for the bytes and timestamps. Unknown times are null. The [parking request](#request-a-ds2-fault-read) asks the Mac operator for a fixed DS2 read. No MCP tool can forward I-bus messages or set a clock.
 
 `network_evidence` groups exact CAN source matches by bus for one recognized 2007–12 VIN. It separates fault responses, other recognized UDS replies and absent evidence. It counts DS2 and K-line records and explains model-year limits on serial and optical coverage. An unmatched address does not establish a missing ECU.
 
@@ -287,7 +302,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, address, inspection, media, freeze, [calibration](#request-obd-calibration-identifiers), telemetry, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, address, inspection, media, freeze, [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

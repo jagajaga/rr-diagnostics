@@ -1,6 +1,7 @@
 // The address, identity, faults and label here belong to a synthetic peer only.
 use super::*;
 use crate::gateway::{Reference, hex as encode};
+use std::sync::Arc;
 const ENGINE: &str = "3.6 TDV8";
 const REQUESTS: [&str; 3] = ["43040047", "4305040143", "4305040240"];
 fn reply(i: usize) -> Vec<u8> {
@@ -19,6 +20,14 @@ fn reply(i: usize) -> Vec<u8> {
     r.push(r.iter().fold(0, |x, b| x ^ b));
     r
 }
+// An identity of the same length as a block must still be distinguishable.
+fn long_identity() -> Vec<u8> {
+    let mut id = reply(2);
+    id[7] ^= 1;
+    id[31] ^= 1;
+    id
+}
+
 fn trace() -> String {
     let mut s = String::from(
         r#"{"event":"session","version":1,"pin":8,"protocol":"DS2","module":"PAM","vin":"SALLMAM738A123456","origin":"reference"}"#,
@@ -67,6 +76,8 @@ impl Pipe for Peer {
         }
         let mut r = reply(i);
         match fault {
+            "repeated id 1" if i == 0 || i == 1 => r = long_identity(),
+            "repeated id 2" if i == 0 || i == 2 => r = long_identity(),
             "different" => {
                 r[3] ^= 1;
                 r[4] ^= 1;
@@ -111,7 +122,7 @@ fn run(fault: &'static str) -> (String, String, Fake) {
         ..Default::default()
     });
     let reference = Reference::load(&trace(), 2008, ENGINE).unwrap();
-    let (note, log) = exchange(&mut peer, Mode::Parking(reference));
+    let (note, log) = exchange(&mut peer, Mode::Parking(reference, Default::default()));
     (note, log, peer.0)
 }
 #[test]
@@ -172,10 +183,22 @@ fn refuse_untrusted_or_changed_trace() {
         assert!(Reference::load(&bad, 2008, ENGINE).is_err(), "{from}");
     }
     assert!(
-        crate::gateway_capture(s, 2008, ENGINE.into(), true, false)
-            .note
-            .contains("confirmation")
+        crate::gateway_capture(
+            s.clone(),
+            2008,
+            ENGINE.into(),
+            true,
+            false,
+            Default::default()
+        )
+        .note
+        .contains("confirmation")
     );
+    let control = Arc::new(SurveyControl::default());
+    control.stop();
+    let result = crate::gateway_capture(s, 2008, ENGINE.into(), true, true, control);
+    assert_eq!(result.note, "Stopped by operator");
+    assert!(result.log.is_empty());
     assert!(
         crate::jlr_capture("cdc-parking".into(), true)
             .note
@@ -190,6 +213,13 @@ fn read_and_import() {
         assert_eq!(p.reads.len(), 3);
         assert!(p.ops.ends_with(&[7, 5]));
         assert!(Reference::load(&s, 2008, ENGINE).is_err());
+        assert!(crate::ds2_result_matches(
+            trace(),
+            s.clone(),
+            "parking".into(),
+            2008,
+            ENGINE.into()
+        ));
         let a = crate::inspect_log(s, false);
         assert!(a.vins.is_empty() && a.faults.is_empty() && a.uds_sources.is_empty());
         assert!(
@@ -232,13 +262,133 @@ fn stop_on_uncertainty() {
         "silent",
         "block",
     ] {
-        let (n, _, p) = run(fault);
+        let (n, log, p) = run(fault);
         assert!(n.contains("Incomplete"), "{fault} {n}");
+        assert!(log.contains("incomplete"), "{fault} {n}");
+        if fault == "different" {
+            assert!(n.contains("Identity differs"));
+            assert_eq!(p.reads, [hex(REQUESTS[0])]);
+        }
         assert!(p.ops.ends_with(&[7, 5]));
         assert_eq!(
             p.reads.len(),
             if fault == "block" { 2 } else { 1 },
             "{fault}"
         );
+    }
+}
+
+// Inject cancellation at every command boundary, including the final power
+// check and the two closes. The adapter may finish the request in flight.
+#[derive(Default)]
+struct StoppingPeer {
+    peer: Peer,
+    control: Arc<SurveyControl>,
+    stop_after: usize,
+    sent: Vec<u16>,
+}
+
+impl Pipe for StoppingPeer {
+    fn needs_echo(&self) -> bool {
+        false
+    }
+
+    fn send(&mut self, data: &[u8]) -> Result<(), String> {
+        self.sent.push(word(data, 8));
+        if self.sent.len() == self.stop_after {
+            self.control.stop();
+        }
+        self.peer.send(data)
+    }
+
+    fn receive(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.peer.receive(timeout)
+    }
+}
+
+#[test]
+fn parking_stop_at_every_boundary_only_allows_cleanup() {
+    let commands = [
+        0x109, 3, 0x109, 12, 6, 0x12, 0x10, 12, 8, 12, 8, 12, 8, 12, 7, 5,
+    ];
+    for stop_after in 0..=commands.len() {
+        let mut p = StoppingPeer {
+            stop_after,
+            ..Default::default()
+        };
+        if stop_after == 0 {
+            p.control.stop();
+        }
+        let reference = Reference::load(&trace(), 2008, ENGINE).unwrap();
+        let mode = Mode::Parking(reference, p.control.clone());
+        let (note, log) = exchange(&mut p, mode);
+        assert!(note.contains("Stopped by operator"), "{stop_after} {note}");
+        let mut allowed = commands[..stop_after].to_vec();
+        if allowed.contains(&6) && !allowed.contains(&7) {
+            allowed.push(7);
+        }
+        if allowed.contains(&3) && !allowed.contains(&5) {
+            allowed.push(5);
+        }
+        assert_eq!(p.sent, allowed, "{stop_after} {note}");
+        let count = allowed.iter().filter(|&&op| op == 8).count();
+        assert_eq!(p.peer.0.reads.len(), count);
+        if count == 0 {
+            assert!(log.is_empty(), "{stop_after} {log}");
+        } else {
+            assert!(log.contains("incomplete"), "{stop_after} {log}");
+            assert!(
+                !crate::analyze(log)
+                    .events
+                    .iter()
+                    .any(|e| e.starts_with("PAM candidate"))
+            );
+        }
+    }
+}
+
+#[test]
+fn parking_cleanup_failure_invalidates_the_complete_reply_set() {
+    for fail_at in [7, 5] {
+        let mut p = Peer(Fake {
+            fail_at,
+            ..Default::default()
+        });
+        let reference = Reference::load(&trace(), 2008, ENGINE).unwrap();
+        let (note, log) = exchange(&mut p, Mode::Parking(reference, Default::default()));
+        assert!(note.contains("Cleanup incomplete"));
+        assert!(p.0.ops.ends_with(&[7, 5]));
+        assert_eq!(p.0.reads.len(), 3);
+        assert!(log.contains("incomplete"));
+        assert!(
+            !crate::analyze(log)
+                .events
+                .iter()
+                .any(|e| e.starts_with("PAM candidate"))
+        );
+    }
+}
+
+#[test]
+fn parking_blocks_must_not_repeat_the_identity() {
+    let log = trace().replace(&encode(&reply(0)), &encode(&long_identity()));
+    for (fault, count) in [("repeated id 1", 2), ("repeated id 2", 3)] {
+        let mut p = Peer(Fake {
+            fault,
+            ..Default::default()
+        });
+        let reference = Reference::load(&log, 2008, ENGINE).unwrap();
+        let (note, result) = exchange(&mut p, Mode::Parking(reference, Default::default()));
+        assert!(note.contains("block repeats identification"), "{note}");
+        assert_eq!(p.0.reads.len(), count);
+        assert!(p.0.ops.ends_with(&[7, 5]));
+        assert!(result.contains("incomplete"));
+        assert!(!crate::ds2_result_matches(
+            log.clone(),
+            result,
+            "parking".into(),
+            2008,
+            ENGINE.into()
+        ));
     }
 }

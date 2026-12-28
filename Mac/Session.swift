@@ -188,8 +188,12 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { telemetry || address || calibration }
+  var usesSharedTransport: Bool { telemetry || address || calibration || !ds2.isEmpty }
   var scanAction: AdapterAction? {
+    if !ds2.isEmpty {
+      guard let action = AdapterAction(rawValue: ds2), action.usesDS2 else { return nil }
+      return action
+    }
     if vinSearch { return .identify }
     if address { return .address }
     if survey { return .survey }
@@ -505,7 +509,8 @@ struct TimelineShare: Identifiable {
   }
   @Published var sourceIndex = SourceIndex()
   @Published var sessionJournal = ""
-  var captureWarning: String? {
+  var captureWarning: String? { Self.warning(in: sessionJournal) }
+  private static func warning(in sessionJournal: String) -> String? {
     if sessionJournal.contains("Cleanup incomplete") || sessionJournal.contains("USB close failed")
       || sessionJournal.contains("Cleanup uncertain")
     {
@@ -587,13 +592,14 @@ struct TimelineShare: Identifiable {
       if let scanningFor, scanningFor == request?.id {
         if activeTimeline != nil { stopTimeline() }
         else if activeMonitor != nil { stopMonitor() }
+        else if activeDS2 != nil { stopDS2() }
         else { stopSurvey() }
       }
       clearTimelineShare()
       sharedBoardSummary = nil
       requestedCapture =
         next?.board == false && next?.timeline == false && next?.scanAction == nil
-          && next?.measurement == nil && originalLog != nil
+          && next?.measurement == nil && next?.ds2.isEmpty == true && originalLog != nil
         ? captureRevision : nil
     }
     if next != request { request = next }
@@ -895,10 +901,11 @@ struct TimelineShare: Identifiable {
     return AdapterReview(
       action: action, route: route, serial: serial, revision: captureRevision, warning: warning)
   }
+  typealias DS2Runner = @Sendable (String, UInt16, String, Bool, SurveyControl) -> VehicleCapture
   typealias SurveyRunner = @Sendable (UInt16, String, Bool, SurveyControl) -> VehicleCapture
   func runAdapter(
     _ action: AdapterAction, route: CanRoute, serial: Bool, requestID: UInt64? = nil,
-    measurement: MeasurementReview? = nil,
+    measurement: MeasurementReview? = nil, ds2Approval: ConnectionApproval? = nil,
     describeAdapter: @escaping @Sendable () -> String = { usbDescriptors(id: "18E1:0104") },
     runMeasurement: @escaping @Sendable (MeasurementReview, MonitorControl) -> VehicleCapture = {
       m, c in
@@ -909,7 +916,13 @@ struct TimelineShare: Identifiable {
     runTelemetry: @escaping @Sendable (Bool, MonitorControl) -> VehicleCapture = { serial, control in
       monitorCapture(serial: serial, confirmed: true, control: control)
     },
-    runBody: @escaping @Sendable (String, UInt16, String, Bool, SurveyControl) -> VehicleCapture = {
+    runParking: @escaping DS2Runner = { log, year, engine, serial, control in
+      gatewayCapture(log: log, year: year, engine: engine, serial: serial, confirmed: true, control: control)
+    },
+    runHeater: @escaping DS2Runner = { log, year, engine, serial, control in
+      heaterCapture(log: log, year: year, engine: engine, serial: serial, confirmed: true, control: control)
+    },
+    runBody: @escaping DS2Runner = {
       log, year, engine, serial, control in
       bodyCapture(log: log, year: year, engine: engine, serial: serial, confirmed: true, control: control)
     },
@@ -964,6 +977,7 @@ struct TimelineShare: Identifiable {
       refreshRequest()
       guard let request, request.id == requestID, !request.shared, requestedCapture == nil,
         !request.usesSharedTransport || (measurement == nil && serial == transportSerial),
+        !action.usesDS2 || ds2Approval?.currentScan(in: self, serial: serial) == action,
         request.scanAction == action
           || (request.measurement != nil && action == .monitor
             && measurement.map(stillCurrent) == true)
@@ -988,7 +1002,7 @@ struct TimelineShare: Identifiable {
       focusMeasurement = nil
       page = .signals
     }
-    let serialControl = action == .heater || action == .body ? SurveyControl() : nil
+    let serialControl = action.usesDS2 ? SurveyControl() : nil
     activeDS2 = serialControl
     if survey != nil { surveyAction = action }
     activeSurvey = survey
@@ -1017,16 +1031,8 @@ struct TimelineShare: Identifiable {
           return ((header + [result.note]).joined(separator: "\n"), saved)
         }
         if let reference, let serialControl {
-          let result = action == .body
-            ? runBody(reference, year, engine, serial, serialControl)
-            : heaterCapture(
-              log: reference, year: year, engine: engine, serial: serial, confirmed: true,
-              control: serialControl)
-          return ((header + [result.note]).joined(separator: "\n"), result.log)
-        }
-        if let reference {
-          let result = gatewayCapture(
-            log: reference, year: year, engine: engine, serial: serial, confirmed: true)
+          let read = action == .body ? runBody : action == .heater ? runHeater : runParking
+          let result = read(reference, year, engine, serial, serialControl)
           return ((header + [result.note]).joined(separator: "\n"), result.log)
         }
         if action == .bench {
@@ -1055,9 +1061,20 @@ struct TimelineShare: Identifiable {
       usb = report
       if !log.isEmpty {
         var result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
-        let boundRequest = obdMonitor || action == .address || action == .calibration
+        let boundRequest = action.usesDS2 || obdMonitor || action == .address || action == .calibration
         if boundRequest, requestID != nil { refreshRequest() }
         var savedLog = log
+        if action.usesDS2 && (stopping || Self.warning(in: report) != nil) {
+          // A stop can race the final USB cleanup or the detached decoder.
+          if stopping && !usb.contains("Incomplete session") {
+            usb = "Incomplete session · Stopped by operator\n" + report
+          }
+          if let end = log.firstIndex(of: "\n") {
+            let header = log[..<end].replacingOccurrences(of: #""origin":"recording""#, with: #""origin":"incomplete""#)
+            savedLog = header + String(log[end...])
+            result = inspectLog(log: savedLog, raw: false)
+          }
+        }
         if (action.usesSurveyControl || obdMonitor) && stopping && result.scanOutcome?.operatorStop != true,
           log.hasPrefix("# rr-scan-v1 "),
           let frames = log.split(separator: "\n", maxSplits: 1).last, frames.first == "("
@@ -1117,7 +1134,18 @@ struct TimelineShare: Identifiable {
           page = .systems
         }
         if let requestID, request?.id == requestID {
-          if action == .address {
+          if action.usesDS2 {
+            refreshRequest()
+            guard request?.id == requestID, request?.scanAction == action, !stopping,
+              captureWarning == nil, year == profile.year, engine == profile.engine,
+              serial == transportSerial, let reference,
+              ds2ResultMatches(reference: reference, log: savedLog, action: action.rawValue, year: year, engine: engine)
+            else {
+              if request?.id == requestID { decline(requestID) }
+              notice = "DS2 result incomplete or different from the approved read. The log stays on this Mac."
+              return
+            }
+          } else if action == .address {
             refreshRequest()
             guard request?.id == requestID, request?.address == true, !stopping,
               year == profile.year, engine == profile.engine, serial == transportSerial,

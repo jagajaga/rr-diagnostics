@@ -208,9 +208,16 @@ fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
         Mode::Timeline(recorder) => Some(recorder.control()),
         _ => None,
     };
+    let ds2 = mode.ds2_control().cloned();
+    if let Some(control) = &ds2 {
+        control.check()?;
+    }
     let (opened, closed) = session(&mut usb, || exchange(&mut pipe, mode));
-    let (mut note, log) =
+    let (mut note, mut log) =
         opened.unwrap_or_else(|e| (format!("USB open failed · {e}"), String::new()));
+    if let Some(control) = ds2 {
+        finish_ds2(&mut note, &mut log, &control, closed.is_ok());
+    }
     if let Err(e) = closed {
         if let Some(control) = timeline {
             control.discard_review();
@@ -218,6 +225,26 @@ fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
         note.push_str(&format!(" USB close failed · {e}"))
     }
     Ok((note, log))
+}
+
+// The inner channel closes before the USB vendor session. A failure or
+// cancellation in the latter must not leave a shareable DS2 recording.
+fn finish_ds2(note: &mut String, log: &mut String, control: &crate::SurveyControl, closed: bool) {
+    let stopped = control.check().is_err();
+    if closed && !stopped {
+        return;
+    }
+    if stopped && !note.contains("Stopped by operator") {
+        note.insert_str(0, "Incomplete session · Stopped by operator\n");
+    }
+    // Only the internally generated session header is eligible for relabelling.
+    if let Some((header, _)) = log.split_once('\n')
+        && let Ok(mut h) = serde_json::from_str::<serde_json::Value>(header)
+        && h["origin"] == "recording"
+    {
+        h["origin"] = "incomplete".into();
+        log.replace_range(..header.len(), &h.to_string());
+    }
 }
 
 fn session<T>(
@@ -421,19 +448,21 @@ pub fn gateway_capture(
     engine: String,
     serial: bool,
     confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
 ) -> VehicleCapture {
+    let reject = |note| VehicleCapture {
+        note,
+        log: String::new(),
+    };
     if !confirmed {
-        return VehicleCapture {
-            note: "Explicit operator confirmation required".into(),
-            log: String::new(),
-        };
+        return reject("Explicit operator confirmation required".into());
+    }
+    if let Err(note) = control.check() {
+        return reject(note);
     }
     match crate::gateway::Reference::load(&log, year, &engine) {
-        Ok(r) => capture(Mode::Parking(r), serial),
-        Err(note) => VehicleCapture {
-            note,
-            log: String::new(),
-        },
+        Ok(r) => capture(Mode::Parking(r, control), serial),
+        Err(note) => reject(note),
     }
 }
 #[uniffi::export]
@@ -598,6 +627,30 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn ds2_outer_close_or_stop_invalidates_the_header_only() {
+        let original =
+            include_str!("../tests/fixtures/body.jsonl").replace("synthetic", "recording");
+        for (closed, stopped) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut note = String::new();
+            let mut log = original.clone();
+            let control = crate::SurveyControl::new();
+            if stopped {
+                control.stop();
+            }
+            finish_ds2(&mut note, &mut log, &control, closed);
+            assert_eq!(note.contains("Stopped by operator"), stopped);
+            if closed && !stopped {
+                assert_eq!(log, original);
+            } else {
+                let (header, bytes) = log.split_once('\n').unwrap();
+                assert_eq!(bytes, original.split_once('\n').unwrap().1);
+                assert!(header.contains("incomplete"));
+                assert!(crate::analyze(log).body_memory.is_none());
+            }
+        }
+    }
+
     #[test]
     fn guard() {
         assert!(mongoose_bench(false).contains("confirmation"));

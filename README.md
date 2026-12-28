@@ -92,6 +92,12 @@ On an isolated test bench, **USB devices → Read OBD freeze frame** checks what
 
 See [technical notes and evidence](TECHNICAL.md) for VIN coverage, file formats, protocol assumptions, sources and validation gaps.
 
+## Request a DS2 fault read through MCP
+
+In **AI connection**, review a [heater, parking aid or body request](MCP.md#request-a-ds2-fault-read) on a verified, isolated bench. For 2007–09, select the matching year and engine and open the independent reference for that controller. The heater read covers the 3.6 TDV8 only. Check the code, identification reply, address, permitted reads and transport before starting. **Stop after request** lets the current exchange finish and prevents the remaining reads.
+
+Review the new recording before choosing whether to share it. This shares its VIN label and controller identification. The original reference stays local under this request. A stopped read or a failed adapter close cannot fulfill the request. These checks have passed against software peers only.
+
 ## Auxiliary heater
 
 For the **2008 3.6 TDV8**, search **Code index** for Webasto, FBH or AHCM. The private library has 45 local heater codes and 27 conditional test references. Open an independently recorded [DS2 heater exchange](docs/ahcm.md) as responses. The reader keeps candidate records separate from standard fault counts. The [guarded bench read](docs/ahcm.md#guarded-bench-read) requires an independent recording and explicit confirmation. It has only been tested on a software peer. No unlock, reset or activation is available.

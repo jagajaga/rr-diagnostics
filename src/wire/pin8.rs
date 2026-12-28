@@ -46,29 +46,21 @@ impl<T: Pipe> Link<'_, T> {
         Ok(())
     }
     pub(super) fn select_pin8(&mut self) -> Result<(), String> {
-        self.channel = Some(LINE);
         self.command(LINE, 6, &[0, 0, 0, 0, 0x80, 0x25, 0, 0])?;
         self.command(LINE, 0x12, &[1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0])?;
         self.command(LINE, 0x10, &[1, 0, 0, 0, 0x16, 0, 0, 0, 2, 0, 0, 0])?;
         writeln!(self.journal,"\nPin 8 selection and 9600 8E1 request acknowledged. Parity and electrical routing unverified.").unwrap();
         Ok(())
     }
-    fn exchange_ds2(
-        &mut self,
-        start: Instant,
-        req: &[u8],
-        control: Option<&SurveyControl>,
-    ) -> Result<(), String> {
+    fn exchange_ds2(&mut self, start: Instant, req: &[u8]) -> Result<(), String> {
         if req.is_empty() {
             return Err("DS2 read outside the reference".into());
         }
-        if let Some(c) = control {
-            c.check()?;
-        }
         self.power()?;
-        if let Some(c) = control {
-            c.check()?;
-        }
+        self.ds2
+            .as_ref()
+            .ok_or("Missing DS2 stop control")?
+            .check()?;
         if !self.rx.is_empty() {
             return Err("Trailing adapter data before DS2 request".into());
         }
@@ -101,17 +93,11 @@ impl<T: Pipe> Link<'_, T> {
         Ok(())
     }
 
-    pub(super) fn body(
-        &mut self,
-        r: crate::capture::body_ds2::Reference,
-        control: &SurveyControl,
-    ) -> Result<(), String> {
-        control.check()?;
+    pub(super) fn body(&mut self, r: crate::capture::body_ds2::Reference) -> Result<(), String> {
         self.select_pin8()?;
         let start = Instant::now();
         let faults = r.run(|request| {
-            self.exchange_ds2(start, request, Some(control))?;
-            control.check()?;
+            self.exchange_ds2(start, request)?;
             Ok(std::mem::take(&mut self.line.bytes))
         })?;
         writeln!(
@@ -124,19 +110,14 @@ impl<T: Pipe> Link<'_, T> {
         Ok(())
     }
 
-    pub(super) fn heater(
-        &mut self,
-        r: HeaterReference,
-        control: &SurveyControl,
-    ) -> Result<(), String> {
-        control.check()?;
+    pub(super) fn heater(&mut self, r: HeaterReference) -> Result<(), String> {
         if r.max_records > 8 || matches!(r.node, 0 | 0xf1 | 0xff) {
             return Err("Invalid heater reference limits".into());
         }
         self.select_pin8()?;
         let start = Instant::now();
         let id = r.request(0);
-        self.exchange_ds2(start, &id, Some(control))?;
+        self.exchange_ds2(start, &id)?;
         if response(&id, &self.line.bytes)? != r.identity {
             return Err("Heater identity differs from reference. Fault reads withheld.".into());
         }
@@ -150,7 +131,7 @@ impl<T: Pipe> Link<'_, T> {
                 break;
             }
             let req = r.request(index + 1);
-            self.exchange_ds2(start, &req, Some(control))?;
+            self.exchange_ds2(start, &req)?;
             let bytes = self.line.bytes.as_slice();
             let reply = bytes.strip_prefix(req.as_slice()).unwrap_or(bytes);
             if !valid(reply) || reply == r.identity || reply[0] != r.node || reply[2] != 0xa0 {
@@ -194,10 +175,13 @@ impl<T: Pipe> Link<'_, T> {
         self.select_pin8()?;
         let start = Instant::now();
         for (idx, req) in reads(r.node).iter().enumerate() {
-            self.exchange_ds2(start, req, None)?;
+            self.exchange_ds2(start, req)?;
             let reply = response(req, &self.line.bytes)?;
             if idx == 0 && reply != r.identity {
                 return Err("Identity differs from reference. Fault reads withheld.".into());
+            }
+            if idx != 0 && reply == r.identity {
+                return Err("Ambiguous parking-aid block repeats identification.".into());
             }
             writeln!(
                 self.journal,

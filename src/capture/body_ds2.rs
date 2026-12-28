@@ -273,6 +273,20 @@ fn parse(log: &str, a: &Analysis) -> Option<Parsed> {
     })
 }
 
+pub(super) fn recorded(log: &str, a: &Analysis, expected: Option<&Reference>) -> bool {
+    let Some(result) = parse(log, a) else {
+        return false;
+    };
+    result.memory.origin == "recording"
+        && expected.is_none_or(|r| {
+            r.module == result.memory.module
+                && r.node == result.node
+                && r.vin == result.vin
+                && result.identity.as_ref() == Some(&r.identity)
+                && r.reads.starts_with(&result.reads)
+        })
+}
+
 pub(super) fn annotate(log: &str, a: &mut Analysis) {
     if let Some(parsed) = parse(log, a) {
         let m = parsed.memory;

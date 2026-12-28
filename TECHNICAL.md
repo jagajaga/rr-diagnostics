@@ -18,7 +18,7 @@ RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Ru
 | 2010 | 3.6 TDV8, 5.0 V8 naturally aspirated and supercharged |
 | 2011–12 | 4.4 TDV8, 5.0 V8 naturally aspirated and supercharged |
 
-These are broad model-year groups. Equipment, markets and production change points vary. [Blackbox's L322 matrix](https://www.blackbox-solutions.com/site/support/download?id=84) separates DS2, KW2K, MOST and CAN systems and lists diesel V8 management and ride level on 500 kbit/s CAN and gateway on 125 kbit/s CAN. See also [2005–09](https://www.blackbox-solutions.com/site/product?sku=SM131) and [2010–12](https://www.blackbox-solutions.com/site/product?sku=SM136) coverage. None supplies a universal addressing table. DS2 supports offline framing only. MOST is unsupported. No ECU address is inferred from a module name.
+These are broad model-year groups. Equipment, markets and production change points vary. [Blackbox's L322 matrix](https://www.blackbox-solutions.com/site/support/download?id=84) separates DS2, KW2K, MOST and CAN systems and lists diesel V8 management and ride level on 500 kbit/s CAN and gateway on 125 kbit/s CAN. See also [2005–09](https://www.blackbox-solutions.com/site/product?sku=SM131) and [2010–12](https://www.blackbox-solutions.com/site/product?sku=SM136) coverage. None supplies a universal addressing table. DS2 supports offline framing and [selected bench reads](#ds2-read-approval). Direct optical MOST access is unsupported. No ECU address is inferred from a module name.
 
 ## Index provenance
 
@@ -134,6 +134,16 @@ Two different paths are useful for validation.
 ### Body module reference
 
 [Five DS2 fault memory layouts](docs/body-ds2.md) share the pin 8 transport. The reader binds a single module, observed node and exact identification reply to a fixed method. A new read cannot exceed the recorded request sequence. Neither the file label nor a matching identification reply can establish physical module compatibility.
+
+### DS2 read approval
+
+The [MCP actions](MCP.md#request-a-ds2-fault-read) request one new fault read. A local relay message carries the action and a random review code. The app supplies the independent file, module and transport. Approval is tied to the pending request, selected profile, transport, current session revision and reference review. Reopening the same file invalidates an earlier review.
+
+After a read, the Mac [validates the recording](src/capture/ds2_result.rs) against the reference before offering to share. It checks the VIN label, address and full identification reply. The parking aid must return both blocks. A body read can use a prefix of the approved sequence when fewer blocks are needed. Heater record count cannot exceed the reference count or eight. A reference labelled FBH produces an AHCM recording. The record bytes can change between the reference and the new read.
+
+Both relay endpoints recheck the complete response format for the requested family, with a 64 KiB limit. Only the Mac has the independent file for comparison. Each recorded reply must complete after its request and before the next request. The client receives the new snapshot only after separate approval. This protects the scope of the request. It cannot authenticate file labels, the device or the module.
+
+Stop or a withdrawn request allows an in-flight command to finish. The driver checks cancellation before the next command and still attempts cleanup. A failed channel, device or outer USB close invalidates the recording. The parking peer exercises cancellation before the first command and after each of 16 sends, including cleanup. The focused Mac check is `out/render --ds2-consent`. It runs against the MCP helper and injected device responses. There is no physical DS2 evidence for this L322.
 
 ### Heater reference
 

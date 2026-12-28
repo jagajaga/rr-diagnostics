@@ -46,6 +46,11 @@ import SwiftUI
       try testRelay(telemetryOnly: true)
       return
     }
+    if CommandLine.arguments.contains("--ds2-consent") {
+      try testBodyMemory()
+      try testRelay(ds2Only: true)
+      return
+    }
     if CommandLine.arguments.contains("--calibration") {
       try testCalibration()
       try testRelay(calibrationOnly: true)
@@ -79,6 +84,7 @@ import SwiftUI
     try testRelay(identifyOnly: true)
     try testRelay(inspectionOnly: true)
     try testRelay(addressOnly: true)
+    try testRelay(ds2Only: true)
     try testCalibration()
     try testRelay(calibrationOnly: true)
     try testRelay(mediaOnly: true)
@@ -263,7 +269,7 @@ import SwiftUI
     precondition(AdapterAction.pin8.warning(.ms29).contains("Disconnect the vehicle"))
     precondition(jlrCapture(operation: "pin8", confirmed: false).note.contains("confirmation"))
     precondition(
-      gatewayCapture(log: "", year: 2008, engine: s.profile.engine, serial: false, confirmed: false)
+      gatewayCapture(log: "", year: 2008, engine: s.profile.engine, serial: false, confirmed: false, control: SurveyControl())
         .note.contains("confirmation"))
     s.runAdapter(.parking, route: .ms11, serial: false)
     precondition(!s.busy && s.unsavedLog == fixture)
@@ -437,7 +443,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, telemetry: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, ds2: "", telemetry: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =

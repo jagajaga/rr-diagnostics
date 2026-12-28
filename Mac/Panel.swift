@@ -582,22 +582,7 @@ struct Desk: View {
         if action == .timeline {
           TimelinePanel(s: s)
         } else if action.usesDS2 {
-          if let review {
-            ScrollView {
-              Text(review).font(.callout.monospaced()).textSelection(.enabled).fixedSize(
-                horizontal: false, vertical: true
-              )
-              .frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: 95)
-          } else {
-            Text(
-              "Requires a labelled pin 8 JSONL from an independent read of the same module. Match the year and engine in the sidebar."
-            ).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
-          }
-          HStack {
-            Button("Open reference…") { s.open() }.disabled(s.busy || s.unsavedLog != nil)
-            Link("Recording format ↗", destination: action.referenceGuide)
-          }
+          DS2ReferencePanel(s: s, action: action, review: review)
         } else if action == .pin8 {
           Text("An acknowledgement cannot verify the wiring, parity or I-bus access.")
             .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
@@ -1085,6 +1070,31 @@ private struct HeaterEvidence: View {
         )
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }.card()
+    }
+  }
+}
+
+struct DS2ReferencePanel: View {
+  @ObservedObject var s: Session
+  let action: AdapterAction
+  let review: String?
+
+  var body: some View {
+    if let review {
+      ScrollView {
+        Text(review).font(.callout.monospaced()).textSelection(.enabled).fixedSize(
+          horizontal: false, vertical: true
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }.frame(maxHeight: 95)
+    } else {
+      Text(
+        "Requires a labelled pin 8 JSONL from an independent read of the same module. Match the year and engine in the sidebar."
+      ).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+    }
+    HStack {
+      Button("Open reference…") { s.open() }.disabled(s.busy || s.unsavedLog != nil)
+      Link("Recording format ↗", destination: action.referenceGuide)
     }
   }
 }

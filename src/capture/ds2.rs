@@ -143,6 +143,17 @@ impl Transaction {
 }
 
 pub(super) fn read_json(log: &str) -> Analysis {
+    read_transactions(log, false)
+}
+
+// A new host recording has a separate timestamp for each request and
+// reply. External reference files can have coarser clock resolution.
+pub(super) fn read_recording(log: &str) -> Analysis {
+    read_transactions(log, true)
+}
+
+fn read_transactions(log: &str, strict: bool) -> Analysis {
+    let mut previous_reply = None;
     let mut out = Analysis::default();
     let mut sources = BTreeSet::new();
     let mut tx: Option<Transaction> = None;
@@ -160,6 +171,10 @@ pub(super) fn read_json(log: &str) -> Analysis {
             continue;
         };
         if c.dir == "tx" {
+            if strict && previous_reply.is_some_and(|last| c.t <= last) {
+                out.damaged += 1;
+                return out;
+            }
             if let Some(previous) = tx.take() {
                 previous.incomplete(&mut out);
             }
@@ -188,6 +203,11 @@ pub(super) fn read_json(log: &str) -> Analysis {
             Ok(None) => tx = Some(pending),
             Err(()) => out.damaged += 1,
             Ok(Some(reply)) => {
+                if strict && t <= pending.start {
+                    out.damaged += 1;
+                    return out;
+                }
+                previous_reply = Some(t);
                 out.events.push(format!(
                     "DS2 · request at {:.4} · {} echo · {:.1} ms to last fragment",
                     pending.start,

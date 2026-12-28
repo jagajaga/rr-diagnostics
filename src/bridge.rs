@@ -16,6 +16,16 @@ use std::{
 };
 
 const LIMIT: usize = 8_388_608;
+const DS2_LIMIT: usize = 65_536;
+// One fixed action byte and the four-byte review code. The app alone
+// selects the independent reference, address, profile and transport.
+const DS2_ACTIONS: [(u8, &str); 3] = [(b'H', "heater"), (b'Y', "body"), (b'R', "parking")];
+fn ds2_action(kind: u8) -> Option<&'static str> {
+    DS2_ACTIONS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, action)| *action)
+}
 // Header and up to nine Mode 02 response windows from two sources.
 const FREEZE_LIMIT: usize = 4096;
 // A whole recording can include 2,000,000 rows of at most 60 bytes
@@ -112,6 +122,7 @@ pub struct RelayRequest {
     pub media: bool,
     pub freeze: bool,
     pub calibration: bool,
+    pub ds2: String,
     pub telemetry: bool,
     pub timeline: bool,
     pub measurement: Option<RelayMeasurement>,
@@ -157,7 +168,9 @@ impl Peer {
                     Err(e) => return e.kind() == ErrorKind::WouldBlock,
                 }
             }
+            let ds2 = ds2_action(self.header[0]);
             let measurement = match self.header[0] {
+                _ if ds2.is_some() => None,
                 b'C' | b'S' | b'B' | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'P' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
@@ -183,6 +196,7 @@ impl Peer {
                 media: self.header[0] == b'A',
                 freeze: self.header[0] == b'F',
                 calibration: self.header[0] == b'K',
+                ds2: ds2.unwrap_or_default().into(),
                 telemetry: self.header[0] == b'P',
                 timeline: self.header[0] == b'T',
                 shared: false,
@@ -370,6 +384,14 @@ impl AppRelay {
             }
             _ => return false,
         };
+        if !request.ds2.is_empty()
+            && (flags != 0
+                || bytes.len() > DS2_LIMIT
+                || !std::str::from_utf8(&bytes)
+                    .is_ok_and(|log| crate::ds2_recording(log, &request.ds2)))
+        {
+            return false;
+        }
         if request.freeze
             && (flags & 1 != 0
                 || bytes.len() > FREEZE_LIMIT
@@ -480,6 +502,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ds2_grant_is_scoped_to_one_complete_new_recording() {
+        let dir = std::env::temp_dir().join(format!("rr-ds2-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = |header: &[u8]| {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(header).unwrap();
+            socket
+        };
+        // Emulate the successful bench response shape only inside this socket test.
+        let log = include_str!("../tests/fixtures/body.jsonl").replace("synthetic", "recording");
+        let _extra = open(b"Y1234extra");
+        assert!(relay.poll().is_none());
+        let mut stale = 0;
+        for (kind, action) in [(b'H', "heater"), (b'R', "parking"), (b'Y', "body")] {
+            let mut socket = open(&[kind, 1, 2, 3, 4]);
+            let req = relay.poll().unwrap();
+            assert_eq!(req.ds2, action);
+            assert_eq!(req.code, "01020304");
+            assert!(
+                !req.shared
+                    && !req.board
+                    && !req.timeline
+                    && !req.survey
+                    && !req.vin_search
+                    && !req.inspection
+                    && !req.address
+                    && !req.media
+                    && !req.freeze
+                    && !req.calibration
+                    && !req.telemetry
+                    && req.measurement.is_none()
+            );
+            assert!(!relay.share(stale, true, false, false, log.clone()));
+            assert!(!relay.share(req.id, false, false, false, log.clone()));
+            assert!(!relay.share(req.id, true, true, false, log.clone()));
+            assert!(!relay.share(req.id, true, false, true, log.clone()));
+            for origin in ["incomplete", "synthetic", "reference"] {
+                assert!(!relay.share(req.id, true, false, false, log.replace("recording", origin)));
+            }
+            assert!(!relay.poll().unwrap().shared);
+            assert_eq!(
+                relay.share(req.id, true, false, false, log.clone()),
+                action == "body"
+            );
+            if action == "body" {
+                assert!(!relay.share(req.id, true, false, false, log.clone()));
+                let mut data = vec![0; log.len() + 5];
+                socket.read_exact(&mut data).unwrap();
+                assert_eq!(data[0], 0);
+                assert_eq!(&data[5..], log.as_bytes());
+            }
+            stale = req.id;
+            relay.dismiss(req.id);
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        }
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn calibration_requires_separate_approval_and_rechecked_identifiers() {
         let dir = std::env::temp_dir().join(format!("rr-cal-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -498,7 +585,7 @@ mod tests {
         assert!(relay.poll().is_none());
         let mut old = open(b"F1234");
         let prior = relay.poll().unwrap();
-        assert!(prior.freeze && !prior.calibration);
+        assert!(prior.freeze && !prior.calibration && prior.ds2.is_empty());
         assert!(!relay.share(prior.id, true, false, false, log.into()));
         relay.dismiss(prior.id);
         assert_eq!(old.read(&mut [0]).unwrap(), 0);

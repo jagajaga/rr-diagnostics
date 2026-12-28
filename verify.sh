@@ -1,6 +1,7 @@
 #!/bin/bash
 set -eu
 dest=$(mktemp -d)
+trap 'rm -rf "$dest"' EXIT
 ditto -x -k out/RRDiagnostics-arm64.zip "$dest"
 app="$dest/RRDiagnostics.app"
 codesign --verify --strict "$app"
@@ -26,6 +27,11 @@ RR_CODEX_VIEW=1 RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-
 RR_ARCHIVE_FIXTURE="$PWD/tests/fixtures/archive.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_PARTS_FIXTURE="$PWD/tests/fixtures/parts.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CALIBRATION_FIXTURE="$PWD/tests/fixtures/obd-calibration.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_DS2_REQUEST=heater "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_DS2_REQUEST=parking "$app/Contents/MacOS/RRDiagnostics" --verify-package
+# Only in the non-interactive package check. No adapter is opened.
+sed 's/"synthetic"/"reference"/' tests/fixtures/body.jsonl > "$dest/test-only.jsonl"
+RR_DS2_REQUEST=body RR_DS2_REFERENCE="$dest/test-only.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CALIBRATION_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_OBD_FREEZE_FIXTURE="$PWD/tests/fixtures/obd-freeze.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -51,4 +57,3 @@ RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_FIXTURE="$PWD/tests/fixtures/obd-telemetry.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_FIXTURE="$PWD/tests/sample.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 shasum -a 256 out/RRDiagnostics-arm64.zip
-rm -r "$dest"

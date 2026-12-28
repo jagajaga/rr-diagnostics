@@ -26,7 +26,7 @@ Use **USB devices → Read heater faults (DS2) → Open reference** only with an
 3. Identification must match exactly before the count request. The current count cannot exceed the number demonstrated in the reference. A zero-record reference allows only identification and count. A change of count during a read, duplicate record or malformed reply stops the sequence. Stop prevents further requests once observed. An in-flight exchange can finish.
 4. Save the response log. Completed exchanges carry the origin `recording`. Partial logs marked `incomplete` remain unsuitable for heater interpretation. Compare the candidate numbers with the independent report before drawing conclusions.
 
-There is no MCP action to initiate this read. No reset, unlock, priming, activation or write is available.
+An [MCP heater request](../MCP.md#request-a-ds2-fault-read) needs the same independent reference and operator review. Only the Mac chooses the file and transport. Sharing a completed recording requires a second approval. No reset, unlock, priming, activation or write is available.
 
 ## Check the manufacturer references
 

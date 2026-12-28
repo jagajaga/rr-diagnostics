@@ -42,8 +42,11 @@ fn receive(
     socket.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
     let board = kind == b'B';
+    let ds2 = ds2_action(kind);
     let valid = if board {
         header[0] == BOARD_REPLY && size == BOARD_BYTES
+    } else if ds2.is_some() {
+        header[0] == 0 && (1..=DS2_LIMIT).contains(&size)
     } else if kind == b'T' {
         header[0] == 1 && (1..=TIMELINE_LIMIT).contains(&size)
     } else if kind == b'F' {
@@ -88,6 +91,13 @@ fn receive(
         )
     } else {
         let log = String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid encoding"))?;
+        if let Some(action) = ds2
+            && !crate::ds2_recording(&log, action)
+        {
+            return Err(io::Error::other(
+                "Expected a complete DS2 recording for this request",
+            ));
+        }
         if let Some(expected) = expected_dids
             && crate::capture::measurement_dids(&log) != Some(expected)
         {
@@ -287,12 +297,11 @@ impl AppClient {
                 *current = None;
                 return Ok(json!({"state":"idle"}).to_string());
             }
-            _ => {
-                return Err(
-                    "Expected current, identify, survey, inspection, address, media, freeze, calibration, telemetry, timeline, board or release"
-                        .into(),
-                );
-            }
+            other => DS2_ACTIONS
+                .iter()
+                .find(|(_, name)| *name == other)
+                .map(|(kind, _)| *kind)
+                .ok_or("Expected current, identify, survey, inspection, address, media, freeze, calibration, telemetry, timeline, heater, parking, body, board or release")?,
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"
@@ -357,6 +366,29 @@ mod tests {
             include_bytes!("../../tests/survey.log"),
         ] {
             assert!(read_recording(b'D', 0, invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn ds2_receive_rechecks_scope_origin_and_flags() {
+        let log = include_str!("../../tests/fixtures/body.jsonl").replace("synthetic", "recording");
+        let Outcome::Ready(Payload::Capture(a, 0), _) =
+            read_recording(b'Y', 0, log.as_bytes()).unwrap()
+        else {
+            panic!("Missing DS2 result");
+        };
+        assert_eq!(a.body_memory.as_ref().unwrap().module, "BPM");
+        for kind in [b'R', b'H', b'K', b'V', b'D', b'F', b'S'] {
+            assert!(read_recording(kind, 0, log.as_bytes()).is_err());
+        }
+        for flags in [1, 2, 3, 4] {
+            assert!(read_recording(b'Y', flags, log.as_bytes()).is_err());
+        }
+        for origin in ["reference", "incomplete", "synthetic"] {
+            assert!(read_recording(b'Y', 0, log.replace("recording", origin).as_bytes()).is_err());
+        }
+        for invalid in [&log.as_bytes()[..log.len() - 10], &[0xff][..], &[]] {
+            assert!(read_recording(b'Y', 0, invalid).is_err());
         }
     }
 

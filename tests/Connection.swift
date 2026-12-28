@@ -77,7 +77,8 @@ func testConnection() throws {
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
-  freezeOnly: Bool = false, calibrationOnly: Bool = false, telemetryOnly: Bool = false, addressOnly: Bool = false
+  freezeOnly: Bool = false, calibrationOnly: Bool = false, ds2Only: Bool = false,
+  telemetryOnly: Bool = false, addressOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -165,6 +166,7 @@ func testConnection() throws {
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     precondition(r.freeze == (action == "freeze"))
     precondition(r.calibration == (action == "calibration"))
+    precondition(r.ds2 == (["body", "heater", "parking"].contains(action) ? action : ""))
     precondition(r.telemetry == (action == "telemetry"))
     precondition(r.address == (action == "address"))
     return r.id
@@ -189,6 +191,150 @@ func testConnection() throws {
     let until = Date().addingTimeInterval(5)
     while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     precondition(!s.busy)
+  }
+  if ds2Only {
+    // All requests below use injected peers. No synthetic reference reaches a real adapter.
+    let path = URL(fileURLWithPath: "tests/fixtures/body.jsonl")
+    let sample = try String(contentsOf: path, encoding: .utf8)
+    let body = sample.replacingOccurrences(of: "synthetic", with: "reference")
+    let rows = body.split(separator: "\n")
+    let heater = rows.prefix(8).joined(separator: "\n").replacingOccurrences(of: "BPM", with: "AHCM") + "\n" + """
+    {"t":2.05,"dir":"rx","data":"ED08A00206080148"}
+    {"t":3,"dir":"tx","data":"ED050402EE"}
+    {"t":3.05,"dir":"rx","data":"ED08A0020B040048"}
+    """
+    let parking = rows.prefix(5).joined(separator: "\n").replacingOccurrences(of: "BPM", with: "PAM") + "\n" + """
+    {"t":1,"dir":"tx","data":"ED050401ED"}
+    {"t":1.05,"dir":"rx","data":"ED20A0000080\(String(repeating: "00", count: 25))ED"}
+    {"t":2,"dir":"tx","data":"ED050402EE"}
+    {"t":2.05,"dir":"rx","data":"ED20A000\(String(repeating: "00", count: 24))0040002D"}
+    """
+    let blocked: Session.DS2Runner = { _, _, _, _, _ in fatalError("Unauthorized DS2 read") }
+    let diesel = s.profile
+    s.transportSerial = true
+    func open(_ log: String) {
+      s.adopt(analyze(log: log), rawMode: false, url: path, sourceText: log)
+    }
+    func run(_ action: AdapterAction, _ id: UInt64, _ review: ConnectionApproval?, _ peer: @escaping Session.DS2Runner) {
+      s.runAdapter(action, route: .hs29, serial: true, requestID: id, ds2Approval: review,
+        describeAdapter: { "Software peer" }, runParking: action == .parking ? peer : blocked,
+        runHeater: action == .heater ? peer : blocked, runBody: action == .body ? peer : blocked)
+    }
+    for (action, reference) in [(AdapterAction.body, body), (.heater, heater), (.parking, parking)] {
+      let output = reference.replacingOccurrences(of: "reference", with: "recording")
+      precondition(ds2ResultMatches(reference: reference, log: output, action: action.rawValue, year: 2008, engine: "3.6 TDV8"))
+      let peer: Session.DS2Runner = { log, year, engine, serial, _ in
+        precondition(log == reference && year == 2008 && engine == "3.6 TDV8" && serial)
+        return VehicleCapture(note: "Software peer", log: output)
+      }
+      _ = call("request_session", ["action": action.rawValue, "log": reference], reject: true)
+      open(sample)
+      let id = ask(action.rawValue)
+      precondition(s.request!.scanAction == action && ConnectionApproval.ds2(in: s) == nil)
+      run(action, id, nil, blocked)
+      precondition(!s.canShare && !s.busy && !s.adapterActive)
+      open(reference)
+      let stale = ConnectionApproval.ds2(in: s)!
+      precondition(stale.currentScan(in: s, serial: true) == action)
+      precondition(stale.confirmButton == "Read" && stale.prompt == action.label)
+      for term in ["2008", "3.6 TDV8", "USB serial", "Expected ID reply ED0AA011223344556630", "Permitted reads", "ED0400E9"] {
+        precondition(stale.detail.contains(term), term)
+      }
+      s.share(id, revision: s.captureRevision)
+      waitFor("waiting")
+      precondition(!s.canShare && s.requestedCapture == nil)
+      run(action, id, nil, blocked)
+      precondition(!s.busy)
+      s.captureURL = root
+      precondition(stale.currentScan(in: s, serial: true) == nil)
+      s.captureURL = path
+      s.transportSerial = false
+      precondition(stale.currentScan(in: s, serial: true) == nil)
+      s.transportSerial = true
+      s.profile = s.options.first { $0.year == 2010 }!
+      precondition(stale.currentScan(in: s, serial: true) == nil)
+      s.profile = diesel
+      open(reference)
+      precondition(stale.currentScan(in: s, serial: true) == nil)
+      run(action, id, stale, blocked)
+      precondition(!s.busy)
+      run(action, id, ConnectionApproval.ds2(in: s)!, peer)
+      precondition(s.activeDS2 != nil && s.runningRequest(id))
+      s.stopDS2()
+      finish()
+      waitFor("closed")
+      precondition(!s.canShare && s.unsavedLog?.contains(#""origin":"incomplete""#) == true)
+      s.discardCapture()
+
+      open(reference)
+      let changed = ask(action.rawValue)
+      run(action, changed, ConnectionApproval.ds2(in: s)!, peer)
+      open(sample)
+      let replacement = s.captureRevision
+      finish()
+      waitFor("closed")
+      precondition(!s.canShare && s.captureRevision == replacement && s.unsavedLog == nil)
+
+      open(reference)
+      let declined = ask(action.rawValue)
+      run(action, declined, ConnectionApproval.ds2(in: s)!, peer)
+      s.decline(declined)
+      precondition(s.stopping)
+      finish()
+      waitFor("closed")
+      precondition(!s.canShare && s.activeDS2 == nil)
+      s.discardCapture()
+
+      open(reference)
+      let different = ask(action.rawValue)
+      run(action, different, ConnectionApproval.ds2(in: s)!) { _, _, _, _, _ in
+        VehicleCapture(note: "Different VIN", log: output.replacingOccurrences(of: "A123456", with: "A123457"))
+      }
+      finish()
+      waitFor("closed")
+      precondition(!s.canShare && s.requestedCapture == nil)
+      s.discardCapture()
+
+      open(reference)
+      let failed = ask(action.rawValue)
+      run(action, failed, ConnectionApproval.ds2(in: s)!) { _, _, _, _, _ in
+        VehicleCapture(note: "USB close failed", log: output)
+      }
+      finish()
+      waitFor("closed")
+      precondition(!s.canShare && s.captureWarning != nil)
+      s.discardCapture()
+
+      open(reference)
+      let fresh = ask(action.rawValue)
+      let revision = s.captureRevision
+      run(action, fresh, ConnectionApproval.ds2(in: s)!, peer)
+      finish()
+      waitFor("waiting")
+      precondition(s.canShare && s.page == .reader && s.captureRevision != revision && s.unsavedLog == output)
+      precondition(s.serialReview(action) == nil && ConnectionApproval.ds2(in: s) == nil)
+      _ = call("inspect_packets", ["offset": 0], reject: true)
+      s.share(fresh, revision: revision)
+      waitFor("waiting")
+      let grant = ConnectionApproval(id: fresh, code: s.request!.code, revision: s.captureRevision,
+        scan: nil, profile: s.title, serial: true, detail: "Share snapshot")
+      precondition(grant.currentShare(in: s, serial: true) && !grant.currentShare(in: s, serial: false))
+      s.share(fresh, revision: s.captureRevision)
+      waitFor("ready")
+      let reply = call("diagnose_session")
+      precondition((reply["app_session"] as? Object)?["action"] as? String == action.rawValue)
+      precondition(reply["fault_count"] as? Int == 0)
+      precondition(((reply["body_memory"] as? Object)?["module"] as? String == "BPM") == (action == .body))
+      precondition((reply["heater_fault_candidates"] as? [Object])?.count == (action == .heater ? 2 : 0))
+      precondition((reply["parking_aid_candidates"] as? [String])?.count == (action == .parking ? 3 : 0))
+      s.transportSerial = false
+      waitFor("closed")
+      precondition(!grant.currentShare(in: s, serial: true))
+      s.transportSerial = true
+      s.discardCapture()
+    }
+    print("DS2 · three scoped reads, stop, stale reference, profile, cleanup, separate consent and revocation passed")
+    return
   }
   if addressOnly {
     let action = AdapterAction.address

@@ -191,6 +191,39 @@ struct ConnectionApproval: Identifiable {
   let profile: String
   let serial: Bool
   let detail: String
+  var referenceURL: URL? = nil
+
+  var prompt: String {
+    guard let scan else { return "Share snapshot" }
+    switch scan {
+    case .identify: return "Find VIN on test buses"
+    case .address: return "Address scan"
+    case .inspection: return "Detailed scan"
+    case .media: return "Media scan"
+    case .freeze, .calibration, .monitor, .heater, .parking, .body: return scan.label
+    default: return "Start test scan"
+    }
+  }
+
+  var confirmButton: String {
+    guard let scan else { return "Share" }
+    if scan.usesDS2 || scan == .freeze || scan == .calibration { return "Read" }
+    if scan == .identify { return "Find VIN" }
+    return scan == .monitor ? "Record" : "Start scan"
+  }
+
+  @MainActor static func ds2(in session: Session) -> Self? {
+    guard !session.busy, !session.adapterActive, let r = session.request, !r.shared,
+      let action = r.scanAction, action.usesDS2, session.requestedCapture == nil,
+      let url = session.captureURL, session.serialReview(action) != nil
+    else { return nil }
+    let review = session.adapterReview(action, route: .hs29)
+    return Self(
+      id: r.id, code: r.code, revision: review.revision, scan: action, profile: session.title,
+      serial: review.serial, detail: review.warning
+        + "\n\nConfirm an independent read of this controller. Compare the code before approving. Sharing the new result requires a second approval.",
+      referenceURL: url)
+  }
 
   @MainActor func currentScan(in session: Session, serial selectedSerial: Bool) -> AdapterAction? {
     guard let scan, let r = session.request, !r.shared,
@@ -198,6 +231,10 @@ struct ConnectionApproval: Identifiable {
       session.unsavedLog == nil, profile == session.title, revision == session.captureRevision,
       serial == selectedSerial, !r.usesSharedTransport || serial == session.transportSerial
     else { return nil }
+    if scan.usesDS2 {
+      guard let fresh = Self.ds2(in: session), fresh.detail == detail, fresh.referenceURL == referenceURL
+      else { return nil }
+    }
     return scan
   }
 
@@ -346,6 +383,10 @@ private struct AppRequests: View {
         } else if r.timeline {
           TimelineRequest(s: s, id: r.id).id(r.id)
         } else if s.canShare {
+          if let action = r.scanAction, action.usesDS2 {
+            Text(action.label + " · " + s.title + " · Includes VIN and controller identification")
+              .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          }
           HStack {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
             Text(s.raw ? "Raw CAN" : "Responses").tagText()
@@ -359,6 +400,13 @@ private struct AppRequests: View {
                   + " with this local client? It may contain VINs and private data. Your client may send results to a provider. Compare the code before approving."
               )
             }.disabled(s.busy)
+          }
+        } else if s.runningRequest(r.id) && s.activeDS2 != nil {
+          HStack {
+            Text("Reading DS2 fault memory on pin 8…")
+            Spacer()
+            Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopDS2() }
+              .disabled(s.stopping)
           }
         } else if s.runningRequest(r.id) && s.activeMonitor != nil {
           HStack {
@@ -410,6 +458,7 @@ private struct AppRequests: View {
         } else if let action = r.scanAction, action.scansModules, action.routes(year: s.profile.year).isEmpty {
           Text(action.unsupportedYear).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
         } else if let action = r.scanAction {
+          let ds2Review = s.serialReview(action)
           HStack {
             Text(r.vinSearch ? "VIN only · HS and MS" : s.title)
             Picker("Transport", selection: transport) {
@@ -417,23 +466,32 @@ private struct AppRequests: View {
               Text("USB serial").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218).disabled(s.busy)
             Spacer()
-            Button(r.vinSearch ? "Review VIN search…" : (r.freeze || r.calibration) ? "Review read…"
+            Button(r.vinSearch ? "Review VIN search…" : (r.freeze || r.calibration || action.usesDS2) ? "Review read…"
               : r.telemetry ? "Review recording…" : "Review scan…") {
+              if action.usesDS2 {
+                approval = ConnectionApproval.ds2(in: s)
+                return
+              }
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: action, profile: s.title,
                 serial: serial,
                 detail: (r.vinSearch ? "" : s.title + " · ")
                   + action.warning(.hs29, serial: serial, year: s.profile.year))
-            }.disabled(s.busy)
+            }.disabled(s.busy || (action.usesDS2 && ds2Review == nil))
           }
-          if r.telemetry {
+          if action.usesDS2 {
+            Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            DS2ReferencePanel(s: s, action: action, review: ds2Review)
+          } else if r.telemetry {
             Text("Check support, then send up to 36 requests for RPM, coolant temperature, speed, engine load, manifold pressure and airflow.")
               .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           } else if action == .address || action == .inspection || action == .media || action == .freeze || action == .calibration {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
-          Text("Isolated test buses only. Compare the code. Results need a second approval.")
-            .foregroundStyle(amber)
+          Text(action.usesDS2
+            ? "Compare the code. Your reference stays private. Sharing results requires separate approval."
+            : "Isolated test buses only. Compare the code. Results need a second approval.")
+            .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
         }
       } else if s.listening, let copyRecording {
         HStack {
@@ -453,27 +511,15 @@ private struct AppRequests: View {
       MeasurementConfirmation(s: s, review: $0)
     }.alert(item: $approval) { a in
       Alert(
-        title: Text(
-          (a.scan == .identify ? "Find VIN on test buses · "
-            : a.scan == .address ? "Address scan · "
-            : a.scan == .inspection ? "Detailed scan · "
-            : a.scan == .media ? "Media scan · "
-            : a.scan == .freeze ? "Read OBD freeze frame · "
-            : a.scan == .calibration ? "Read OBD calibration IDs · "
-            : a.scan == .monitor ? "Record OBD telemetry · "
-            : a.scan != nil ? "Start test scan · " : "Share snapshot · ")
-            + a.code + "?"),
+        title: Text(a.prompt + " · " + a.code + "?"),
         message: Text(a.detail),
-        primaryButton: .default(
-          Text(a.scan == .identify ? "Find VIN" : (a.scan == .freeze || a.scan == .calibration) ? "Read"
-            : a.scan == .monitor ? "Record" : a.scan != nil ? "Start scan" : "Share")
-        ) {
+        primaryButton: .default(Text(a.confirmButton)) {
           if a.scan != nil {
             guard let action = a.currentScan(in: s, serial: serial) else {
               s.notice = "The setup or request changed. Review the scan again."
               return
             }
-            s.runAdapter(action, route: .hs29, serial: a.serial, requestID: a.id)
+            s.runAdapter(action, route: .hs29, serial: a.serial, requestID: a.id, ds2Approval: action.usesDS2 ? a : nil)
           } else {
             guard a.currentShare(in: s, serial: serial) else {
               s.notice = "The setup or request changed. Review the snapshot again."

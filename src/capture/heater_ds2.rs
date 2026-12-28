@@ -211,6 +211,29 @@ impl Reference {
     }
 }
 
+pub(super) fn recorded(log: &str, a: &Analysis, expected: Option<&Reference>) -> bool {
+    let Some((1, h, faults)) = parse(log, a, true) else {
+        return false;
+    };
+    // The driver labels even an FBH reference as AHCM when recording.
+    let id = &a.packets[0].bytes;
+    h.origin == "recording"
+        && h.module == "AHCM"
+        && id.len() >= 6
+        && faults.len() <= usize::from(MAX_RECORDS)
+        && a.packets.iter().enumerate().skip(1).all(|(i, packet)| {
+            !a.packets[..i]
+                .iter()
+                .any(|other| other.bytes == packet.bytes)
+        })
+        && expected.is_none_or(|r| {
+            r.vin == h.vin
+                && r.node == id[0]
+                && &r.identity == id
+                && faults.len() <= usize::from(r.max_records)
+        })
+}
+
 pub(super) fn annotate(log: &str, a: &mut Analysis) {
     let Some((start, Header { origin, .. }, faults)) = parse(log, a, false) else {
         return;
