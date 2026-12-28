@@ -87,6 +87,7 @@ fn entries(count: u8) -> Vec<u8> {
 
 struct Peer {
     fake: Fake,
+    commands: usize,
     control: Arc<SurveyControl>,
     routes: VecDeque<(u16, u32, u32)>,
     script: VecDeque<Module>,
@@ -97,6 +98,16 @@ struct Peer {
 
 impl Pipe for Peer {
     fn send(&mut self, b: &[u8]) -> Result<(), String> {
+        // Count every wire command, including flow control and teardown.
+        // The script handles transmit directly, bypassing Fake::send.
+        let expected = 1 + self.commands % 255;
+        self.commands += 1;
+        assert_eq!(
+            usize::from(word(b, 10)),
+            expected,
+            "command {}",
+            self.commands
+        );
         let node = word(b, 4);
         match word(b, 8) {
             13 => {
@@ -189,6 +200,7 @@ fn run(year: u16, modules: Vec<Module>, failure: Option<&'static str>) -> crate:
     let control = Arc::new(SurveyControl::default());
     let mut peer = Peer {
         fake: Fake::default(),
+        commands: 0,
         routes,
         script: modules.into(),
         active: None,
@@ -401,6 +413,10 @@ fn expired_inspection_does_not_send_a_followup() {
 fn inspection_2008_native_serial_stream() {
     use serialport::{SerialPort, TTYPort};
     use std::io::{Read as _, Write as _};
+    // 13 setup, bus switch and teardown commands, 10 refused VIN reads
+    // (5 each), 10 full modules (26 each), 61 snapshot records (3 each)
+    // and 6 index flow controls. The second wrap lands on MS close.
+    const COMMANDS: usize = 13 + 10 * 5 + 10 * 26 + 61 * 3 + 6;
     let (mut tty, host) = TTYPort::pair().unwrap();
     tty.set_timeout(Duration::from_secs(5)).unwrap();
     let control = Arc::new(SurveyControl::default());
@@ -409,6 +425,7 @@ fn inspection_2008_native_serial_stream() {
         let routes = survey::plan(2008);
         let mut peer = Peer {
             fake: Fake::default(),
+            commands: 0,
             control: selected,
             routes: routes
                 .iter()
@@ -418,10 +435,14 @@ fn inspection_2008_native_serial_stream() {
                 .iter()
                 .map(|r| {
                     let mut m = Module::default();
-                    if matches!(r.module, "PCM" | "RLM" | "ACM") {
-                        m.complete(2008, 2);
-                    } else {
-                        m.read(&VIN_QUERY, &hex("7f2231"));
+                    match r.module {
+                        "PCM" => m.complete(2008, 32),
+                        "RLM" => m.complete(2008, 2),
+                        "ACM" => m.complete(2008, 27),
+                        "TCM" | "TCCM" | "VDM" | "IPC" | "RBM" | "TPM" | "DCSM" => {
+                            m.complete(2008, 0)
+                        }
+                        _ => m.read(&VIN_QUERY, &hex("7f2231")),
                     }
                     m
                 })
@@ -430,7 +451,7 @@ fn inspection_2008_native_serial_stream() {
             stamp: 0,
             interrupt: "",
         };
-        for _ in 0..400 {
+        for _ in 0..COMMANDS {
             let mut header = [0; 4];
             tty.read_exact(&mut header).unwrap();
             let n = word(&header, 0);
@@ -447,9 +468,16 @@ fn inspection_2008_native_serial_stream() {
                 break;
             }
         }
+        assert_eq!(peer.commands, COMMANDS);
         assert!(peer.script.is_empty() && peer.routes.is_empty());
         assert_eq!(peer.fake.ops.first(), Some(&0x109));
         assert!(peer.fake.ops.ends_with(&[7, 5]));
+        let tail = &peer.fake.requests[peer.fake.requests.len() - 3..];
+        let close: Vec<_> = tail
+            .iter()
+            .map(|b| (word(b, 4), word(b, 8), word(b, 10)))
+            .collect();
+        assert_eq!(close, [(DEVICE, 12, 255), (MS, 7, 1), (DEVICE, 5, 2)]);
         tty
     });
     let (note, log) = crate::mongoose::serial_survey_test(
@@ -461,7 +489,10 @@ fn inspection_2008_native_serial_stream() {
     let tagged = crate::annotate_scan(log, note, "inspection".into(), 2008);
     assert!(crate::capture::inspection_log(&tagged));
     let a = crate::analyze(tagged);
-    assert_eq!(a.scan_outcome.unwrap().survey_fault_reads_skipped.len(), 17);
+    let outcome = a.scan_outcome.unwrap();
+    assert!(!outcome.incomplete && !outcome.cleanup_uncertain);
+    assert_eq!(outcome.survey_fault_reads_skipped.len(), 10);
+    assert_eq!((a.damaged, a.skipped, a.packets.len()), (0, 0, 181));
     assert_eq!(
         (
             a.uds_sources.len(),
@@ -469,8 +500,8 @@ fn inspection_2008_native_serial_stream() {
             a.freeze_frames.len(),
             a.module_parts.len()
         ),
-        (20, 3, 6, 15)
+        (20, 10, 61, 50)
     );
-    assert_eq!(a.snapshot_coverage.len(), 3);
+    assert_eq!(a.snapshot_coverage.len(), 10);
     assert!(a.snapshot_coverage.iter().all(|c| c.verified));
 }

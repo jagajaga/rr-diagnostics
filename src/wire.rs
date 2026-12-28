@@ -88,6 +88,13 @@ fn request(node: u16, op: u16, seq: u16, payload: &[u8]) -> Vec<u8> {
     out.extend(payload);
     out
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transmission {
+    Idle,
+    Waiting,
+    Confirmed,
+}
+
 struct Link<'a, T: Pipe> {
     pipe: &'a mut T,
     seq: u16,
@@ -98,7 +105,7 @@ struct Link<'a, T: Pipe> {
     opened: bool,
     filters: Vec<u32>,
     supply: power::Supply,
-    tx_done: bool,
+    tx: Transmission,
     freeze: Option<freeze::Window>,
     journal: String,
     extended: bool,
@@ -136,6 +143,11 @@ impl<T: Pipe> Link<'_, T> {
         Ok(None)
     }
     fn ingest(&mut self, b: &[u8]) -> Result<(), String> {
+        // The driver has only one outstanding command. A second response,
+        // even one with a plausible future sequence, is never bus traffic.
+        if word(b, 4) & 0x8000 != 0 {
+            return Err("Unexpected adapter reply outside the matching command".into());
+        }
         if self.recorder.is_some() && matches!(word(b, 4), 9 | 10) {
             return self.observe(b);
         }
@@ -143,7 +155,7 @@ impl<T: Pipe> Link<'_, T> {
             return Ok(());
         }
         if let Some(window) = self.freeze.as_mut() {
-            window.check(b, self.seq, self.tx_done)?;
+            window.check(b, self.seq, self.tx == Transmission::Confirmed)?;
         }
         match word(b, 4) {
             10 if b.len() >= 20
@@ -155,11 +167,11 @@ impl<T: Pipe> Link<'_, T> {
                     word(b, 6)
                 ));
             }
-            10 if b.len() >= 20 && long(b, 12) == 0x106 && word(b, 6) == self.seq => {
-                if self.channel == Some(pin8::LINE) && (self.tx_done || self.line.start.is_none()) {
-                    return Err("Unexpected serial confirmation".into());
+            10 if b.len() >= 20 && long(b, 12) == 0x106 => {
+                if self.tx != Transmission::Waiting || word(b, 6) != self.seq {
+                    return Err("Transmission unconfirmed · stale or duplicate completion".into());
                 }
-                self.tx_done = true
+                self.tx = Transmission::Confirmed;
             }
             10 if self.channel == Some(pin8::LINE) && (b.len() < 20 || long(b, 12) != 0x108) => {
                 return Err("Unexpected serial status or stale confirmation".into());
@@ -183,13 +195,15 @@ impl<T: Pipe> Link<'_, T> {
                 {
                     return Ok(());
                 }
-                if self.discovering && (self.inbox.rx.is_none() || !self.tx_done) {
+                if self.discovering && self.inbox.rx != Some(id) {
                     return Ok(());
                 }
-                if let Some(expected) = self.inbox.rx {
-                    if id != expected {
-                        return Ok(());
-                    }
+                if (self.discovering || self.channel == Some(ISO))
+                    && self.tx != Transmission::Confirmed
+                {
+                    return Err("CAN response outside a confirmed transmission".into());
+                }
+                if self.inbox.rx.is_some() {
                     if self.inbox.frames.len() >= 600 {
                         return Err("Too many frames for one response".into());
                     }
@@ -224,7 +238,19 @@ impl<T: Pipe> Link<'_, T> {
         Ok(())
     }
     fn command(&mut self, node: u16, op: u16, data: &[u8]) -> Result<Vec<u8>, String> {
-        self.seq += 1;
+        // The reference driver widens a nonzero byte to a 16-bit field.
+        // Compare the entire returned word. A short sequence is not an
+        // identity check, and a response already buffered cannot be ours.
+        if op == 8 && !self.rx.is_empty() {
+            return Err("Trailing adapter data before transmission".into());
+        }
+        self.tx = if op == 8 {
+            Transmission::Waiting
+        } else {
+            Transmission::Idle
+        };
+        let mut buffered = self.rx.len();
+        self.seq = self.seq % 255 + 1;
         let seq = self.seq;
         self.pipe.send(&request(node, op, seq, data))?;
         let deadline = Instant::now() + NORMAL;
@@ -234,6 +260,9 @@ impl<T: Pipe> Link<'_, T> {
                 && word(&b, 4) == (op | 0x8000)
                 && word(&b, 6) == seq
             {
+                if buffered > 0 {
+                    return Err("Adapter reply began before its request".into());
+                }
                 if op == 0x100 {
                     return if b.len() == 12 && self.rx.is_empty() {
                         Ok(b)
@@ -256,6 +285,7 @@ impl<T: Pipe> Link<'_, T> {
                 }
                 return Ok(b);
             }
+            buffered = buffered.saturating_sub(b.len() + 4);
             if node == DEVICE && !self.opened && matches!(op, 0x100 | 0x109) {
                 return Err("Unexpected initial board response".into());
             }
@@ -406,7 +436,6 @@ impl<T: Pipe> Link<'_, T> {
             0xdf,
         ];
         data.extend(service);
-        self.tx_done = false;
         let begin = self.log.len();
         write!(self.journal, "\n7DF {service:02X?}").unwrap();
         if let Some(window) = self.freeze.as_mut() {
@@ -416,11 +445,11 @@ impl<T: Pipe> Link<'_, T> {
         self.collect(1300)?;
         if let Some(window) = self.freeze.as_mut() {
             *window = freeze::Window::Idle;
-            if !self.rx.is_empty() {
-                return Err("Partial adapter packet at the end of the freeze frame window".into());
-            }
         }
-        if !self.tx_done {
+        if !self.rx.is_empty() {
+            return Err("Partial adapter packet at the end of the OBD window".into());
+        }
+        if self.tx != Transmission::Confirmed {
             return Err("Transmit completion unconfirmed. Further requests stopped.".into());
         }
         let a = crate::analyze(self.log[begin..].to_string());
@@ -470,6 +499,9 @@ impl<T: Pipe> Link<'_, T> {
                 errors.push(e)
             }
         }
+        if !self.rx.is_empty() {
+            errors.push("Trailing data after adapter close".into());
+        }
         errors
     }
 }
@@ -500,7 +532,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         opened: false,
         filters: vec![],
         supply: Default::default(),
-        tx_done: false,
+        tx: Transmission::Idle,
         freeze: None,
         journal: String::new(),
         extended: false,
@@ -552,6 +584,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    mod filter_trace;
     mod freeze_tests;
     mod heater_tests;
     mod inspection_tests;
@@ -562,6 +595,7 @@ mod tests {
     mod power_tests;
     mod snapshot_tests;
     mod timeline_tests;
+    mod transaction_tests;
     mod vin_tests;
     use super::*;
     use std::collections::VecDeque;

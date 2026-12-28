@@ -136,13 +136,9 @@ impl<T: Pipe> Link<'_, T> {
         control.check()?;
         self.power()?;
         control.check()?;
-        if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
-            return Err("Unexpected data before snapshot request".into());
-        }
         let bytes = self
             .read_module(r.route.bus, r.route.target, read)?
             .ok_or("Missing or negative response during snapshot read")?;
-        self.quiet_after_read()?;
         control.check()?;
         Ok(bytes)
     }

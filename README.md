@@ -122,7 +122,7 @@ Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V1
 
 To inspect the expected display without a cable, open [the synthetic two-bus recording](tests/survey.log) in **Session → Open responses**. Each source shows available evidence, including the last valid UDS fault reply and last negative reply. A candidate module name is an address hint. Confirm identity independently.
 
-No reply is an unknown result. A zero count applies only to the responding address and service. These tests do not establish ECU compatibility or vehicle health.
+If an operation stops on an [unexpected reply or incomplete cleanup](TECHNICAL.md#command-numbers-and-reply-boundaries), keep the journal with the original capture. Check the adapter and isolated bench before retrying. No reply is an unknown result. A zero count applies only to the responding address and service. These tests do not establish ECU compatibility or vehicle health.
 
 ### Record both CAN buses
 

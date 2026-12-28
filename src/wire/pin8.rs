@@ -67,7 +67,6 @@ impl<T: Pipe> Link<'_, T> {
             start: Some(start),
             bytes: vec![],
         };
-        self.tx_done = false;
         let issued = start.elapsed().as_secs_f64();
         writeln!(self.journal, "DS2 request attempted · {}", hex(req)).unwrap();
         writeln!(
@@ -81,7 +80,7 @@ impl<T: Pipe> Link<'_, T> {
             .and_then(|_| self.collect(1300));
         self.line.start = None;
         result?;
-        if !self.tx_done || !self.rx.is_empty() {
+        if self.tx != Transmission::Confirmed || !self.rx.is_empty() {
             return Err("Unconfirmed DS2 transmission or incomplete envelope".into());
         }
         Ok(())

@@ -96,14 +96,10 @@ impl<T: Pipe> Link<'_, T> {
         control.check()?;
         self.power()?;
         control.check()?;
-        if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
-            return Err("Unexpected data before module request".into());
-        }
         if until.is_some_and(|end| Instant::now() >= end) {
             return Err("Inspection time limit reached".into());
         }
         let reply = self.read_module(route.bus, route.target, read)?;
-        self.quiet_after_read()?;
         control.check()?;
         Ok(reply)
     }

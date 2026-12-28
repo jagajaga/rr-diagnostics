@@ -112,15 +112,10 @@ impl<T: Pipe> Link<'_, T> {
             self.add_filter(r.bus.channel(), &r.bus.filter(Some(r.target)))?;
             self.inbox.rx = Some(r.target.1);
             control.check()?;
-            if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
-                return Err("Unexpected data before VIN request".into());
-            }
             let response = self.read_module(r.bus, r.target, Read::Vin)?;
-            self.quiet_after_read()?;
             control.check()?;
             self.inbox.rx = None;
-            self.remove_filter(r.bus.channel())
-                .map_err(|e| format!("Filter removal failed. Cleanup uncertain · {e}"))?;
+            self.remove_filter(r.bus.channel())?;
             control.check()?;
             if let Some(data) = response {
                 let profile = classify(&data, r.bus)?;

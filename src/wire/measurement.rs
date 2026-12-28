@@ -274,13 +274,6 @@ impl Sdd {
 }
 
 impl<T: Pipe> Link<'_, T> {
-    pub(super) fn quiet_after_read(&mut self) -> Result<(), String> {
-        self.collect(50)?;
-        if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
-            return Err("Unexpected additional response or incomplete adapter data".into());
-        }
-        Ok(())
-    }
     pub(super) fn measure(
         &mut self,
         db: &Sdd,
@@ -306,7 +299,6 @@ impl<T: Pipe> Link<'_, T> {
         let data = self
             .read_module(bus, target, Read::Vin)?
             .ok_or("Missing module VIN. Measurement withheld.")?;
-        self.quiet_after_read()?;
         let vin = std::str::from_utf8(&data[3..]).map_err(|_| "Invalid VIN bytes")?;
         if !vin
             .bytes()
@@ -343,13 +335,9 @@ impl<T: Pipe> Link<'_, T> {
             if Instant::now() >= until {
                 return Err("Measurement time limit reached".into());
             }
-            if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
-                return Err("Unexpected data before measurement request".into());
-            }
             let bytes = self
                 .read_module(bus, target, Read::Measurement(selected.did, selected.size))?
                 .ok_or("Missing or negative measurement reply")?;
-            self.quiet_after_read()?;
             let stamp = self.inbox.timestamp;
             if previous.is_some_and(|last| last >= stamp) {
                 return Err("Repeated or reversed adapter time".into());

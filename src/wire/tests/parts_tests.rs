@@ -156,6 +156,7 @@ fn run(route: Route, fault: &'static str) -> (String, crate::Analysis, Peer) {
         route,
         fake: Fake {
             fault,
+            fail_at: if fault == "filter removal" { 14 } else { 0 },
             stop_after_vin: (fault == "stop after vin").then(|| control.clone()),
             ..Default::default()
         },
@@ -189,6 +190,15 @@ fn identify_on_both_buses_and_widths_after_pending() {
             assert_eq!(hex(&part.hex), text.as_bytes());
         }
     }
+}
+
+#[test]
+fn filter_failure_never_erases_read_parts_or_implies_clean_shutdown() {
+    let (note, a, peer) = run(PCM, "filter removal");
+    assert_eq!(peer.sent, IDS);
+    assert_eq!(a.module_parts.len(), IDS.len());
+    assert!(note.contains("Incomplete session") && note.contains("Cleanup uncertain"));
+    assert!(peer.fake.ops.ends_with(&[14, 7, 5]));
 }
 
 #[test]

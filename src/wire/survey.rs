@@ -296,8 +296,7 @@ impl<T: Pipe> Link<'_, T> {
                 }
             }
             self.inbox.rx = None;
-            self.remove_filter(bus.channel())
-                .map_err(|e| format!("Filter removal failed. Cleanup uncertain · {e}"))?;
+            self.remove_filter(bus.channel())?;
             control.check()?;
         }
         writeln!(self.journal,"\n{} candidates · {matched} VIN matches · {answered} fault replies · {records} records under mask AF. Other responses unknown.",routes.len()).unwrap();

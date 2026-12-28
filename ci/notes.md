@@ -2,10 +2,10 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Connector power check** now rejects readings below 9,000 mV or at or above 36,264 mV. Previous builds accepted any nonzero indication. These [adapter limits](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#connector-power-indication) cannot establish that the voltage is safe. Check bench power independently.
+**Long scans** now cycle adapter command numbers from 255 back to 1. The previous driver sent 256. The fix matched four rollovers in [1,041 recorded reference exchanges](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#command-numbers-and-reply-boundaries). A simulated 2008 inspection exercised 512 commands over a Mac virtual serial port.
 
-**OBD freeze frames** show saved engine conditions in Fault codes, Systems, Session and the diagnostic report. The app keeps stored readings separate from live measurements. Try the [synthetic recording](https://github.com/jagajaga/rr-diagnostics/blob/main/tests/fixtures/obd-freeze.log) through Session → Open responses.
+**Quick scans and discovery** stop on ambiguous module replies. The driver also rejects stale transmission confirmations and reports uncertain filter removal. Save the original recording and adapter journal if a scan stops.
 
-**Isolated bench only.** The new [frame 00 read](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#obd-freeze-frames) checks the trigger before and after the readings. [MCP clients](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#request-an-obd-freeze-frame) can request this operation. Starting it and sharing the fresh result require separate approvals. USB and virtual serial tests used software peers.
+**Configuration** can compare [raw recordings](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/configuration.md#compare-raw-recordings) in the app or MCP. Two real 2010 recordings support this comparison. Individual settings and applicability to a 2008 diesel remain unverified.
 
-The first check is USB identification with the vehicle end disconnected. Firmware, electrical silence, simultaneous reception and module reads still need physical validation. No ECU writes or tuning. [Bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).
+**Isolated bench only.** The first check is USB identification with the vehicle end disconnected. Firmware, electrical silence, simultaneous reception and module reads still need physical validation. No ECU writes or tuning. [Bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).

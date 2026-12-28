@@ -167,7 +167,10 @@ impl<T: Pipe> Link<'_, T> {
         let handle = self.filters.pop().ok_or("No active filter")?;
         let mut remove = vec![if node == ISO { 2 } else { 0 }, 0, 0, 0];
         remove.extend(handle.to_le_bytes());
-        self.command(node, 14, &remove).map(|_| ())
+        // Do not retry an uncertain removal. The handle may have been retired.
+        self.command(node, 14, &remove)
+            .map(|_| ())
+            .map_err(|e| format!("Filter removal failed. Cleanup uncertain · {e}"))
     }
     // Called only for a fixed read or a single ISO-TP Continue To Send.
     fn tx(&mut self, bus: Bus, target: Target, read: Option<Read>) -> Result<(), String> {
@@ -179,7 +182,6 @@ impl<T: Pipe> Link<'_, T> {
         b.extend(12u32.to_le_bytes());
         b.extend(target.0.to_be_bytes());
         b.extend(frame);
-        self.tx_done = false;
         writeln!(
             self.journal,
             "{:X} → {:X}  {frame:02X?}",
@@ -188,7 +190,7 @@ impl<T: Pipe> Link<'_, T> {
         .unwrap();
         self.command(bus.channel(), 8, &b)?;
         let until = Instant::now() + Duration::from_millis(1100);
-        while !self.tx_done {
+        while self.tx != Transmission::Confirmed {
             let frame = self.next(until)?.ok_or("CAN transmission unconfirmed")?;
             self.ingest(&frame)?;
         }
@@ -200,8 +202,26 @@ impl<T: Pipe> Link<'_, T> {
         target: Target,
         read: Read,
     ) -> Result<Option<Vec<u8>>, String> {
+        // Quick surveys and full inspections must use the same boundaries.
+        // A second reply must never be discarded to start another request.
+        if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
+            return Err("Unexpected data before module request".into());
+        }
         self.inbox.last_negative = None;
-        self.inbox.frames.clear();
+        let reply = self.module_exchange(bus, target, read)?;
+        self.collect(50)?;
+        if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
+            return Err("Unexpected additional response or incomplete adapter data".into());
+        }
+        Ok(reply)
+    }
+
+    fn module_exchange(
+        &mut self,
+        bus: Bus,
+        target: Target,
+        read: Read,
+    ) -> Result<Option<Vec<u8>>, String> {
         self.tx(bus, target, Some(read))?;
         let mut deadline = Instant::now() + Duration::from_millis(1100);
         let mut payload = Vec::new();
