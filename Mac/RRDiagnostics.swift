@@ -111,6 +111,43 @@ import SwiftUI
       session.page = .reader
       print("Calendar candidate checked against recorded elapsed time")
     }
+    if let identifier = ProcessInfo.processInfo.environment["RR_SDD_MONITOR"] {
+      session.discardCapture()
+      session.useSddMonitor = true
+      session.page = .signals
+      if !identifier.isEmpty {
+        guard let option = session.monitorOptions.first(where: { $0.identifier == identifier })
+        else {
+          exit(1)
+        }
+        session.monitorKey = option.key
+        if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
+          session.request = RelayRequest(
+            id: 1, code: "D45C2107", survey: false,
+            measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: option.key),
+            shared: false)
+          session.page = .assistant
+        }
+        guard let review = session.measurementReview(), session.stillCurrent(review),
+          review.warning.contains(option.review),
+          review.db.recordMeasurement(
+            year: review.year, engine: review.engine, key: option.key, serial: review.serial,
+            confirmed: false, control: MonitorControl()
+          ).log.isEmpty
+        else { exit(1) }
+        print("SDD · packaged monitor selection and confirmation checked")
+      }
+    }
+    if let path = ProcessInfo.processInfo.environment["RR_MONITOR_LOG"], let db = session.sdd {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let result = db.reopenMeasurement(log: log)
+      guard result.samples.count == 7, result.samples.first?.value == 36,
+        result.samples.last?.value == 72
+      else { exit(1) }
+      session.adopt(result, rawMode: false, synthetic: true, sourceText: log)
+      session.page = .signals
+      print("SDD · packaged synthetic recording reopened")
+    }
     if let screen = ProcessInfo.processInfo.environment["RR_SCREEN"],
       let page = Page(rawValue: screen)
     {

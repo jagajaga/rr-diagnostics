@@ -29,7 +29,16 @@ params!(GuidanceQuery{year:u16,engine:String,query:String,module:Option<String>,
 const GUIDANCE_NOTE: &str = "Candidate references only. Verify the reporting module, suffix, symptom, equipment and session requirements. Linked means the ID appears in the English catalogue. No procedure, authorization or confirmed cause.";
 params!(UsbWatch { wait_seconds: u8 });
 params!(AppRequest { action: String });
+params!(MonitorRequest {
+    year: u16,
+    engine: String,
+    key: u32
+});
 params!(Vin { vin: String });
+params!(MonitorQuery {
+    year: u16,
+    engine: String
+});
 params!(Measurements{year:u16,engine:String,query:String,source:Option<String>,l322_only:Option<bool>,offset:usize});
 params!(Plot {
     year: u16,
@@ -123,6 +132,13 @@ impl Diagnostics {
     fn report(&self, a: &Analysis) -> serde_json::Value {
         let mut result = summary(a);
         if let Some(db) = &self.sdd {
+            if a.scan_outcome
+                .as_ref()
+                .is_some_and(|s| s.operation == "measurement")
+            {
+                let values = db.recorded_monitor(a);
+                result["monitor"] = json!({"note":"Candidate snapshot conversions. Complete, single-source recordings only. No verified physical reading.","samples":values});
+            }
             result["sdd_note"] = json!(
                 "Requires one recognized VIN. First 25 distinct source and code pairs, up to 8 candidates each. Confirm module and suffix. No cause proven."
             );
@@ -264,6 +280,19 @@ impl Diagnostics {
         Ok(json!({"breakpoint_note":breakpoint_note(p.year),"total":fields.len(),"source":p.source,"note":MEASUREMENT_NOTE,"entries":fields.iter().skip(p.offset).take(50).collect::<Vec<_>>(), "capture_incomplete":p.source.is_some() && view.capture.as_ref().is_some_and(|a|a.damaged>0 || a.truncated || a.sequence_gaps>0)}).to_string())
     }
     #[tool(
+        description = "List SDD bench recording choices in Mac Telemetry for a year and engine. Requires library access. Candidate routes and layouts only. No USB access or execution.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_monitor_options(
+        &self,
+        Parameters(p): Parameters<MonitorQuery>,
+    ) -> Result<String, String> {
+        let view = self.snapshot();
+        let db = self.measurement_db(&view, p.year, &p.engine, false)?;
+        let choices = db.monitor_options(p.year, p.engine);
+        Ok(json!({"total":choices.len(),"choices":choices,"note":"Operator review in Mac Telemetry required. Isolated bench only. No hardware support inferred."}).to_string())
+    }
+    #[tool(
         description = "Extract time, raw counts, converted value and state for one recorded SDD candidate. Use the same year, engine, exact source and numeric key returned by list_measurements. Up to 500 points per page. No commands.",
         annotations(read_only_hint = true)
     )]
@@ -304,6 +333,35 @@ impl Diagnostics {
         tokio::task::spawn_blocking(move || rrdiagnostics::collect_usb(p.wait_seconds))
             .await
             .map_err(|_| "USB collection interrupted".to_string())?
+    }
+    #[tool(
+        description = "Ask the Mac operator to review one isolated bench recording. Use the exact year, engine and key from list_monitor_options. Requires --app and shared SDD. Show the code to the operator. They must approve recording and sharing separately. Wait for coverage.app_session.state ready before diagnose_session. Release via request_session.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    fn request_measurement(
+        &self,
+        Parameters(p): Parameters<MonitorRequest>,
+    ) -> Result<String, String> {
+        let app = self
+            .app
+            .as_ref()
+            .ok_or("App requests disabled. Configure with --app.")?;
+        let view = app.snapshot();
+        let db = self.measurement_db(&view, p.year, &p.engine, false)?;
+        if !db
+            .monitor_options(p.year, p.engine.clone())
+            .iter()
+            .any(|o| o.key == p.key)
+        {
+            return Err(
+                "Select a measurement offered by list_monitor_options for this profile.".into(),
+            );
+        }
+        app.request_measurement(bridge::RelayMeasurement {
+            year: p.year,
+            engine: p.engine,
+            key: p.key,
+        })
     }
     #[tool(
         description = "With --app, ask the operator for the current snapshot (current) or to review a fresh isolated two-bus test (survey). Show the code to the operator. Wait for coverage.app_session.state ready before analysis. release forgets access. No automatic hardware access.",

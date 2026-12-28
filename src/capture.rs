@@ -34,7 +34,7 @@ pub struct Analysis {
     pub damaged: u32,
     pub sequence_gaps: u32,
 }
-#[derive(uniffi::Record, Debug)]
+#[derive(uniffi::Record, Debug, serde::Serialize)]
 pub struct Reading {
     pub time: f64,
     pub source: String,
@@ -159,6 +159,21 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
+        [0x62, hi, lo, data @ ..]
+            if !data.is_empty()
+                && [*hi, *lo] != [0xf1, 0x90]
+                && out
+                    .scan_outcome
+                    .as_ref()
+                    .is_some_and(|s| s.operation == "measurement") =>
+        {
+            Some(format!(
+                "UDS data candidate · {:02X}{:02X} · {} bytes",
+                hi,
+                lo,
+                data.len()
+            ))
+        }
         [0x7f, sid, nrc] => Some(format!("Negative response to {sid:02X} · NRC {nrc:02X}")),
         _ => None,
     }
@@ -346,12 +361,12 @@ impl ScanOutcome {
             return false;
         }
         let survey = self.operation == "survey";
-        let uds = self.operation == "uds";
+        let uds = matches!(self.operation.as_str(), "uds" | "measurement");
         if !matches!(
             self.operation.as_str(),
-            "survey" | "uds" | "obd" | "scan" | "monitor"
+            "survey" | "uds" | "obd" | "scan" | "monitor" | "measurement"
         ) || (!self.incomplete && !self.routes_not_reached.is_empty())
-            || (!uds && self.discovery_fault_reads_skipped != 0)
+            || (self.operation != "uds" && self.discovery_fault_reads_skipped != 0)
             || (!survey && !uds && self.unanswered_windows != 0)
             || ((survey || uds) && (self.missing_primary != 0 || self.missing_secondary != 0))
         {

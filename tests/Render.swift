@@ -6,6 +6,15 @@ import SwiftUI
     try testConnection()
     try testRelay()
     let s = Session(loadLibrary: false)
+    let monitor = Session(loadLibrary: false)
+    monitor.useSddMonitor = true
+    precondition(monitor.monitorOptions.isEmpty && monitor.measurementReview() == nil)
+    let names = [
+      Reading(time: 1, source: "hs0 701", signal: "Channel, \"left\"", value: 12),
+      Reading(time: 1, source: "hs0 701", signal: "Channel, right", value: 15),
+    ]
+    let channels = SignalSeries.group(names)
+    precondition(channels.count == 2 && channels[0].csv.contains("\"Channel, \"\"left\"\"\""))
     if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
       let db = Sdd.open(path: path)
       precondition(db.problem().isEmpty)
@@ -18,6 +27,55 @@ import SwiftUI
       precondition(attrs[.posixPermissions] as? Int == 0o600)
       s.sdd = Sdd.open(path: file.path)
       precondition(s.sdd?.search(year: 2008, engine: "3.6 TDV8", query: "").count == 2337)
+      if db.hasMeasurements() {
+        monitor.sdd = db
+        let choices = monitor.monitorOptions
+        guard let first = choices.first(where: { $0.module == "PCM" && $0.identifier == "0504" })
+        else { preconditionFailure("Missing TDV8 monitor option") }
+        precondition(Set(choices.map(\.key)).count == choices.count)
+        precondition(monitor.measurementReview() == nil)
+        monitor.monitorKey = first.key
+        let review = monitor.measurementReview()!
+        precondition(monitor.stillCurrent(review) && review.warning.contains(first.review))
+        precondition(review.warning.contains("Direct USB") && review.warning.contains("3.6 TDV8"))
+        monitor.runAdapter(.monitor, route: .hs11, serial: false, requestID: 1, measurement: review)
+        precondition(!monitor.busy && monitor.activeMonitor == nil && !monitor.notice.isEmpty)
+        monitor.busy = true
+        precondition(!monitor.stillCurrent(review))
+        monitor.busy = false
+        monitor.importing = true
+        precondition(!monitor.stillCurrent(review))
+        monitor.importing = false
+        monitor.unsavedLog = "unsaved"
+        precondition(!monitor.stillCurrent(review))
+        monitor.unsavedLog = nil
+        monitor.transportSerial = true
+        precondition(!monitor.stillCurrent(review))
+        precondition(monitor.measurementReview()!.warning.contains("USB serial"))
+        monitor.transportSerial = false
+        monitor.monitorKey = nil
+        precondition(!monitor.stillCurrent(review))
+        monitor.monitorKey = first.key
+        monitor.useSddMonitor = false
+        precondition(!monitor.stillCurrent(review))
+        monitor.useSddMonitor = true
+        monitor.discardCapture()
+        precondition(!monitor.stillCurrent(review))
+        let updated = monitor.measurementReview()!
+        monitor.sdd = s.sdd
+        precondition(monitor.monitorKey == nil)
+        monitor.monitorKey = first.key
+        precondition(!monitor.stillCurrent(updated))
+        let other = monitor.options.first { $0.year == 2006 }!
+        monitor.choose(other)
+        precondition(monitor.monitorKey == nil && monitor.monitorOptions.isEmpty)
+        let conflictingVIN =
+          "(0.1) hs0 7E8#101462F19053414C\n(0.2) hs0 7E8#214D463145343041\n(0.3) hs0 7E8#2241313233343536"
+        monitor.choose(s.profile)
+        monitor.monitorKey = first.key
+        monitor.adopt(analyze(log: conflictingVIN), rawMode: false, synthetic: true)
+        precondition(monitor.monitorMismatch && monitor.measurementReview() == nil)
+      }
     }
     print(usbInventory())
     precondition(s.profile.engine == "3.6 TDV8" && s.page == .systems && s.capture == nil)
@@ -109,7 +167,7 @@ import SwiftUI
         in (Page.allCases + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
           .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
-          .systems, .adapter, .adapter, .reader,
+          .systems, .adapter, .adapter, .reader, .signals,
         ])
         .enumerated()
       {
@@ -212,6 +270,11 @@ import SwiftUI
           precondition(
             s.sourceIndex.replyCounts.isEmpty && s.diagnosticReport.contains("0080000000000000"))
         }
+        if idx == 30 {
+          s.useSddMonitor = true
+          s.monitorKey = s.monitorOptions.first(where: { $0.identifier == "0504" })?.key
+          precondition(s.measurementReview() == nil || s.sdd != nil)
+        }
         if idx == 19 {
           s.activeSurvey = SurveyControl()
           s.surveyStep = 9
@@ -221,7 +284,8 @@ import SwiftUI
         if idx == 20 {
           s.allowRequests(true, home: home)
           precondition(s.listening)
-          s.request = RelayRequest(id: 1, code: "41C59032", survey: true, shared: false)
+          s.request = RelayRequest(
+            id: 1, code: "41C59032", survey: true, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =
@@ -255,12 +319,21 @@ import SwiftUI
           s.adapterActive = false
           s.busy = false
         }
+        if idx == 30 {
+          s.useSddMonitor = true
+          s.monitorKey = s.monitorOptions.first(where: { $0.identifier == "0504" })?.key
+          precondition(s.measurementReview() == nil || s.sdd != nil)
+        }
         if idx == 19 {
           s.activeSurvey = nil
           s.adapterActive = false
           s.busy = false
         }
         if idx == 20 { s.allowRequests(false) }
+        if idx == 30 {
+          s.useSddMonitor = false
+          s.monitorKey = nil
+        }
         print(w, idx, host.bounds, rep.pixelsWide)
         precondition(Int(host.bounds.width) == w && Int(host.bounds.height) == 720)
         try rep.representation(using: .png, properties: [:])!.write(

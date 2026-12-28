@@ -14,6 +14,7 @@ RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --
 for operation in pin8 parking heater timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
+RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_FIXTURE="$PWD/tests/sample.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 shasum -a 256 out/RRDiagnostics-arm64.zip
 rm -r "$dest"

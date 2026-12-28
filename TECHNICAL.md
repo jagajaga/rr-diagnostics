@@ -153,6 +153,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Record CAN traffic | Channel 0501 or 1501, listen flag and wildcard pass filter. Electrical silence unverified. | Four seconds, up to 50,000 nonempty classic data frames of the selected width |
 | Discover UDS responders | Fixed physical addresses, 22 F1 90 and conditional 19 02 AF with host ISO-TP flow control | VIN candidate and status-filtered fault records on the chosen bus |
 | Scan both CAN buses | Year-specific HS then MS candidates with per-target VIN and gated fault reads | One log and an adapter journal, including incomplete operations |
+| Record SDD measurement | One candidate route, VIN check and a selected 22 read | Up to 30 replies and all eligible fields in that identifier |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
 | Scan OBD responses | Same channel and destination, 09 0A, 03, 07, 0A, 01 05, 01 0C, 01 0D | 7E8 and 7E9, flow control on 7E0 and 7E1 |
 
@@ -160,7 +161,7 @@ The raw CAN implementation draws on a [bench MS trace](https://github.com/Oleg-m
 
 See the [H3 read log](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-script-h3-20260919T081902Z-per-id-fix.txt) for the name and fault requests. The validation report covers the three live PIDs in a separate raw CAN test. The combined sequence here has only run against software. Request transmission requires a matching 0106 indication. Queue acceptance alone is insufficient. The journal counts a decoded matching service and PID in the 1.3 second window as an answer. Delayed or unrelated replies can still be misattributed. No physical ECU identity follows from a CAN ID. The app checks connector power between requests, attempts to remove installed filters and close the channel and device on error, and preserves partial results. A failed cleanup leaves state uncertain. Stop testing and isolate the adapter.
 
-The single-bus and scan logs use device timestamps in microseconds and omits USB metadata, sent requests and adapter indications. Preserve the separate output alongside the log. Device timer rollover, unsupported responses and incomplete multi-frame records limit interpretation. The log does not attest to its source. Both CAN routes require physical validation. K-line electrical initialization and manufacturer service procedures are unavailable.
+The single-bus and scan logs use device timestamps in microseconds and omit USB metadata, sent requests and adapter indications. Preserve the separate output alongside the log. Device timer rollover, unsupported responses and incomplete multi-frame records limit interpretation. The log does not attest to its source. Both CAN routes require physical validation. K-line electrical initialization and manufacturer service procedures are unavailable.
 
 ### Simultaneous CAN recordings
 
@@ -180,13 +181,35 @@ With independently noted readings, [compare_clock](MCP.md#review-saved-evidence)
 
 ### Scan outcome preservation
 
-New nonempty UDS survey, discovery and OBD response logs can start with `# rr-scan-v1 ` and a JSON object. The writer projects completion, cancellation, cleanup, skipped route and missed response counts from the adapter journal. It excludes free text, USB descriptors and error details. The reader limits this header to 1 KiB and validates the field set and route syntax. Treat it as untrusted metadata. An absent header leaves the outcome unknown. A reached route cannot prove a request was sent. Keep the original journal separately for transport diagnosis. The header never authorizes a request.
+New nonempty UDS survey, discovery, manufacturer and OBD response logs can start with `# rr-scan-v1 ` and a JSON object. The writer projects completion, cancellation, cleanup, skipped route and missed response counts from the adapter journal. It excludes free text, USB descriptors and error details. The reader limits this header to 1 KiB and validates the field set and route syntax. Treat it as untrusted metadata. An absent header leaves the outcome unknown. A reached route cannot prove a request was sent. Keep the original journal separately for transport diagnosis. The header never authorizes a request.
 
 ### OBD monitor
 
 The confirmed monitor uses the same ISO channel, HS bus, power checks, 7DF destination and two filters as the OBD scan. It first requests 01 00. Each 41 00 response supplies a [big-endian PID bitmap](https://www.totalcardiagnostics.com/support/Knowledgebase/Article/View/104/0/obd2-pids-for-programmers-technical). Bit 31 represents PID 01. The poll order is 0C, 05, 0D, 04, 0B and 10, restricted to supported PIDs. See the [standard PID conversions](https://www.csselectronics.com/pages/obd2-pid-table-on-board-diagnostics-j1979). These are generic measurements with no bank assignment or manufacturer thresholds.
 
 The driver starts up to 36 data requests over a 60-second scheduling window after discovery. A stop request takes effect between requests. A missing, malformed, duplicate or conflicting response window halts polling. Each accepted source must have advertised the returned PID. A single valid reply can satisfy a window even if the second source is silent. The app drains accepted readings every half second. The original log can also contain rejected replies. Reopening or sharing that log performs ordinary response decoding without the live request checks. Save the report for the adapter journal. No physical timing or sampling frequency has been established.
+
+### Manufacturer monitor
+
+This is an isolated bench experiment. The design combines [UDS ReadDataByIdentifier](https://uds.readthedocs.io/en/stable/pages/knowledge_base/service.html), [published live read research](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0022-live-reading-the-same-reads-repeated-at-a-stated-cadence.md), the [compiled survey routes](#two-bus-survey) and [verified SDD 169 snapshot layouts](#recorded-measurements). These sources do not demonstrate that a particular ECU will respond to a live read. The driver never sweeps identifiers.
+
+* A verified private library must name the L322 year group and the exact module. Engine family and displacement filters apply wherever present. A single compiled route must exist. Generic and module-only definitions are ineligible.
+* A group contains one module and one identifier. The data must fit one classic ISO-TP single frame after the positive response service and two identifier bytes. The entire group is withheld for conversion warnings, different lengths, conflicting names or overlapping bit assignments. Equivalent rows collapse after profile filtering. For the 4.4 TDV8, TCM DD02 has incompatible temperature and voltage interpretations in the same byte. That combination is excluded.
+* Rust resolves the selection again before accessing USB. The module must answer the VIN request with a recognized VIN matching year and engine on its own response address. The driver then sends only the selected 22 read, one at a time, in the default session. It checks power and cancellation between reads. No session change, security access, reset, actuator control or write occurs.
+* At most 30 polls start in a 60-second window after identity checks, with at least 250 ms between reads. Service, identifier, length and source must match. A refusal, silence, extra observed reply, incomplete envelope or non-increasing measurement timestamp halts polling. The 50 ms quiet check cannot exclude every delayed response. A pending response may extend the current request. Device timestamps can wrap. Neither timing nor bus behavior is physically verified.
+* A saved response log carries the advisory operation `measurement`. The app and helper recompute channels from the response bytes with a verified library. A complete log needs one source, a recognized VIN and one matching identifier with strictly increasing measurement times. Interrupted or malformed sessions retain raw evidence. The log carries no permission to transmit.
+
+| Profile | Choices | Fields | Candidate modules |
+| --- | ---: | ---: | ---: |
+| 2007–09 3.6 TDV8 | 27 | 42 | 11 |
+| 2007–09 4.2 V8 SC | 40 | 59 | 11 |
+| 2007–09 4.4 V8 AJ | 41 | 60 | 11 |
+| 2010 3.6 TDV8 | 24 | 37 | 8 |
+| 2011–12 4.4 TDV8 | 29 | 42 | 8 |
+| 2010–12 5.0 V8 SC | 30 | 49 | 8 |
+| 2010–12 5.0 V8 | 31 | 50 | 8 |
+
+With `RR_SDD_TEST_INDEX` pointing to the private verified cache, run `cargo test --locked --lib measurement -- --ignored --nocapture` on the build Mac. Across the individual years, the software peer exercised 589 profile and route choices, 17,670 polls and 27,030 synthetic samples. It compares all reopened sample times, labels, sources and values with the stream. Unit tests omit the poll delay. [The synthetic log](tests/fixtures/measurement.log) is an offline regression fixture.
 
 ### Two-bus survey
 
@@ -216,9 +239,9 @@ No physical adapter, vehicle, workshop calibration or interactive desktop was te
 
 ## Local MCP connection
 
-The helper speaks stdio to the client. With `--app` it can send a fixed request kind and four random bytes to `~/.rr-diagnostics/v1.sock`. The app creates that Unix socket only while the listener is enabled. It requires a private directory owned by the current account and takes an exclusive file lock. The code correlates requests within that account. It provides no cryptographic authentication. Trust other processes running under that account. There is no TCP listener.
+The helper speaks stdio to the client. With `--app` it can send a fixed request kind and four random bytes to `~/.rr-diagnostics/v1.sock`. A measurement request appends seven bytes for the year, engine choice and index key. Both the helper and the app look up the option independently. No transport settings, CAN IDs or diagnostic bytes cross this socket in a request. The app creates that Unix socket only while the listener is enabled. It requires a private directory owned by the current account and takes an exclusive file lock. The code correlates requests within that account. It provides no cryptographic authentication. Trust other processes running under that account. There is no TCP listener.
 
-One socket gets one request, a monotonic local ID and at most one approved UTF-8 capture of up to 8 MiB. The response carries raw and example flags and a big-endian size. No paths or client-provided text are accepted. A changed revision invalidates approval. The helper checks the connection and expiration before providing a snapshot to each tool. The operator can stop a scan or revoke a grant. A disconnected request stops a running requested survey at the next cancellation point.
+One socket gets one request, a monotonic local ID and at most one approved UTF-8 capture of up to 8 MiB. The response carries raw and example flags and a big-endian size. No paths or client-provided text are accepted. A changed revision invalidates approval. The helper checks the connection and expiration before providing a snapshot to each tool. The operator can stop a scan or revoke a grant. When the app observes a disconnection it requests cancellation of the associated survey or measurement. A request in flight can finish.
 
 With `--app --usb`, a separate call to `collect_usb` can enumerate the Mac even when the listener is off. The baseline uses transient nusb device IDs. A match is a DrewTech vendor ID, a local manufacturer or product hint, or a change since the baseline. Two consecutive samples are preferred. A zero-second check or deadline may return a single sample. The 18E1:0104 layout check shares the direct driver's validation function. No firmware or ECU communication follows. No hardware provenance is inferred from this report.
 

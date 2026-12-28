@@ -15,8 +15,8 @@ pub use mongoose::{gateway_capture, monitor_capture};
 mod gateway;
 pub use gateway::gateway_review;
 pub use mongoose::{heater_capture, heater_review, record_networks};
-pub use wire::MonitorControl;
 pub use wire::timeline::{TimelineControl, TimelineProgress};
+pub use wire::{MonitorControl, MonitorOption};
 uniffi::setup_scaffolding!();
 
 /// Inventory only. No configuration selection, claims, resets or endpoint writes.

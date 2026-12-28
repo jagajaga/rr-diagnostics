@@ -34,13 +34,13 @@ impl SurveyControl {
 }
 
 #[derive(Clone, Copy)]
-struct Route {
-    bus: Bus,
-    target: Target,
-    module: &'static str,
+pub(super) struct Route {
+    pub(super) bus: Bus,
+    pub(super) target: Target,
+    pub(super) module: &'static str,
 }
 
-fn plan(year: u16) -> Vec<Route> {
+pub(super) fn plan(year: u16) -> Vec<Route> {
     // JLR CANLinkMonitorData + LM bus membership. MY07 addresses are one byte.
     // MY10 IDs in this subset have a separate request/response pair.
     let (hs, ms): (&[(u16, &str)], &[(u16, &str)]) = match year {
@@ -127,7 +127,7 @@ pub struct CandidateRoute {
 }
 
 impl Route {
-    fn candidate(self) -> CandidateRoute {
+    pub(super) fn candidate(self) -> CandidateRoute {
         let name = if self.bus.medium() { "ms0" } else { "hs0" };
         CandidateRoute {
             module: self.module.into(),

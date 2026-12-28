@@ -405,7 +405,7 @@ pub fn record_networks(
     }
     note
 }
-fn capture(mode: Mode, serial: bool) -> VehicleCapture {
+pub(crate) fn capture(mode: Mode, serial: bool) -> VehicleCapture {
     let reject = |message: &str| VehicleCapture {
         note: message.to_owned(),
         log: String::new(),

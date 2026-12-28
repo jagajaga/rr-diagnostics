@@ -135,6 +135,22 @@ enum Page: String, CaseIterable {
     }
   }
 }
+// Everything approved in the recording prompt must still describe the current session.
+struct MeasurementReview {
+  let db: Sdd
+  let option: MonitorOption
+  let year: UInt16
+  let engine: String
+  let serial: Bool
+  let revision: UUID
+  let requestID: UInt64?
+  var warning: String {
+    let transport = serial ? "USB serial" : "Direct USB"
+    return "\(transport) · \(year) · \(engine) · DID \(option.identifier)\n\n"
+      + option.review + "\n\nClose other adapter tools first."
+  }
+}
+
 @MainActor final class Session: ObservableObject {
   let options = profiles()
   @Published var profile: Profile
@@ -153,6 +169,39 @@ enum Page: String, CaseIterable {
   @Published var timelineProgress: TimelineProgress?
   @Published var timelineFolder: URL?
   @Published var activeMonitor: MonitorControl?
+  @Published var activeMeasurement: MonitorOption?
+  @Published var useSddMonitor = false
+  @Published var monitorKey: UInt32?
+  var monitorOptions: [MonitorOption] {
+    sdd?.monitorOptions(year: profile.year, engine: profile.engine) ?? []
+  }
+  var monitorMismatch: Bool {
+    capture?.vins.isEmpty == false && !vehicleMatches
+  }
+  func measurementReview(requestID: UInt64? = nil) -> MeasurementReview? {
+    guard let sdd, !busy, !importing, unsavedLog == nil, !monitorMismatch else { return nil }
+    let key: UInt32
+    if let requestID {
+      guard let request, request.id == requestID, !request.shared, !request.survey,
+        requestedCapture == nil, let m = request.measurement, m.year == profile.year,
+        m.engine == profile.engine
+      else { return nil }
+      key = m.key
+    } else {
+      guard useSddMonitor, let monitorKey else { return nil }
+      key = monitorKey
+    }
+    guard let option = monitorOptions.first(where: { $0.key == key }) else { return nil }
+    return MeasurementReview(
+      db: sdd, option: option, year: profile.year, engine: profile.engine, serial: transportSerial,
+      revision: captureRevision, requestID: requestID)
+  }
+  func stillCurrent(_ review: MeasurementReview) -> Bool {
+    guard let current = measurementReview(requestID: review.requestID) else { return false }
+    return current.db === review.db && current.option == review.option
+      && current.year == review.year && current.engine == review.engine
+      && current.serial == review.serial && current.revision == review.revision
+  }
   @Published var pendingReadings = [Reading]()
   @Published var transportSerial = false
   @Published var sourceIndex = SourceIndex()
@@ -210,6 +259,7 @@ enum Page: String, CaseIterable {
     return gatewayReview(log: originalLog, year: profile.year, engine: profile.engine)
   }
   private var scanningFor: UInt64?
+  func runningRequest(_ id: UInt64) -> Bool { scanningFor == id && adapterActive }
   func allowRequests(_ enabled: Bool, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
     if enabled {
       let problem = relay.start(home: home.path)
@@ -224,8 +274,12 @@ enum Page: String, CaseIterable {
   func refreshRequest() {
     let next = listening ? relay.poll() : nil
     if next?.id != request?.id {
-      if let scanningFor, scanningFor == request?.id { stopSurvey() }
-      requestedCapture = next?.survey == false && originalLog != nil ? captureRevision : nil
+      if let scanningFor, scanningFor == request?.id {
+        if activeMeasurement != nil { stopMonitor() } else { stopSurvey() }
+      }
+      requestedCapture =
+        next?.survey == false && next?.measurement == nil && originalLog != nil
+        ? captureRevision : nil
     }
     if next != request { request = next }
   }
@@ -268,7 +322,9 @@ enum Page: String, CaseIterable {
   }
   @Published var captureRevision = UUID()
   @Published var query = ""
-  @Published var sdd: Sdd?
+  @Published var sdd: Sdd? {
+    didSet { monitorKey = nil }
+  }
   @Published var importing = false
   let libraryURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[
     0
@@ -329,6 +385,7 @@ enum Page: String, CaseIterable {
   }
   func choose(_ p: Profile) {
     guard !adapterActive else { return }
+    monitorKey = nil
     profile = p
     focusSystem = nil
   }
@@ -380,11 +437,26 @@ enum Page: String, CaseIterable {
   typealias SurveyRunner = @Sendable (UInt16, String, Bool, SurveyControl) -> VehicleCapture
   func runAdapter(
     _ action: AdapterAction, route: CanRoute, serial: Bool, requestID: UInt64? = nil,
+    measurement: MeasurementReview? = nil,
+    runMeasurement: @escaping @Sendable (MeasurementReview, MonitorControl) -> VehicleCapture = {
+      m, c in
+      m.db.recordMeasurement(
+        year: m.year, engine: m.engine, key: m.option.key, serial: m.serial, confirmed: true,
+        control: c)
+    },
     runSurvey: @escaping SurveyRunner = { year, engine, serial, control in
       surveyCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     }
   ) {
     guard !busy && (!action.replacesSession || unsavedLog == nil) else { return }
+    if let measurement {
+      guard action == .monitor, requestID == measurement.requestID, serial == measurement.serial,
+        stillCurrent(measurement)
+      else {
+        notice = "The measurement or session changed. Review the recording again."
+        return
+      }
+    }
     if action == .timeline {
       if requestID == nil { recordBoth(serial: serial) }
       return
@@ -399,10 +471,12 @@ enum Page: String, CaseIterable {
     }
     if let requestID {
       refreshRequest()
-      guard let request, request.id == requestID, request.survey, !request.shared,
-        requestedCapture == nil, action == .survey, !surveyRoutes(year: profile.year).isEmpty
+      guard let request, request.id == requestID, !request.shared, requestedCapture == nil,
+        (request.survey && action == .survey && !surveyRoutes(year: profile.year).isEmpty)
+          || (request.measurement != nil && action == .monitor
+            && measurement.map(stillCurrent) == true)
       else {
-        notice = "This scan request is no longer available."
+        notice = "This request is no longer available."
         return
       }
       scanningFor = requestID
@@ -412,6 +486,7 @@ enum Page: String, CaseIterable {
     let engine = profile.engine
     let survey = action == .survey ? SurveyControl() : nil
     let recording = action == .monitor ? MonitorControl() : nil
+    activeMeasurement = measurement?.option
     activeMonitor = recording
     if recording != nil {
       pendingReadings = []
@@ -424,18 +499,22 @@ enum Page: String, CaseIterable {
     surveyStep = 0
     stopping = false
     adapterActive = true
-    usb = action.label + "…"
+    let label =
+      measurement.map { "Record SDD · " + $0.option.module + " · " + $0.option.identifier }
+      ?? action.label
+    usb = label + "…"
     Task {
       defer {
         busy = false
         adapterActive = false
         activeMonitor = nil
+        activeMeasurement = nil
         activeHeater = nil
         activeSurvey = nil
         scanningFor = nil
       }
       let (report, log) = await Task.detached {
-        let header = [action.label, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104")]
+        let header = [label, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104")]
         func responses(_ result: VehicleCapture) -> (String, String) {
           let saved = annotateScan(
             log: result.log, note: result.note, operation: action.rawValue, year: year)
@@ -456,6 +535,10 @@ enum Page: String, CaseIterable {
           return ((header + [mongooseBench(confirmed: true)]).joined(separator: "\n"), "")
         }
         if let recording {
+          if let measurement {
+            let result = runMeasurement(measurement, recording)
+            return ((header + [result.note]).joined(separator: "\n"), result.log)
+          }
           let result = monitorCapture(serial: serial, confirmed: true, control: recording)
           return responses(result)
         }
@@ -537,7 +620,13 @@ enum Page: String, CaseIterable {
           notice = "Select a UTF-8 capture up to 8 MiB."
           return
         }
-        let result = await Task.detached { inspectLog(log: str, raw: rawMode) }.value
+        let db = sdd
+        let result = await Task.detached {
+          if !rawMode, str.hasPrefix("# rr-scan-v1 "), let db {
+            return db.reopenMeasurement(log: str)
+          }
+          return inspectLog(log: str, raw: rawMode)
+        }.value
         adopt(result, rawMode: rawMode, url: url, sourceText: str)
       } catch { notice = error.localizedDescription }
     }

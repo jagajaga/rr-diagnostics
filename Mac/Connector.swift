@@ -167,6 +167,7 @@ private struct Approval: Identifiable {
   let profile: String
   let serial: Bool
   let detail: String
+  var measurement: MeasurementReview? = nil
 }
 
 private struct AppRequests: View {
@@ -188,7 +189,10 @@ private struct AppRequests: View {
           Text(
             r.shared
               ? "Snapshot shared"
-              : r.survey && !s.canShare ? "New two-bus scan" : "Share a snapshot"
+              : s.canShare
+                ? "Share a snapshot"
+                : r.measurement != nil
+                  ? "New SDD recording" : r.survey ? "New two-bus scan" : "Share a snapshot"
           ).bold()
           Spacer()
           Button(r.shared ? "Revoke" : "Decline") { s.decline(r.id) }
@@ -212,10 +216,46 @@ private struct AppRequests: View {
               )
             }.disabled(s.busy)
           }
+        } else if let m = r.measurement {
+          if s.runningRequest(r.id) && s.activeMeasurement != nil {
+            HStack {
+              Text("Recording · \(s.pendingReadings.count) samples")
+              Spacer()
+              Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopMonitor() }.disabled(
+                s.stopping)
+            }
+          } else if s.unsavedLog != nil {
+            Button("Save or discard the current log in Session…") { s.page = .reader }
+          } else if let review = s.measurementReview(requestID: r.id) {
+            HStack {
+              Text(s.title)
+              Picker("Transport", selection: $s.transportSerial) {
+                Text("Direct USB").tag(false)
+                Text("USB serial").tag(true)
+              }.labelsHidden().pickerStyle(.segmented).frame(width: 210)
+              Spacer()
+              Button("Review recording…") {
+                approval = Approval(
+                  id: r.id, code: r.code, revision: s.captureRevision, scan: false,
+                  profile: s.title, serial: review.serial,
+                  detail: review.warning + "\nSharing requires a second approval.",
+                  measurement: review)
+              }
+            }
+            Text(
+              review.option.module + " · " + review.option.identifier + " · " + review.option.title
+            )
+            .fixedSize(horizontal: false, vertical: true)
+            Text("Isolated bench only. Compare the code before approving.").foregroundStyle(amber)
+          } else {
+            Text(
+              "Request for \(m.year) · \(m.engine) is unavailable. Check the selected profile, VIN, library and adapter activity."
+            ).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          }
         } else if !r.survey {
           Text("No capture was open. Decline, open a session and request it again.")
             .foregroundStyle(amber)
-        } else if s.activeSurvey != nil {
+        } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
             Text("Scanning · \(s.surveyStep) of \(surveyRoutes(year:s.profile.year).count)")
             Spacer()
@@ -249,15 +289,23 @@ private struct AppRequests: View {
         Text(
           s.listening
             ? "Waiting for a local client. Check the request code before approving."
-            : "Turn this on to review requests from clients on this Mac. Each scan and snapshot needs your approval."
+            : "Turn this on to review requests from clients on this Mac. Each scan, recording and snapshot needs your approval."
         ).foregroundStyle(.secondary)
       }
     }.card().alert(item: $approval) { a in
       Alert(
-        title: Text((a.scan ? "Start test scan · " : "Share snapshot · ") + a.code + "?"),
+        title: Text(
+          (a.measurement != nil
+            ? "Record on test bus · " : a.scan ? "Start test scan · " : "Share snapshot · ")
+            + a.code + "?"),
         message: Text(a.detail),
-        primaryButton: .default(Text(a.scan ? "Start scan" : "Share")) {
-          if a.scan {
+        primaryButton: .default(
+          Text(a.measurement != nil ? "Run on test bus" : a.scan ? "Start scan" : "Share")
+        ) {
+          if let checked = a.measurement {
+            s.runAdapter(
+              .monitor, route: .hs11, serial: checked.serial, requestID: a.id, measurement: checked)
+          } else if a.scan {
             guard a.profile == s.title, a.revision == s.captureRevision else { return }
             s.runAdapter(.survey, route: .hs29, serial: a.serial, requestID: a.id)
           } else {

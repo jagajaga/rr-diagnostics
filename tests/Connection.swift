@@ -85,7 +85,14 @@ func testConnection() throws {
   let bundled = fm.currentDirectoryPath + "/out/RRDiagnostics.app/Contents/Helpers/rr-mcp"
   p.executableURL = URL(
     fileURLWithPath: ProcessInfo.processInfo.environment["RR_HELPER"] ?? bundled)
-  p.arguments = ["--app"]
+  if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
+    let db = Sdd.open(path: path)
+    precondition(db.problem().isEmpty)
+    s.sdd = db
+    p.arguments = ["--app", "--sdd", path]
+  } else {
+    p.arguments = ["--app"]
+  }
   p.environment = ["HOME": root.path]
   let input = Pipe()
   let output = Pipe()
@@ -196,18 +203,22 @@ func testConnection() throws {
   }
   let empty = ask("survey")
   precondition(!s.canShare)
-  s.runAdapter(.survey, route: .hs29, serial: true, requestID: empty) { _, _, _, _ in
-    VehicleCapture(note: "Test failure", log: "")
-  }
+  s.runAdapter(
+    .survey, route: .hs29, serial: true, requestID: empty,
+    runSurvey: { _, _, _, _ in
+      VehicleCapture(note: "Test failure", log: "")
+    })
   finish()
   precondition(s.raw && !s.canShare)
   waitFor("closed")
   let fresh = ask("survey")
-  s.runAdapter(.survey, route: .hs29, serial: false, requestID: fresh) { year, engine, serial, _ in
-    precondition(year == 2008 && engine == "3.6 TDV8" && !serial)
-    return VehicleCapture(
-      note: "Incomplete session · Stopped by operator · 12 received frames", log: survey)
-  }
+  s.runAdapter(
+    .survey, route: .hs29, serial: false, requestID: fresh,
+    runSurvey: { year, engine, serial, _ in
+      precondition(year == 2008 && engine == "3.6 TDV8" && !serial)
+      return VehicleCapture(
+        note: "Incomplete session · Stopped by operator · 12 received frames", log: survey)
+    })
   finish()
   precondition(s.canShare && s.page == .reader)
   waitFor("waiting")
@@ -221,6 +232,112 @@ func testConnection() throws {
   waitFor("closed")
   print(
     "App and MCP · matching, revocation, stale session, raw and review of synthetic scans passed")
+
+  s.discardCapture()
+  s.allowRequests(true, home: root)
+  let profile: Object = ["year": 2008, "engine": "3.6 TDV8"]
+  guard let db = s.sdd, db.hasMeasurements() else {
+    _ = call("request_measurement", ["year": 2008, "engine": "3.6 TDV8", "key": 0], reject: true)
+    s.refreshRequest()
+    precondition(s.request == nil && !s.busy && !s.adapterActive)
+    return
+  }
+  let choices = call("list_monitor_options", profile)["choices"] as! [Object]
+  func key(_ identifier: String) -> UInt32 {
+    let row = choices.first {
+      $0["module"] as? String == "PCM" && $0["identifier"] as? String == identifier
+    }!
+    return (row["key"] as! NSNumber).uint32Value
+  }
+  let wanted = key("0504")
+  let other = key("0505")
+  precondition(wanted != other)
+  func askMeasurement(_ key: UInt32) -> UInt64 {
+    let reply = call("request_measurement", ["year": 2008, "engine": "3.6 TDV8", "key": key])
+    waitFor("waiting")
+    let request = s.request!
+    let measurement = request.measurement!
+    precondition(request.code == reply["code"] as? String && !request.shared && !request.survey)
+    precondition(
+      measurement.key == key && measurement.year == 2008 && measurement.engine == "3.6 TDV8")
+    precondition(!s.canShare && !s.busy && !s.adapterActive)
+    return request.id
+  }
+  func rejectApproval(_ id: UInt64, _ review: MeasurementReview) {
+    s.runAdapter(
+      .monitor, route: .hs11, serial: review.serial, requestID: id, measurement: review,
+      runMeasurement: { _, _ in fatalError("Mismatched or stale review ran") })
+    precondition(!s.busy && s.activeMonitor == nil && !s.canShare)
+  }
+  _ = call(
+    "request_measurement", ["year": 2008, "engine": "3.6 TDV8", "key": UInt32.max], reject: true)
+  _ = call(
+    "request_measurement", ["year": 2006, "engine": "4.2 V8 SC", "key": wanted], reject: true)
+  _ = call(
+    "request_measurement", ["year": 2008, "engine": "3.6 TDV8", "key": wanted, "confirmed": true],
+    reject: true)
+  // Starting a measurement must not offer the previously open scan to the helper.
+  s.adopt(analyze(log: survey), rawMode: false, synthetic: true, sourceText: survey)
+  let previous = s.captureRevision
+  let wrong = askMeasurement(other)
+  let wrongReview = s.measurementReview(requestID: wrong)!
+  precondition(wrongReview.option.key == other)
+  s.share(wrong, revision: previous)
+  waitFor("waiting")
+  _ = call("inspect_packets", ["offset": 0], reject: true)
+  s.decline(wrong)
+  waitFor("closed")
+  let abandoned = askMeasurement(wanted)
+  rejectApproval(abandoned, wrongReview)
+  let correctProfile = s.profile
+  s.choose(s.options.first { $0.year == 2006 }!)
+  precondition(s.measurementReview(requestID: abandoned) == nil)
+  s.choose(correctProfile)
+  s.sdd = nil
+  precondition(s.measurementReview(requestID: abandoned) == nil)
+  s.sdd = db
+  let staleReview = s.measurementReview(requestID: abandoned)!
+  _ = call("request_session", ["action": "release"])
+  waitFor("idle")
+  rejectApproval(abandoned, staleReview)
+  let id = askMeasurement(wanted)
+  precondition(id != abandoned && s.measurementReview(requestID: abandoned) == nil)
+  let review = s.measurementReview(requestID: id)!
+  precondition(review.option.key == wanted && review.option.identifier == "0504")
+  let log = try String(contentsOfFile: "tests/fixtures/measurement.log", encoding: .utf8)
+  s.runAdapter(
+    .monitor, route: .hs11, serial: review.serial, requestID: id, measurement: review,
+    runMeasurement: { approved, _ in
+      precondition(
+        approved.option.key == wanted && approved.year == 2008 && approved.engine == "3.6 TDV8")
+      return VehicleCapture(note: "Synthetic measurement", log: log)
+    })
+  precondition(s.runningRequest(id) && !s.runningRequest(abandoned))
+  finish()
+  precondition(!s.runningRequest(id))
+  precondition(s.canShare && s.unsavedLog == log && s.captureRevision != previous)
+  s.share(id, revision: previous)
+  waitFor("waiting")
+  _ = call("inspect_packets", ["offset": 0], reject: true)
+  s.share(id, revision: s.captureRevision)
+  waitFor("ready")
+  let measured = call("diagnose_session")
+  let samples = (measured["monitor"] as! Object)["samples"] as! [Object]
+  precondition(
+    samples.count == 7 && samples.first?["value"] as? Double == 36
+      && samples.last?["value"] as? Double == 72)
+  precondition(
+    samples.allSatisfy {
+      $0["source"] as? String == "hs0 18DAF110"
+        && ($0["signal"] as? String)?.contains("0504") == true
+    })
+  precondition(s.measurementReview(requestID: id) == nil)
+  _ = call("request_session", ["action": "release"])
+  waitFor("idle")
+  _ = call("inspect_packets", ["offset": 0], reject: true)
+  precondition(!s.canShare && s.unsavedLog == log)
+  print(
+    "SDD relay · synthetic recording, separate sharing, seven converted samples and release passed")
 }
 
 @MainActor func testDiagnostics() throws {

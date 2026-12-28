@@ -34,11 +34,19 @@ In **Code index → Measurements**, select **L322 only** for fields explicitly q
 
 For a recording, choose a source in **Session**, then **SDD fields** in **Signal explorer**. Review the matching identifier, source, byte layout and module. Select a field to plot the recorded samples and export their timestamps, raw counts and calculated values to CSV. Uncertain conversions have no calculated value. Check the [interpretation limits](TECHNICAL.md#recorded-measurements) before drawing conclusions.
 
+### Record a manufacturer measurement
+
+**Isolated bench only. No Mongoose or L322 has been validated.** After importing SDD 169, select the exact profile, open **Telemetry → SDD** and choose a module and measurement. Review the transport, address, VIN requirement and named fields. Confirm only on an isolated test bus. The driver checks the target's VIN before the selected data request. Stop takes effect between requests.
+
+For the 2008 3.6 TDV8 the menu offers 27 candidate readings across 11 module addresses. These cover 42 fields, including independent mass airflow readings for the two banks. Each recording polls one identifier. Separate recordings cannot establish simultaneous bank behavior. The [eligibility and timing rules](TECHNICAL.md#manufacturer-monitor) explain why some library entries are absent. The app cannot determine from the catalogue whether a module accepts a live request.
+
+Save the response log and report. Reopen a complete log through **Session → Open responses** with the same library to recover its channels. Inspect partial results in **Code index → Measurements**. An [MCP request](MCP.md#request-a-manufacturer-measurement) needs separate approval to record and to share.
+
 ## Diagnostic screens
 
 - **Systems** shows recorded sources and their replies. Select a source to inspect packets, measurements and faults. For one recognized VIN, review candidate routes without matching UDS replies separately. A list of addresses cannot establish fitted equipment.
 - **Fault codes** filters records by source, code or system. Review the timestamp, subtype and UDS status flags supported by that reply. A matching VIN and unambiguous year allow automatic cross-references for a candidate module. **Code index** and **Test references** provide manual lookup.
-- **Telemetry** groups recorded OBD measurements by source and signal. Each plot shows up to 3,000 recent points in capture order. Export a full channel with timestamps to CSV. SDD measurements have their own view in **Code index**.
+- **Telemetry** groups OBD and manufacturer measurements by source and signal. Each plot shows up to 3,000 recent points in capture order. Export a full channel with timestamps to CSV. Inspect the matching SDD fields in **Code index**.
 - **Report** saves the selected profile, recorded VINs, results by source, fault statuses, signal ranges and available adapter journal. Keep the original log too. Check for private information before sharing.
 
 ## Investigate a capture

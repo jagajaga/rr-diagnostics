@@ -37,16 +37,46 @@ fn endpoint(home: &Path, create: bool) -> io::Result<PathBuf> {
     }
     Ok(dir.join("v1.sock"))
 }
+// Only a model profile and a catalogue key cross the socket. The Mac app
+// resolves them independently against its private, verified copy.
+const ENGINES: [&str; 6] = [
+    "3.6 TDV8",
+    "4.4 V8 AJ",
+    "4.2 V8 SC",
+    "5.0 V8",
+    "5.0 V8 SC",
+    "4.4 TDV8",
+];
+#[derive(Clone, uniffi::Record)]
+pub struct RelayMeasurement {
+    pub year: u16,
+    pub engine: String,
+    pub key: u32,
+}
+impl RelayMeasurement {
+    fn decode(b: &[u8]) -> Option<Self> {
+        let year = u16::from_be_bytes(b.get(..2)?.try_into().ok()?);
+        let engine = ENGINES.get(usize::from(*b.get(2)?))?.to_string();
+        let key = u32::from_be_bytes(b.get(3..)?.try_into().ok()?);
+        (key < 6837
+            && year >= 2007
+            && crate::profiles()
+                .iter()
+                .any(|p| p.year == year && p.engine == engine))
+        .then_some(Self { year, engine, key })
+    }
+}
 #[derive(Clone, uniffi::Record)]
 pub struct RelayRequest {
     pub id: u64,
     pub code: String,
     pub survey: bool,
+    pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
 }
 struct Peer {
     socket: UnixStream,
-    header: [u8; 5],
+    header: [u8; 12],
     used: usize,
     deadline: Instant,
     request: Option<RelayRequest>,
@@ -61,24 +91,37 @@ impl Peer {
         if Instant::now() >= self.deadline {
             return false;
         }
-        if self.used < 5 {
-            match self.socket.read(&mut self.header[self.used..]) {
-                Ok(0) => return false,
-                Ok(n) => self.used += n,
-                Err(e) => return e.kind() == ErrorKind::WouldBlock,
+        if self.request.is_none() {
+            loop {
+                let need = if self.used >= 5 && self.header[0] == b'M' {
+                    12
+                } else {
+                    5
+                };
+                if self.used == need {
+                    break;
+                }
+                match self.socket.read(&mut self.header[self.used..need]) {
+                    Ok(0) => return false,
+                    Ok(n) => self.used += n,
+                    Err(e) => return e.kind() == ErrorKind::WouldBlock,
+                }
             }
-            if self.used < 5 {
-                return true;
-            }
-            if !matches!(self.header[0], b'C' | b'S') {
-                return false;
-            }
+            let measurement = match self.header[0] {
+                b'C' | b'S' => None,
+                b'M' => match RelayMeasurement::decode(&self.header[5..]) {
+                    Some(m) => Some(m),
+                    None => return false,
+                },
+                _ => return false,
+            };
             self.request = Some(RelayRequest {
                 id,
                 code: format!(
                     "{:08X}",
-                    u32::from_be_bytes(self.header[1..].try_into().unwrap())
+                    u32::from_be_bytes(self.header[1..5].try_into().unwrap())
                 ),
+                measurement,
                 survey: self.header[0] == b'S',
                 shared: false,
             });
@@ -139,7 +182,7 @@ impl Listener {
                 *id += 1;
                 self.peer = Some(Peer {
                     socket,
-                    header: [0; 5],
+                    header: [0; 12],
                     used: 0,
                     deadline: Instant::now() + Duration::from_secs(3),
                     request: None,
@@ -280,6 +323,25 @@ mod tests {
         assert_eq!(start(), "");
         let _extra = open(b"C12345");
         assert!(relay.poll().is_none());
+        let mut partial = open(b"M1234\x07\xd8");
+        assert!(relay.poll().is_none());
+        partial.write_all(&[0, 0, 0, 1, 7]).unwrap();
+        let request = relay.poll().unwrap();
+        let m = request.measurement.unwrap();
+        assert_eq!((m.year, m.engine.as_str(), m.key), (2008, "3.6 TDV8", 263));
+        assert_eq!(request.code, "31323334");
+        assert!(!request.survey && !request.shared);
+        partial.write_all(&[1]).unwrap();
+        assert!(relay.poll().is_none());
+        for body in [
+            [7, 216, 3, 0, 0, 1, 7],
+            [7, 216, 255, 0, 0, 1, 7],
+            [7, 216, 0, 0, 0, 255, 255],
+            [7, 208, 0, 0, 0, 1, 7],
+        ] {
+            let _bad = open(&[&b"M1234"[..], &body[..]].concat());
+            assert!(relay.poll().is_none());
+        }
         let _expired = open(b"S1234");
         assert!(relay.poll().is_some());
         relay

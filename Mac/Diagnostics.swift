@@ -251,7 +251,8 @@ private struct SourceButton: View {
   var body: some View {
     Button(action: tap) {
       VStack(alignment: .leading, spacing: 6) {
-        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+        Text(title).font(.headline).multilineTextAlignment(.leading).fixedSize(
+          horizontal: false, vertical: true)
         HStack(spacing: 5) {
           Text(subtitle).lineLimit(1).truncationMode(.middle)
           Spacer(minLength: 2)
@@ -671,8 +672,13 @@ struct SignalSeries: Identifiable {
   var maximum: Double { values.map(\.value).max()! }
   var range: String { String(format: "%.5g … %.5g · %d samples", minimum, maximum, values.count) }
   var csv: String {
-    (["time_seconds,source,signal,value"]
-      + values.map { "\($0.time),\($0.source),\($0.signal),\($0.value)" }).joined(separator: "\n")
+    func field(_ text: String) -> String {
+      "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+    let columns = field(source) + "," + field(signal)
+    return
+      (["time_seconds,source,signal,value"]
+      + values.map { "\($0.time),\(columns),\($0.value)" }).joined(separator: "\n")
   }
   static func group(_ samples: [Reading]) -> [SignalSeries] {
     Dictionary(grouping: samples, by: { $0.source + " / " + $0.signal }).values.map {
@@ -681,10 +687,128 @@ struct SignalSeries: Identifiable {
   }
 }
 
+private struct MonitorPanel: View {
+  @ObservedObject var s: Session
+  @State private var confirmObd = false
+  @State private var review: MeasurementReview?
+  @State private var confirmSdd = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if s.activeMonitor != nil {
+        HStack {
+          ProgressView().controlSize(.small)
+          Text(s.activeMeasurement.map { $0.module + " · " + $0.identifier } ?? "OBD recording")
+            .font(.headline)
+          Text("\(s.pendingReadings.count) samples").foregroundStyle(.secondary)
+          Spacer()
+          Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopMonitor() }
+            .disabled(s.stopping)
+        }
+        if let m = s.activeMeasurement {
+          Text(m.title + " · " + m.source).fixedSize(horizontal: false, vertical: true)
+        }
+      } else {
+        HStack {
+          Picker("Monitor", selection: $s.useSddMonitor) {
+            Text("OBD").tag(false)
+            Text("SDD").tag(true)
+          }.labelsHidden().pickerStyle(.segmented).frame(width: 142)
+          Spacer()
+          Picker("Transport", selection: $s.transportSerial) {
+            Text("Direct USB").tag(false)
+            Text("USB serial").tag(true)
+          }.labelsHidden().pickerStyle(.segmented).fixedSize()
+          if s.useSddMonitor {
+            Button("Review recording…") {
+              guard let current = s.measurementReview() else { return }
+              review = current
+              confirmSdd = true
+            }.disabled(s.measurementReview() == nil)
+              .alert("Start SDD recording?", isPresented: $confirmSdd, presenting: review) {
+                checked in
+                Button("Cancel", role: .cancel) {}
+                Button("Run on test bus") {
+                  s.runAdapter(.monitor, route: .hs11, serial: checked.serial, measurement: checked)
+                }
+              } message: { checked in
+                Text(checked.warning)
+              }
+          } else {
+            Button("Review recording…") { confirmObd = true }.disabled(s.unsavedLog != nil)
+              .alert("Start OBD recording?", isPresented: $confirmObd) {
+                Button("Cancel", role: .cancel) {}
+                Button("Run on test bus") {
+                  s.runAdapter(.monitor, route: .hs11, serial: s.transportSerial)
+                }
+              } message: {
+                Text(
+                  AdapterAction.monitor.warning(
+                    .hs11, serial: s.transportSerial, year: s.profile.year))
+              }
+          }
+        }.disabled(s.busy)
+        if s.useSddMonitor { choices.disabled(s.busy) }
+      }
+      Text(status).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+    }.card()
+  }
+
+  private var status: String {
+    if s.activeMonitor == nil {
+      if s.unsavedLog != nil { return "Save or discard this capture before recording again." }
+      if s.useSddMonitor && s.monitorMismatch {
+        return "The recorded VIN is ambiguous, unknown or conflicts with the selected profile."
+      }
+    }
+    let manufacturer = s.activeMonitor == nil ? s.useSddMonitor : s.activeMeasurement != nil
+    return manufacturer
+      ? "Isolated bench only · requires a matching VIN reply · hardware and routes unverified"
+      : "Isolated bench only · up to 36 reads · hardware unverified"
+  }
+
+  @ViewBuilder private var choices: some View {
+    if s.importing {
+      Text("Importing SDD measurements…").foregroundStyle(.secondary)
+    } else if s.sdd?.hasMeasurements() != true {
+      HStack {
+        Text("Import the SDD 169 library to choose manufacturer measurements.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Spacer()
+        Button("Import library…") { s.selectInstaller() }
+      }
+    } else {
+      let options = s.monitorOptions
+      if options.isEmpty {
+        Text("No SDD recording routes for this year and engine.").foregroundStyle(.secondary)
+      } else {
+        let groups = Dictionary(grouping: options, by: \.module)
+        let current = options.first { $0.key == s.monitorKey }
+        HStack {
+          Menu {
+            ForEach(groups.keys.sorted(), id: \.self) { module in
+              Menu(SourceIndex.names[module].map { module + " · " + $0 } ?? module) {
+                ForEach(groups[module] ?? [], id: \.key) { option in
+                  Button(option.identifier + " · " + option.title) { s.monitorKey = option.key }
+                }
+              }
+            }
+          } label: {
+            Text(
+              current.map { $0.module + " · " + $0.identifier + " · " + $0.title }
+                ?? "Choose module and measurement…"
+            ).lineLimit(1).truncationMode(.tail)
+          }
+          if let current { Text(current.source).tagText() }
+        }
+      }
+    }
+  }
+}
+
 struct TelemetryView: View {
   @ObservedObject var s: Session
   @State private var selected: String?
-  @State private var confirming = false
   var isRecording: Bool { s.activeMonitor != nil }
   var body: some View {
     let series = SignalSeries.group(isRecording ? s.pendingReadings : s.capture?.samples ?? [])
@@ -692,38 +816,7 @@ struct TelemetryView: View {
     let current = visible.first { $0.id == selected } ?? visible.first
     return VStack(alignment: .leading, spacing: 14) {
       if !isRecording { SessionBar(s: s) }
-      VStack(alignment: .leading, spacing: 10) {
-        HStack {
-          if isRecording {
-            ProgressView().controlSize(.small)
-            Text("OBD recording · \(s.pendingReadings.count) samples").font(.headline)
-            Spacer()
-            Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopMonitor() }.disabled(
-              s.stopping)
-          } else {
-            Text("OBD monitor").font(.headline)
-            Spacer()
-            Picker("Transport", selection: $s.transportSerial) {
-              Text("Direct USB").tag(false)
-              Text("USB serial").tag(true)
-            }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(s.busy)
-            Button("Review recording…") { confirming = true }.disabled(
-              s.busy || s.unsavedLog != nil)
-          }
-        }
-        Text(
-          s.unsavedLog != nil && !isRecording
-            ? "Save or discard this capture before recording again."
-            : "Isolated bench only · up to 36 reads · hardware unverified"
-        ).foregroundStyle(amber)
-      }.card().alert("Start OBD recording?", isPresented: $confirming) {
-        Button("Cancel", role: .cancel) {}
-        Button("Run on test bus") {
-          s.runAdapter(.monitor, route: .hs11, serial: s.transportSerial)
-        }
-      } message: {
-        Text(AdapterAction.monitor.warning(.hs11, serial: s.transportSerial, year: s.profile.year))
-      }
+      MonitorPanel(s: s)
       if let current {
         HStack {
           Text(isRecording ? "Incoming readings" : "Recorded readings").font(.headline)
@@ -739,7 +832,7 @@ struct TelemetryView: View {
                   title: line.signal, subtitle: line.source,
                   badge: String(format: "%.5g", line.values.last!.value),
                   selected: current.id == line.id, warning: false
-                ) { selected = line.id }
+                ) { selected = line.id }.help(line.label)
               }
             }
           }.frame(minWidth: 207, idealWidth: 228, maxWidth: 265)
@@ -749,15 +842,27 @@ struct TelemetryView: View {
         EmptyCapture(
           icon: "waveform.path.ecg",
           title: isRecording ? "Waiting for a supported response" : "No decoded readings",
-          detail: isRecording
-            ? "Only responses matching the advertised PID mask appear during recording."
-            : "Open an OBD response log or review a bench recording. Manufacturer measurements are available in Code index after importing SDD."
+          detail: emptyDetail
         )
         if !isRecording, s.sdd?.hasMeasurements() == true, !s.selectedSource.isEmpty {
           Button("Inspect manufacturer fields") { s.showFields(s.selectedSource) }
         }
       }
     }.onChange(of: s.captureRevision) { _, _ in selected = nil }
+  }
+  private var emptyDetail: String {
+    if s.activeMeasurement != nil {
+      return "The module must return a matching VIN before its measurement can be read."
+    }
+    if isRecording {
+      return "Only responses matching the advertised PID mask appear during recording."
+    }
+    if s.useSddMonitor {
+      return
+        "Choose a measurement to review its requests. To inspect an existing response log, open the matching fields in Code index."
+    }
+    return
+      "Open an OBD response log or review a bench recording. Choose SDD for manufacturer measurements."
   }
   private func channel(_ line: SignalSeries) -> some View {
     let last = line.values.last!

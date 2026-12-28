@@ -276,6 +276,19 @@ fn response(packet: &Packet, raw: bool) -> Option<(u16, &[u8])> {
 }
 
 impl Sdd {
+    pub(crate) fn qualified_fields(&self, year: u16, engine: &str) -> Vec<Measurement> {
+        let Some((groups, kind)) = applicable(year, engine) else {
+            return vec![];
+        };
+        self.tables
+            .fields
+            .iter()
+            .filter(|f| {
+                !f.group.is_empty() && !f.module.is_empty() && f.matches(groups, kind, engine)
+            })
+            .cloned()
+            .collect()
+    }
     pub fn fields(&self, year: u16, engine: &str, query: &str) -> Vec<Measurement> {
         let Some((group, kind)) = applicable(year, engine) else {
             return vec![];
@@ -496,4 +509,38 @@ mod tests {
             assert!(field.extract(c, 0., &[0, 0, 0]).is_none());
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_monitor_library() -> std::sync::Arc<Sdd> {
+    let mut db = Sdd::invalid(String::new());
+    db.verified = true;
+    db.tables.converters.insert(
+        "fixture".into(),
+        Converter {
+            linear: Some((0., 0.1)),
+            unit: "g/s".into(),
+            states: vec![],
+        },
+    );
+    for (group, engine) in [("MY07", "V8DIESEL"), ("MY10", "V8SC")] {
+        db.tables.fields.push(Measurement {
+            key: db.tables.fields.len() as u32,
+            identifier: "0504".into(),
+            name: "Test flow".into(),
+            module: "PCM".into(),
+            group: group.into(),
+            engine: engine.into(),
+            subtype: String::new(),
+            length: 2,
+            start: 0,
+            end: 1,
+            shift: 0,
+            mask: 65535,
+            converter: "fixture".into(),
+            unit: "g/s".into(),
+            warning: String::new(),
+        });
+    }
+    std::sync::Arc::new(db)
 }

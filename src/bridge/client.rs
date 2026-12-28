@@ -49,7 +49,7 @@ fn receive(mut socket: UnixStream) -> io::Result<Outcome> {
     ))
 }
 impl Pending {
-    fn start(action: String, kind: u8) -> io::Result<Self> {
+    fn start(action: String, kind: u8, selection: Option<RelayMeasurement>) -> io::Result<Self> {
         let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
         let mut header = [kind; 5];
         File::open("/dev/urandom")?.read_exact(&mut header[1..])?;
@@ -58,7 +58,17 @@ impl Pending {
             u32::from_be_bytes(header[1..].try_into().unwrap())
         );
         let mut socket = UnixStream::connect(endpoint(Path::new(&home), false)?)?;
-        socket.write_all(&header)?;
+        let mut message = header.to_vec();
+        if let Some(m) = selection {
+            let code = ENGINES
+                .iter()
+                .position(|v| *v == m.engine)
+                .ok_or(ErrorKind::InvalidInput)?;
+            message.extend(m.year.to_be_bytes());
+            message.push(code as u8);
+            message.extend(m.key.to_be_bytes());
+        }
+        socket.write_all(&message)?;
         let reader = socket.try_clone()?;
         let outcome = Arc::new(Mutex::new(Outcome::Waiting));
         let result = outcome.clone();
@@ -117,8 +127,19 @@ impl AppClient {
             })
     }
     pub fn request(&self, action: String) -> Result<String, String> {
+        self.submit(action, None)
+    }
+    pub fn request_measurement(&self, m: RelayMeasurement) -> Result<String, String> {
+        self.submit("measurement".into(), Some(m))
+    }
+    fn submit(
+        &self,
+        action: String,
+        selection: Option<RelayMeasurement>,
+    ) -> Result<String, String> {
         let mut current = self.0.lock().unwrap();
         let kind = match action.as_str() {
+            "measurement" if selection.is_some() => b'M',
             "current" => b'C',
             "survey" => b'S',
             "release" => {
@@ -132,7 +153,7 @@ impl AppClient {
         {
             return Err("Release the previous request first".into());
         }
-        let mut p = Pending::start(action, kind).map_err(
+        let mut p = Pending::start(action, kind, selection).map_err(
             |_| "Open RR Diagnostics on this account and enable local requests in AI connection.",
         )?;
         let status = p.view().status;

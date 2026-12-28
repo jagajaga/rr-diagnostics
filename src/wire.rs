@@ -1,7 +1,9 @@
 //! MongoosePro JLR application framing. Evidence and limits in TECHNICAL.md.
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
 mod jlr;
+mod measurement;
 mod monitor;
+pub use measurement::MonitorOption;
 mod pin8;
 pub use monitor::MonitorControl;
 mod survey;
@@ -39,6 +41,13 @@ pub(crate) enum Mode {
     Obd,
     Scan,
     Monitor(std::sync::Arc<MonitorControl>),
+    Measurement(
+        std::sync::Arc<crate::Sdd>,
+        u16,
+        String,
+        u32,
+        std::sync::Arc<MonitorControl>,
+    ),
 }
 
 fn word(b: &[u8], i: usize) -> u16 {
@@ -156,6 +165,7 @@ impl<T: Pipe> Link<'_, T> {
                     if self.inbox.frames.len() >= 600 {
                         return Err("Too many frames for one response".into());
                     }
+                    self.inbox.timestamp = long(b, 16);
                     self.inbox.frames.push_back(b[28..].to_vec());
                 }
                 if self.count >= 50000 {
@@ -267,6 +277,9 @@ impl<T: Pipe> Link<'_, T> {
         }
         self.power()?;
         match mode {
+            Mode::Measurement(db, year, engine, key, control) => {
+                self.measure(&db, year, &engine, key, &control)?
+            }
             Mode::Timeline(r) => self.listen_both(r)?,
             Mode::Listen(bus) => self.open_raw(bus, true)?,
             Mode::Discover(bus) => self.open_raw(bus, false)?,
@@ -461,6 +474,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 #[cfg(test)]
 mod tests {
     mod heater_tests;
+    mod measurement_tests;
     mod pin8_tests;
     mod timeline_tests;
     use super::*;

@@ -2,6 +2,8 @@
 //! Only the exact verified distribution and its read-only data tables are supported.
 mod guidance;
 mod measurements;
+#[cfg(test)]
+pub(crate) use measurements::test_monitor_library;
 mod services;
 use flate2::read::DeflateDecoder;
 use guidance::Guidance;
@@ -51,6 +53,8 @@ pub struct Sdd {
     services: Vec<ServiceReference>,
     #[serde(skip)]
     error: String,
+    #[serde(skip)]
+    pub(crate) verified: bool,
 }
 
 fn read_exact_at(f: &mut File, addr: u64, size: usize) -> Result<Vec<u8>, String> {
@@ -133,6 +137,7 @@ fn load(path: &Path) -> Result<Sdd, String> {
     }
     Ok(Sdd {
         source: SHA.into(),
+        verified: true,
         entries,
         tables: Tables::read(&mut f)?,
         guidance: Guidance::read(&mut f)?,
@@ -355,6 +360,7 @@ impl Sdd {
             services: vec![],
             source: String::new(),
             error,
+            verified: false,
         }
     }
     pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
@@ -368,10 +374,11 @@ impl Sdd {
         if ![CACHE_SHA, MEASUREMENTS_SHA, GUIDANCE_SHA, SERVICES_SHA].contains(&hash.as_str()) {
             return Err("Invalid or outdated library. Reimport SDD 169.".into());
         }
-        let value: Self = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+        let mut value: Self = serde_json::from_slice(data).map_err(|e| e.to_string())?;
         if value.source != SHA || value.entries.len() != EXPECTED {
             return Err("Unexpected SDD library".into());
         }
+        value.verified = true;
         Ok(value)
     }
 }
@@ -471,6 +478,7 @@ mod tests {
         parse_help(xml, &mut entries).unwrap();
         let db = Sdd {
             source: String::new(),
+            verified: false,
             entries,
             tables: Tables::default(),
             guidance: Guidance::default(),

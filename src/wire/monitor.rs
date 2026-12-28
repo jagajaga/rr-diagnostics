@@ -34,7 +34,10 @@ impl MonitorControl {
     pub(crate) fn begin(&self) -> bool {
         !self.stopped.load(Ordering::Acquire) && !self.used.swap(true, Ordering::AcqRel)
     }
-    fn check(&self) -> Result<(), String> {
+    pub(super) fn publish(&self, values: Vec<Reading>) {
+        self.pending.lock().unwrap().extend(values);
+    }
+    pub(super) fn check(&self) -> Result<(), String> {
         if self.stopped.load(Ordering::Acquire) {
             Err("Stopped by operator".into())
         } else {
@@ -102,7 +105,7 @@ impl<T: Pipe> Link<'_, T> {
             {
                 return Err(format!("PID {pid:02X} not advertised by responding source"));
             }
-            control.pending.lock().unwrap().extend(a.samples);
+            control.publish(a.samples);
         }
         Ok(())
     }

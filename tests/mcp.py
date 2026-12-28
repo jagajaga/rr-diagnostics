@@ -43,7 +43,7 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==18 and [x['name'] for x in tools if not x['annotations']['readOnlyHint']]==['request_session']
+    assert len(tools)==20 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
     rejected('request_session',action='current')
     rejected('collect_usb',wait_seconds=0)
@@ -92,9 +92,20 @@ try:
         assert not json.loads(call('list_pinpoints',year=2008,engine='4.2 V8 SC',query='P132B',offset=0))['entries']
         rejected('list_pinpoints',year=2003,engine='3.0 Td6',query='',offset=0)
         print('Pinpoint module, subtype, symptom and engine checks passed')
+    monitor_profile=dict(year=2008,engine='3.6 TDV8')
+    rejected('list_monitor_options',**monitor_profile,execute=True)
+    rejected('request_measurement',**monitor_profile,key=263)
     if not index:
+        rejected('list_monitor_options',**monitor_profile)
         rejected('list_measurements',**profile,query='')
     if index:
+        options=json.loads(call("list_monitor_options",**monitor_profile))
+        assert options["total"]==27 and len({r["module"] for r in options["choices"]})==11
+        assert any(r["identifier"]=="0504" and r["source"]=="hs0 18DAF110" for r in options["choices"])
+        assert json.loads(call("list_monitor_options",year=2006,engine="4.2 V8 SC"))["choices"]==[]
+        assert not any(r["module"]=="TCM" and r["identifier"]=="DD02" for r in
+            json.loads(call("list_monitor_options",year=2011,engine="4.4 TDV8"))["choices"])
+        rejected("list_monitor_options",year=2008,engine="5.0 V8")
         brakes=json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix='ABS'))
         assert brakes['sdd_total']==144 and all(r['module']=='VDM' for r in brakes['sdd_matches'])
         matches = json.loads(call('list_measurements',**profile,query=''))
@@ -316,3 +327,16 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/ahcm.jsonl'], stdin=
     assert [r['code'] for r in result['heater_fault_candidates']]==['0x0608','0x0B04']
     assert result['fault_count']==0 and not result['heater_can_candidates']
     print("Synthetic DS2 heater evidence isolated from confirmed fault records")
+
+with subprocess.Popen([helper, '--capture', 'tests/fixtures/measurement.log'] + (['--sdd', index] if index else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+    rpc('notifications/initialized',{},True)
+    result=json.loads(call('diagnose_session'))
+    assert result['packet_count']==8 and result['fault_count']==0
+    if index:
+        points=result['monitor']['samples']
+        assert len(points)==7 and [points[0]['value'],points[-1]['value']]==[36,72]
+        assert all(p['source']=='hs0 18DAF110' and '0504' in p['signal'] for p in points)
+    else:
+        assert 'monitor' not in result
+    print('Synthetic manufacturer log checked with library sharing',bool(index))

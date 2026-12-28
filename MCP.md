@@ -25,6 +25,15 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 **File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
 
+## Request a manufacturer measurement
+
+1. Enable the local SDD library for your client and select **Ask in app**. Restart the helper after changing settings. Enable **Allow until quit** in the Mac app. Select the same year and engine on the Mac.
+2. Ask the client to call `list_monitor_options` with the exact year and engine. Choose the key for the desired module and identifier. If another snapshot is active, release it first.
+3. For an isolated bench, call `request_measurement` with that year, engine and key. The helper sends a catalogue selection and a random code to the local app. The Mac independently resolves the selection. Compare the code, review the target and proposed reads, and confirm in the app. A request alone starts no USB operation.
+4. Review the new response log. Approve **Share snapshot** separately if appropriate. It includes the VIN. When the matching request reaches `ready`, use `diagnose_session`. For a clean matched recording, `monitor.samples` contains candidate conversions with device timestamps. A missing series can indicate incomplete evidence. Inspect individual packets and session warnings. Release access with `request_session` and action `release`.
+
+A client cannot choose transport, send bytes, start an unattended read or retrieve the previous session through this request. A profile, session, library, transport or request change invalidates a pending approval when it no longer matches. The Mac requests a stop if the client drops its request during recording. An in-flight exchange can finish.
+
 ## Review saved evidence
 
 A saved scan can retain an untrusted `scan_outcome` header. Review incomplete operations, skipped routes and cleanup warnings separately from actual replies. An absent header leaves the outcome unknown.
@@ -100,6 +109,8 @@ Test logs live in the source repository only. The app sends only an approved sna
 | list_services | With service_library enabled, use year, engine, query and numeric offset. Up to 50 references per page. Older imports require an update. No service execution. |
 | compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean clip or candump log. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |
+| list_monitor_options | year and engine. Requires library permission. Lists Mac bench candidates and the keys used to request review. |
+| request_measurement | year, engine and key from list_monitor_options. Requires app mode and library access. Review and share separately in the app. |
 | list_measurements | year, engine, query and offset. Optional l322_only excludes broader tables. Optional source selects matching recorded 62 replies. Up to 50 fields. |
 | measurement_series | year, engine, source, key from list_measurements and offset. Up to 500 points with time, raw counts, value and state. Null values indicate unverified scaling or interpretation. |
 | inspect_packets | offset, optional source. Up to 50 records with timestamps, length, first 128 payload bytes and available interpretation |
