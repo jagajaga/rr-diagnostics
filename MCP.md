@@ -1,0 +1,51 @@
+# Connecting an AI client
+
+RR Diagnostics includes a local stdio server built with the [official Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk). Install the app before copying its configuration. Choose **AI connection → Copy configuration** or **Response log…** or **Raw CAN…** for a specific file. Merge the entry into a compatible local client's settings and restart the connection. For clients that use a command and argument list directly, use the same fields.
+
+```json
+{
+  "mcpServers": {
+    "rr-diagnostics": {
+      "command": "/Applications/RRDiagnostics.app/Contents/Helpers/rr-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+To share an existing file, set args to `["--capture", "/absolute/path/to/diagnostic.log"]`. For unfiltered classic CAN use `--raw` in place of `--capture`. Raw mode keeps frame bytes and skips service interpretation. Response mode retains complete ISO-TP and K-line payloads, including unrecognized services. The client launches a child process. There is no network listener. The server reads one regular file of up to 8 MiB at startup. Changing that file requires restarting the server. Remove the arguments and restart to revoke future sharing. AI clients may retain prior results and transmit them to a provider. Review captures for VINs and private data first. Never commit your personal configuration.
+
+A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Resources/sample.log`. The server cannot see the running app's memory. A tool call cannot select arbitrary files. Only grant file access via launch configuration. Use immutable copies since each restart reopens the selected path. Use the original response logs described in [technical notes](TECHNICAL.md). CSV recordings of simulated signals and exported summaries are different formats.
+
+## Suggested first request
+
+> Use coverage and diagnose_session. Check identity and missing modules first. Separate recorded observations, cross-references, hypotheses and missing evidence. Rank plausible causes, explain what would rule each one out and suggest the next non-destructive test. Preserve the baseline. Do not treat example data as vehicle evidence.
+
+## Tools
+
+| Name | Input and output |
+| --- | --- |
+| coverage | Profiles, limits and whether a capture was selected |
+| identify_vehicle | vin to candidate engine and model year |
+| diagnose_session | Summary of selected log, including counts, candidate IDs, faults, signal ranges and next checks |
+| read_events | offset to a page of interpreted records, potentially including VINs |
+| analyze_capture | log as inline UTF-8 response data up to 256 KiB |
+| compare_scans | before and after logs, with changed fault records and responder coverage |
+| lookup_code | year, engine as listed by coverage, and prefix |
+| inspect_packets | offset, optional source. Up to 50 records with timestamps, length, first 128 payload bytes and available interpretation |
+| extract_field | offset and field definition. Returns up to 500 time and value pairs. Always a hypothesis. |
+| compare_series | reference and observed arrays of 2 to 10,000 aligned measurements in the same units. Returns delta statistics. |
+| compare_states | off_1, on_1, off_2, on_2 as separate raw candump logs. At least three frames per ID and length per trial. Byte and bit numbering starts at zero. |
+| simulate_change | action of pump, service, lights, calibrate or clear. For calibrate include offsets_mm in FL, FR, RL, RR order. For clear include module 0 or 1. Each call creates and discards a separate synthetic model. |
+
+All tools are non-persistent. No tool sends CAN, changes the live app, installs a tune or modifies a vehicle. An AI client may draft a repair proposal from these results. Human verification is required. See [coverage and references](COVERAGE.md).
+
+## Test a new field
+
+Use inspect_packets before assigning a meaning. The following extract_field arguments describe the standard RPM response in the bundled synthetic example in response mode. Set the field parameters according to the observed payload and a verified definition. Do not treat an unverified calculation as a service fact.
+
+```json
+{"offset":0,"field":{"source":"can0 7E8","prefix":"410C","start_bit":16,"bits":16,"little_endian":false,"signed":false,"scale":0.25,"bias":0}}
+```
+
+The first point is 800. Offsets include the prefix. Input widths of 1–32 bits are supported. Big endian counts bits from the MSB, little endian from the LSB. This is a linear numbering system, not a DBC start-bit convention.

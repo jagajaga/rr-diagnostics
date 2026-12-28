@@ -43,6 +43,7 @@ struct Trace: View {
 struct Desk: View {
   @ObservedObject var s: Session
   @State private var stream = ""
+  @State private var filter = ""
   @State private var device = ""
   var body: some View {
     HStack(spacing: 0) {
@@ -64,7 +65,9 @@ struct Desk: View {
           case .signals: signals
           case .workshop: workshop
           case .reader: reader
+          case .explore: Explorer(s: s)
           case .library: library
+          case .assistant: assistant
           case .adapter: adapter
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -77,7 +80,8 @@ struct Desk: View {
           primaryButton: .destructive(Text("Confirm")) { s.confirm(c) }, secondaryButton: .cancel())
       }
       .alert(
-        "Fell", isPresented: Binding(get: { !s.notice.isEmpty }, set: { if !$0 { s.notice = "" } })
+        "RR Diagnostics",
+        isPresented: Binding(get: { !s.notice.isEmpty }, set: { if !$0 { s.notice = "" } })
       ) {
         Button("OK") { s.notice = "" }
       } message: {
@@ -88,7 +92,7 @@ struct Desk: View {
     VStack(alignment: .leading, spacing: 7) {
       HStack(spacing: 10) {
         Image(systemName: "mountain.2.fill").font(.title).foregroundStyle(mint)
-        Text("FELL").tracking(4).font(.title2.bold())
+        Text("RR Diagnostics").font(.system(size: 16, weight: .bold))
       }.padding(.bottom, 19)
       Text("RANGE ROVER  /  L322").font(.caption.bold()).foregroundStyle(.secondary)
       Menu {
@@ -104,7 +108,10 @@ struct Desk: View {
       }.accessibilityLabel("Vehicle profile")
         .padding(.bottom, 17)
       ForEach(Page.allCases, id: \.self) { p in
-        if p == .reader { Divider().padding(.vertical, 9) }
+        if p == .modules {
+          Divider().padding(.vertical, 4)
+          Text("SIMULATOR").font(.caption.bold()).foregroundStyle(amber)
+        }
         Button {
           s.page = p
         } label: {
@@ -274,57 +281,111 @@ struct Desk: View {
   var reader: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Button("Open capture…") { s.open() }.disabled(s.busy)
-        Button("Load example") {
-          if let u = Bundle.main.url(forResource: "sample", withExtension: "log") { s.read(u) }
-        }.disabled(s.busy)
+        Button("Open responses…") { s.open() }.disabled(s.busy)
+        Button("Open raw CAN…") { s.open(rawMode: true) }.disabled(s.busy)
         Spacer()
-        if let a = s.capture { Button("Export decoded log") { s.exportTrace(a) } }
+        if let a = s.capture { Button("Export session") { s.exportTrace(a) } }
       }
-      Text(
-        "Use response-only 11/29-bit candump or formatted K-line logs up to 8 MiB. Interpretations assume normal ISO-TP addressing and SAE-style fault codes."
-      ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if let a = s.capture {
-        Text(
-          s.fileName
-            + "   ·   \(a.responders.count) candidate IDs   ·   \(a.damaged) malformed   ·   \(a.skipped) unsupported"
-        ).font(.callout).lineLimit(2)
-        ForEach(a.vins.prefix(3), id: \.self) { vin in
-          HStack {
-            Text(vin).font(.body.monospaced()).textSelection(.enabled)
-            if let p = identify(vin: vin) {
-              Button("Simulate \(String(p.year)) \(p.engine)") { s.choose(p) }
+        HStack {
+          Text(s.fileName).font(.headline).lineLimit(1)
+          Spacer()
+          Text(s.raw ? "RAW CAN" : "RESPONSES").tagText()
+        }
+        HStack {
+          metric("Sources", s.counts.count)
+          metric("Packets", a.packets.count)
+          if !s.raw {
+            metric("DTC records", a.faults.count)
+            metric("Unknown", Int(a.skipped))
+          }
+          metric("Malformed", Int(a.damaged))
+        }
+        if a.truncated {
+          Text("Stopped at 100,000 lines. Export is partial.").foregroundStyle(amber)
+        }
+        if !a.vins.isEmpty {
+          ForEach(a.vins.prefix(2), id: \.self) { vin in
+            HStack {
+              Text(vin).font(.body.monospaced()).textSelection(.enabled)
+              if let p = identify(vin: vin) {
+                Text("Candidate · \(String(p.year)) \(p.engine)").foregroundStyle(mint)
+              }
             }
           }
         }
-        if !a.samples.isEmpty {
-          let streams = Set(a.samples.map { $0.source + " " + $0.signal }).sorted()
-          let name = streams.contains(stream) ? stream : streams[0]
-          Picker("Plot", selection: Binding(get: { name }, set: { stream = $0 })) {
-            ForEach(streams, id: \.self) { Text($0).tag($0) }
-          }
-          Trace(samples: a.samples.filter { $0.source + " " + $0.signal == name }.map { $0.value })
-            .frame(height: 90).card()
-        }
-        if a.events.isEmpty {
-          Text("No matching responses. Verify the log format.").foregroundStyle(amber)
+        HStack {
+          Text("Sources").font(.headline)
+          Spacer()
+          TextField("Filter by interface or ID", text: $filter).frame(width: 210)
         }
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 8) {
-            ForEach(a.events.indices, id: \.self) { i in
-              Text(a.events[i]).font(.callout.monospaced()).textSelection(.enabled)
+          LazyVStack(alignment: .leading, spacing: 10) {
+            ForEach(
+              s.counts.keys.sorted().filter {
+                filter.isEmpty || $0.localizedCaseInsensitiveContains(filter)
+              }, id: \.self
+            ) { id in
+              Button {
+                s.selectedSource = id
+                s.page = .explore
+              } label: {
+                HStack {
+                  Text(id).font(.body.monospaced().bold())
+                  Spacer()
+                  Text("\(s.counts[id] ?? 0) packets").foregroundStyle(.secondary)
+                  Image(systemName: "chevron.right").foregroundStyle(mint)
+                }.card().contentShape(Rectangle())
+              }.buttonStyle(.plain)
+            }
+            if s.counts.isEmpty {
+              Text("No valid packets. Check the input mode and file format.").foregroundStyle(amber)
+            }
+            if !a.faults.isEmpty {
+              Text("Fault records").font(.headline).padding(.top, 8)
+              ForEach(a.faults.indices, id: \.self) { i in
+                let f = a.faults[i]
+                HStack {
+                  Text(f.code).tagText(amber)
+                  Text(f.source)
+                  Spacer()
+                  Text(f.status.map { String(format: "Status %02X", $0) } ?? "No status byte")
+                  Button("Look up") {
+                    s.query = f.code
+                    s.page = .library
+                  }
+                }
+              }
             }
           }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
       } else {
-        VStack(alignment: .leading, spacing: 12) {
-          Text("Classic CAN and K-line · captured responses").font(.headline)
-          Text("(0.050) can0 7E8#04410C0C80").font(.body.monospaced()).foregroundStyle(mint)
-          Text("Keep each bus on a separate interface. The example contains synthetic frames only.")
-            .foregroundStyle(.secondary)
-        }.card()
+        Spacer()
+        VStack(spacing: 18) {
+          Image(systemName: "waveform.path.ecg.rectangle").font(.system(size: 44)).foregroundStyle(
+            mint)
+          Text("Open a vehicle capture").font(.title2.bold())
+          Text(
+            "Use responses for ISO-TP or K-line diagnostics. Choose raw CAN for unfiltered traffic and unknown signals."
+          ).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
+            .fixedSize(horizontal: false, vertical: true)
+          Button("Explore a synthetic session") {
+            if let url = Bundle.main.url(forResource: "sample", withExtension: "log") {
+              s.read(url, synthetic: true)
+            }
+          }.disabled(s.busy)
+        }.frame(maxWidth: .infinity)
+        Spacer()
+        Text("UTF-8 · 8 MiB maximum · 100,000 lines · no live connection").foregroundStyle(
+          .secondary)
       }
     }
+  }
+  func metric(_ label: String, _ count: Int) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(label).foregroundStyle(.secondary).font(.callout)
+      Text(String(count)).font(.title2.bold()).monospacedDigit()
+    }.card()
   }
   var library: some View {
     let index = charts(year: s.profile.year, engine: s.profile.engine, query: s.query)
@@ -356,6 +417,34 @@ struct Desk: View {
       }
     }
   }
+  var assistant: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
+          Text("Connect a local MCP client").font(.title3.bold())
+          Text(
+            "Copy a server configuration for your AI client. Choose a log to share its decoded readings and VINs on each launch. Remove the file argument and restart to stop sharing."
+          ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          HStack {
+            Button("Copy configuration") { s.copyConfiguration(withFile: false) }
+            Button("Response log…") { s.copyConfiguration(withFile: true) }
+            Button("Raw CAN…") { s.copyConfiguration(withFile: true, rawMode: true) }
+          }
+          Text("Offline analysis only. No live ECU access or writes.").foregroundStyle(amber)
+        }.card()
+        VStack(alignment: .leading, spacing: 14) {
+          Text("Session access").font(.headline)
+          Text(
+            "The client starts a local process. It reads only the file selected in the configuration, independently of the session displayed here. Use diagnose_session for a summary, inspect_packets for evidence and extract_field to test a signal definition."
+          ).fixedSize(horizontal: false, vertical: true).lineSpacing(3)
+          Link(
+            "Sources and coverage ↗",
+            destination: URL(
+              string: "https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md")!)
+        }.card()
+      }
+    }
+  }
   var adapter: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Mongoose JLR  /  revision unknown").font(.title3.bold())
@@ -379,6 +468,122 @@ struct Desk: View {
           maxWidth: .infinity, alignment: .leading)
       }.card()
       Text("Inventory includes other USB devices. Review before sharing.").foregroundStyle(amber)
+    }
+  }
+}
+
+struct Explorer: View {
+  @ObservedObject var s: Session
+  @State private var start = "0"
+  @State private var width = "8"
+  @State private var scale = "1"
+  @State private var bias = "0"
+  @State private var prefix = ""
+  @State private var little = false
+  @State private var signed = false
+  @State private var points = [Reading]()
+  @State private var signal = ""
+  @State private var custom = false
+  @State private var result = ""
+  var body: some View {
+    if let a = s.capture, !s.counts.isEmpty {
+      let packets = a.packets.filter { $0.source == s.selectedSource }
+      let readings = a.samples.filter { $0.source == s.selectedSource }
+      let available = Set(readings.map { $0.signal }).sorted()
+      let channel = available.contains(signal) ? signal : available.first ?? ""
+      let series = custom || available.isEmpty ? points : readings.filter { $0.signal == channel }
+      VStack(alignment: .leading, spacing: 12) {
+        HStack {
+          Picker("Source", selection: $s.selectedSource) {
+            ForEach(s.counts.keys.sorted(), id: \.self) { Text($0).tag($0) }
+          }.frame(maxWidth: 260)
+          Spacer()
+          if !available.isEmpty {
+            Picker(
+              "Signal",
+              selection: Binding(
+                get: { channel },
+                set: {
+                  signal = $0
+                  custom = false
+                })
+            ) {
+              ForEach(available, id: \.self) { Text($0).tag($0) }
+            }.frame(maxWidth: 200)
+            Button("Decoded") { custom = false }
+          }
+        }
+        HStack {
+          TextField("Hex prefix", text: $prefix).frame(maxWidth: 120)
+          Text("Bit").foregroundStyle(.secondary)
+          TextField("Start", text: $start).frame(width: 48)
+          Text("Width").foregroundStyle(.secondary)
+          TextField("Bits", text: $width).frame(width: 44)
+          Toggle("Signed", isOn: $signed)
+          Toggle("Little endian", isOn: $little)
+        }
+        HStack {
+          Text("Scale")
+          TextField("Scale", text: $scale).frame(width: 70)
+          Text("Offset")
+          TextField("Offset", text: $bias).frame(width: 70)
+          Button("Plot field") {
+            guard let bit = UInt32(start), let w = UInt8(width), (1...32).contains(w),
+              let factor = Double(scale), let offset = Double(bias)
+            else {
+              s.notice = "Enter a bit offset, 1–32 bits and numeric scale and offset."
+              return
+            }
+            let spec = Field(
+              source: s.selectedSource, prefix: prefix, startBit: bit, bits: w,
+              littleEndian: little, signed: signed, scale: factor, bias: offset)
+            points = previewField(field: spec, packets: packets)
+            custom = true
+            result =
+              "Hypothesis · bit \(bit) / \(w) bits · \(little ? "LE":"BE") · ×\(factor) + \(offset)"
+            if points.isEmpty {
+              s.notice = "No matching payload. Check the hex prefix and bit range."
+            }
+          }
+          Spacer()
+          Button("Export CSV") {
+            s.save(
+              (["time,value"] + series.map { "\($0.time),\($0.value)" }).joined(separator: "\n"),
+              "Signal.csv")
+          }.disabled(series.isEmpty)
+        }
+        if !series.isEmpty {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(custom ? result : channel).foregroundStyle(custom ? amber : mint)
+            Trace(samples: series.suffix(3000).map { $0.value }).frame(height: 88)
+            Text(
+              "Last \(min(series.count,3000)) of \(series.count) samples · latest \(String(format:"%.4g",series.last!.value))"
+            ).font(.caption.monospaced())
+          }.card()
+        }
+        Text("Time  /  payload  /  interpretation").font(.headline)
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 9) {
+            ForEach(packets.indices, id: \.self) { i in
+              let p = packets[i]
+              VStack(alignment: .leading, spacing: 4) {
+                Text(
+                  String(format: "%.4f   ", p.time)
+                    + p.bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+                ).font(.body.monospaced()).textSelection(.enabled)
+                if let d = p.description { Text(d).foregroundStyle(.secondary) }
+              }
+              Divider()
+            }
+          }
+        }
+      }.onChange(of: s.selectedSource) { _, _ in
+        points = []
+        custom = false
+        signal = ""
+      }
+    } else {
+      Button("Open a session first") { s.page = .reader }
     }
   }
 }

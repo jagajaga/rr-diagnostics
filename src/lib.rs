@@ -1,4 +1,6 @@
 use nusb::MaybeFuture;
+mod advice;
+pub use advice::*;
 mod capture;
 mod model;
 pub use capture::*;
@@ -51,6 +53,11 @@ pub fn lookup(query: String) -> Vec<String> {
         let area = match &c[..5] {
             "P132B" => "Turbo A control performance",
             "P132C" => "Turbo A control voltage",
+            "P132A" => "Turbo A control electrical",
+            "P132D" => "Turbo B control electrical",
+            "P132F" => "Turbo B control voltage",
+            "P0236" | "P0237" | "P0238" => "Boost sensor A",
+            "P0240" | "P0241" | "P0242" => "Boost sensor B",
             "P132E" => "Turbo B control performance",
             "P0401" => "Low EGR A flow",
             "P0402" => "High EGR A flow",
@@ -79,7 +86,7 @@ pub fn lookup(query: String) -> Vec<String> {
     list
 }
 
-#[derive(uniffi::Record, Clone, Debug)]
+#[derive(uniffi::Record, Clone, Debug, serde::Serialize)]
 pub struct Profile {
     pub year: u16,
     pub engine: String,

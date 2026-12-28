@@ -1,19 +1,23 @@
 import SwiftUI
 
 enum Page: String, CaseIterable {
+  case reader = "Session"
+  case explore = "Signal explorer"
+  case library = "Code index"
+  case adapter = "USB devices"
+  case assistant = "AI connection"
   case modules = "Modules"
   case signals = "Telemetry"
   case workshop = "Workshop"
-  case reader = "Capture reader"
-  case library = "Code index"
-  case adapter = "USB devices"
   var icon: String {
     switch self {
     case .modules: return "square.grid.2x2"
     case .signals: return "waveform.path.ecg"
     case .workshop: return "wrench.and.screwdriver"
+    case .explore: return "chart.xyaxis.line"
     case .reader: return "doc.text.magnifyingglass"
     case .library: return "books.vertical"
+    case .assistant: return "point.3.connected.trianglepath.dotted"
     case .adapter: return "cable.connector"
     }
   }
@@ -30,7 +34,11 @@ struct Change: Identifiable {
 @MainActor final class Session: ObservableObject {
   let options = profiles()
   @Published var profile: Profile
-  @Published var page = Page.modules
+  @Published var page = Page.reader
+  @Published var raw = false
+  @Published var selectedSource = ""
+  @Published var counts = [String: Int]()
+  @Published var example = false
   @Published var vin = ""
   @Published var notice = ""
   @Published var pending: Change?
@@ -111,7 +119,8 @@ struct Change: Identifiable {
     }
     return
       ([
-        "FELL / SIMULATION ONLY / NO VEHICLE DATA", Date().ISO8601Format(), "L322 " + title,
+        "RR DIAGNOSTICS / SIMULATION ONLY / NO VEHICLE DATA", Date().ISO8601Format(),
+        "L322 " + title,
         profile.network,
       ] + summary + ["Corner offsets mm: \(live.corners)", "Service days: \(live.service)"]
       + live.history).joined(separator: "\n")
@@ -152,7 +161,7 @@ struct Change: Identifiable {
       busy = false
     }
   }
-  func read(_ url: URL) {
+  func read(_ url: URL, rawMode: Bool = false, synthetic: Bool = false) {
     busy = true
     Task {
       defer { busy = false }
@@ -164,24 +173,54 @@ struct Change: Identifiable {
           notice = "Select a UTF-8 capture up to 8 MiB."
           return
         }
-        let result = await Task.detached { analyze(log: str) }.value
+        let result = await Task.detached { inspectLog(log: str, raw: rawMode) }.value
+        raw = rawMode
+        example = synthetic
+        counts = result.packets.reduce(into: [:]) { $0[$1.source, default: 0] += 1 }
+        selectedSource = counts.keys.sorted().first ?? ""
         input = url.lastPathComponent
         capture = result
       } catch { notice = error.localizedDescription }
     }
   }
-  func open() {
+  func copyConfiguration(withFile: Bool, rawMode: Bool = false) {
+    var args = [String]()
+    if withFile {
+      let picker = NSOpenPanel()
+      picker.message =
+        "Only select a diagnostic log you intend to share with your AI client. This may include VINs. The file is read again each time the server starts."
+      picker.prompt = "Include in configuration"
+      guard picker.runModal() == .OK, let url = picker.url else { return }
+      args = [rawMode ? "--raw" : "--capture", url.path]
+    }
+    let path = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rr-mcp").path
+    let config: [String: Any] = ["mcpServers": ["rr-diagnostics": ["command": path, "args": args]]]
+    do {
+      let json = try JSONSerialization.data(
+        withJSONObject: config, options: [.prettyPrinted, .withoutEscapingSlashes])
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(String(decoding: json, as: UTF8.self), forType: .string)
+      notice =
+        "Configuration copied. Merge it into your local MCP client and restart the connection."
+    } catch { notice = error.localizedDescription }
+  }
+  func open(rawMode: Bool = false) {
     let p = NSOpenPanel()
     p.canChooseDirectories = false
-    if p.runModal() == .OK, let url = p.url { read(url) }
+    if p.runModal() == .OK, let url = p.url { read(url, rawMode: rawMode) }
   }
-  var fileName: String { input }
+  var fileName: String { example ? "Synthetic example" : input }
   func exportTrace(_ a: Analysis) {
     save(
       ([
-        "FELL / Imported candidate responses · \(input)",
+        "RR DIAGNOSTICS / \(fileName) · \(raw ? "Raw CAN":"Diagnostic responses")",
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped)",
-      ] + a.events).joined(separator: "\n"), "Decoded.txt")
+      ]
+        + a.packets.map { packet in
+          let hex = packet.bytes.map { String(format: "%02X", $0) }.joined()
+          return
+            "\(packet.time)  \(packet.source)  \(hex)  \(packet.description ?? "Uninterpreted")"
+        }).joined(separator: "\n"), "Decoded.txt")
   }
 }

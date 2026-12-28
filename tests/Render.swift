@@ -14,6 +14,9 @@ import SwiftUI
     precondition(s.count == 1)
     s.capture = analyze(log: try String(contentsOfFile: "tests/sample.log", encoding: .utf8))
     precondition(s.capture?.responders.count == 3)
+    s.example = true
+    s.counts = s.capture!.packets.reduce(into: [:]) { $0[$1.source, default: 0] += 1 }
+    s.selectedSource = "can0 7E8"
     s.usb = usbInventory()
     s.vin = "SALLMAM738A123456"
     for w in [960, 1380] {

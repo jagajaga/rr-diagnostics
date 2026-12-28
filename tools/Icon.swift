@@ -1,6 +1,6 @@
 import AppKit
 
-let path = "out/Fell.iconset"
+let path = "out/RRDiagnostics.iconset"
 try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
 for size in [16, 32, 128, 256, 512] {
   for scale in 1...2 {

@@ -4,7 +4,7 @@
 
 [IDS/SDD training](https://www.jlridssddmongoose.com/index.php?attachment_id=28&dispatch=attachments.getfile) describes a vehicle communications interface, J2534 pass-through, diagnostic sessions, vehicle identity, DTC collection, symptoms and guided applications. [Working with SDD](https://www.jlridssddmongoose.com/index.php?attachment_id=48&dispatch=attachments.getfile) covers the session workflow. A J2534 API contract does not define the USB wire protocol or the OEM data behind applications. Clearing memory can destroy evidence used by a guided diagnostic session. Preserve a baseline first.
 
-Fell keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records and a mutex-protected simulator object. The imported-data parser has no reference to simulator actions. Nothing in the application sends diagnostic requests. USB calls read device metadata. There is no SDD application runtime, guided diagnosis, programming, security access, CCF writer, real-time transport or verified OEM command database.
+RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records and a mutex-protected simulator object. The imported-data parser has no reference to simulator actions. Nothing in the application sends diagnostic requests. USB calls read device metadata. There is no SDD application runtime, guided diagnosis, programming, security access, CCF writer, real-time transport or verified OEM command database.
 
 ## Vehicle selection
 
@@ -28,7 +28,7 @@ These are broad model-year groups. Equipment, markets and production change poin
 
 ## Input and verification
 
-Use UTF-8 logs up to 8 MiB. The reader processes at most 100,000 lines. Pre-filter to diagnostic responses. Unrelated broadcasts can look like services. Examples are synthetic.
+Use UTF-8 logs up to 8 MiB. The reader processes at most 100,000 lines. In response mode pre-filter to diagnostic responses. Select raw CAN for unfiltered candump traffic. Raw mode bypasses ISO-TP and service decoding. Unrelated broadcasts can look like services. Examples are synthetic.
 
 ```
 (0.050) can0 7E8#04410C0C80

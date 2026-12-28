@@ -3,6 +3,9 @@ use std::collections::{BTreeSet, HashMap};
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub packets: Vec<Packet>,
+    pub faults: Vec<Fault>,
+    pub truncated: bool,
     pub responders: Vec<String>,
     pub vins: Vec<String>,
     pub events: Vec<String>,
@@ -18,6 +21,14 @@ pub struct Reading {
     pub value: f64,
 }
 
+#[derive(uniffi::Record, Debug, serde::Serialize)]
+pub struct Fault {
+    pub time: f64,
+    pub source: String,
+    pub code: String,
+    pub service: u8,
+    pub status: Option<u8>,
+}
 fn dtc(bytes: &[u8]) -> String {
     DTC {
         format: DTCFormatType::Iso15031_6,
@@ -40,6 +51,28 @@ fn pid(data: &[u8]) -> Option<(&'static str, f64)> {
 }
 
 fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<String> {
+    let records = match data {
+        [0x43 | 0x47 | 0x4a, n, r @ ..] if r.len() == 2 * usize::from(*n) => Some((r, 2)),
+        [0x58, n, r @ ..] if r.len() == 3 * usize::from(*n) => Some((r, 3)),
+        [0x59, 2, _, r @ ..] if r.len() % 4 == 0 => Some((r, 4)),
+        _ => None,
+    };
+    if let Some((bytes, width)) = records {
+        for d in bytes.chunks_exact(width) {
+            let code = if width == 4 {
+                format!("{}-{:02X}", dtc(d), d[2])
+            } else {
+                dtc(d)
+            };
+            out.faults.push(Fault {
+                source: source.into(),
+                time,
+                code,
+                service: data[0],
+                status: if width > 2 { Some(d[width - 1]) } else { None },
+            })
+        }
+    }
     match data {
         [0x49, 2, 1, vin @ ..] | [0x62, 0xf1, 0x90, vin @ ..]
             if vin.len() == 17
@@ -181,22 +214,57 @@ fn kline(line: &str) -> Option<(f64, String, Vec<u8>)> {
 /// to diagnostic response IDs. No flow control is transmitted.
 #[uniffi::export]
 pub fn analyze(log: String) -> Analysis {
+    inspect_log(log, false)
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct Packet {
+    pub source: String,
+    pub time: f64,
+    pub bytes: Vec<u8>,
+    pub description: Option<String>,
+}
+fn retain(
+    out: &mut Analysis,
+    t: f64,
+    key: String,
+    data: Vec<u8>,
+    sources: &mut BTreeSet<String>,
+    raw: bool,
+) {
+    let description = if raw {
+        None
+    } else {
+        decode(&data, &key, t, out)
+    };
+    if let Some(msg) = &description {
+        out.events.push(format!("{t:.3}  {key}  {msg}"));
+        sources.insert(key.clone());
+    } else if !raw {
+        out.skipped += 1
+    }
+    out.packets.push(Packet {
+        time: t,
+        source: key,
+        bytes: data,
+        description,
+    })
+}
+
+#[uniffi::export]
+pub fn inspect_log(log: String, raw: bool) -> Analysis {
     let mut out = Analysis::default();
     let mut pending = HashMap::<String, Pending>::new();
     let mut sources = BTreeSet::new();
     for (i, line) in log.lines().enumerate() {
         if i >= 100000 {
+            out.truncated = true;
             out.events.push("Stopped at 100000 lines".into());
             break;
         }
         if line.split_whitespace().nth(1) == Some("kwp") {
             if let Some((t, key, data)) = kline(line) {
-                if let Some(msg) = decode(&data, &key, t, &mut out) {
-                    out.events.push(format!("{t:.3}  {key}  {msg}"));
-                    sources.insert(key);
-                } else {
-                    out.skipped += 1
-                }
+                retain(&mut out, t, key, data, &mut sources, raw);
             } else {
                 out.damaged += 1
             }
@@ -206,6 +274,10 @@ pub fn analyze(log: String) -> Analysis {
             out.damaged += 1;
             continue;
         };
+        if raw {
+            retain(&mut out, t, key, b, &mut sources, true);
+            continue;
+        }
         let pci = b[0];
         if pci >> 4 != 2 && pending.remove(&key).is_some() {
             out.damaged += 1
@@ -253,12 +325,7 @@ pub fn analyze(log: String) -> Analysis {
                 continue;
             }
         };
-        if let Some(msg) = decode(&data, &key, t, &mut out) {
-            sources.insert(key.clone());
-            out.events.push(format!("{t:.3}  {key}  {msg}"))
-        } else {
-            out.skipped += 1
-        }
+        retain(&mut out, t, key, data, &mut sources, false);
     }
     out.damaged += pending.len() as u32;
     out.responders = sources.into_iter().collect();
@@ -327,4 +394,46 @@ pub fn inspect_stream(bytes: Vec<u8>) -> String {
         text.push_str(&can)
     }
     text
+}
+
+/// Find bit positions that remain constant within both pairs of captures
+/// and differ between states. Unknown direction and meaning. Never replay.
+pub fn correlations(logs: [String; 4]) -> Result<serde_json::Value, String> {
+    use std::collections::BTreeMap;
+    let mut frames = BTreeMap::new();
+    for (i, log) in logs.iter().enumerate() {
+        if log.len() > 262144 || log.trim().is_empty() {
+            return Err("Use four nonempty raw candump logs up to 256 KiB each".into());
+        }
+        for line in log.lines() {
+            let (_, key, b) = parse(line).ok_or("Expected raw candump lines")?;
+            let stats = frames
+                .entry((key, b.len()))
+                .or_insert([(0usize, u64::MAX, 0u64); 4]);
+            let mut buf = [0; 8];
+            buf[..b.len()].copy_from_slice(&b);
+            let v = u64::from_le_bytes(buf);
+            stats[i].0 += 1;
+            stats[i].1 &= v;
+            stats[i].2 |= v;
+        }
+    }
+    let mut hits = vec![];
+    let mut compared = 0;
+    for ((key, len), s) in frames {
+        if s.iter().any(|r| r.0 < 3) {
+            continue;
+        }
+        compared += 1;
+        let stable = s.iter().fold(u64::MAX, |m, r| m & !(r.1 ^ r.2));
+        let mask = stable & !(s[0].1 ^ s[2].1) & !(s[1].1 ^ s[3].1) & (s[0].1 ^ s[1].1);
+        for i in 0..len * 8 {
+            if mask & (1 << i) != 0 && hits.len() < 100 {
+                hits.push(serde_json::json!({"source":key,"length":len,"byte_index":i/8,"bit_lsb0":i%8,"off":(s[0].1>>i)&1,"on":(s[1].1>>i)&1}))
+            }
+        }
+    }
+    Ok(
+        serde_json::json!({"groups_compared":compared,"candidates":hits,"limit":100,"warning":"Correlation only. Check independently with negative controls and changed event order. Never infer a write or replay from a correlation."}),
+    )
 }

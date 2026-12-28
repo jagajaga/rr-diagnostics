@@ -3,13 +3,17 @@ set -eu
 export MACOSX_DEPLOYMENT_TARGET=14.0
 ./bridge.sh
 cargo build --release --locked -j 3 --lib
-app=out/Fell.app/Contents
+cargo build --release --locked -j 3 --features mcp --bin rr-mcp
+app=out/RRDiagnostics.app/Contents
 mkdir -p "$app/MacOS" "$app/Resources"
 cp Mac/Info.plist "$app/"
 cp LICENSE tests/sample.log "$app/Resources/"
 swift tools/Icon.swift
-iconutil -c icns out/Fell.iconset -o "$app/Resources/Fell.icns"
-swiftc -parse-as-library -O -target arm64-apple-macos14.0 -I out out/Bindings.swift Mac/*.swift target/release/libfell.a -framework IOKit -framework CoreFoundation -o "$app/MacOS/Fell"
-codesign --force -s - out/Fell.app
-codesign --verify --strict out/Fell.app
-ditto -c -k --keepParent out/Fell.app out/Fell-arm64.zip
+iconutil -c icns out/RRDiagnostics.iconset -o "$app/Resources/RRDiagnostics.icns"
+swiftc -parse-as-library -O -target arm64-apple-macos14.0 -I out out/Bindings.swift Mac/*.swift target/release/librrdiagnostics.a -framework IOKit -framework CoreFoundation -o "$app/MacOS/RRDiagnostics"
+mkdir -p "$app/Helpers"
+cp target/release/rr-mcp "$app/Helpers/"
+codesign --force -s - "$app/Helpers/rr-mcp"
+codesign --force -s - out/RRDiagnostics.app
+codesign --verify --strict out/RRDiagnostics.app
+ditto -c -k --keepParent out/RRDiagnostics.app out/RRDiagnostics-arm64.zip

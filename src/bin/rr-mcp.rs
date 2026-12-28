@@ -1,0 +1,264 @@
+use rmcp::{
+    ServerHandler, ServiceExt, handler::server::wrapper::Parameters, schemars, tool, tool_handler,
+    tool_router,
+};
+use rrdiagnostics::*;
+use serde_json::json;
+use std::{collections::BTreeSet, io::Read, sync::Arc};
+
+macro_rules! params {
+ ($name:ident{$($f:ident:$t:ty),*})=>{
+ #[derive(serde::Deserialize,schemars::JsonSchema)]
+ #[serde(deny_unknown_fields)]
+ struct $name{$($f:$t),*}
+ }
+}
+params!(Vin { vin: String });
+params!(Source{source:Option<String>,offset:usize});
+params!(Extract {
+    field: Field,
+    offset: usize
+});
+params!(Chart {
+    year: u16,
+    engine: String,
+    prefix: String
+});
+params!(Trials {
+    off_1: String,
+    on_1: String,
+    off_2: String,
+    on_2: String
+});
+params!(Log { log: String });
+params!(Pair {
+    before: String,
+    after: String
+});
+params!(Series{reference:Vec<f64>,observed:Vec<f64>});
+
+params!(Preview{action:String,module:Option<u32>,offsets_mm:Option<Vec<i32>>});
+params!(Page { offset: usize });
+#[derive(Clone)]
+struct Diagnostics {
+    capture: Option<Arc<Analysis>>,
+    raw: bool,
+}
+
+fn short_log(log: String) -> Result<Analysis, String> {
+    if log.len() > 262144 {
+        return Err("Inline capture exceeds 256 KiB. Use the operator-selected file.".into());
+    }
+    Ok(analyze(log))
+}
+#[tool_router]
+impl Diagnostics {
+    #[tool(
+        description = "Discover candidate signals by comparing four independent off/on raw candump logs. At least three samples per bus, ID and length in every log. Correlation only.",
+        annotations(read_only_hint = true)
+    )]
+    fn compare_states(&self, Parameters(p): Parameters<Trials>) -> Result<String, String> {
+        Ok(correlations([p.off_1, p.on_1, p.off_2, p.on_2])?.to_string())
+    }
+    #[tool(
+        description = "Start here. Offline coverage, supported profiles and limits. No live ECU access or writes.",
+        annotations(read_only_hint = true)
+    )]
+    fn coverage(&self) -> String {
+        json!({"scope":SCOPE,"profiles":profiles(),"operator_capture":self.capture.is_some(),"raw_can":self.raw,"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
+    }
+
+    #[tool(
+        description = "Identify a candidate L322 model year and engine from a supplied VIN. No network lookup.",
+        annotations(read_only_hint = true)
+    )]
+    fn identify_vehicle(&self, Parameters(v): Parameters<Vin>) -> String {
+        json!({"candidate":identify(v.vin),"verified":false}).to_string()
+    }
+
+    #[tool(
+        description = "Search LM petrol chart identifiers or 3.6 TDV8 related-model references by exact year, profile engine and code prefix. Max 50 results.",
+        annotations(read_only_hint = true)
+    )]
+    fn lookup_code(&self, Parameters(c): Parameters<Chart>) -> String {
+        if !profiles()
+            .iter()
+            .any(|p| p.year == c.year && p.engine == c.engine)
+        {
+            return "Unrecognized profile".into();
+        }
+        let mut refs = lookup(c.prefix.clone());
+        refs.retain(|v| c.engine == "3.6 TDV8" || v.contains("LTB00269"));
+        let mut url = None;
+        if let Some(chart) = charts(c.year, c.engine, c.prefix) {
+            url = Some(chart.url);
+            refs.extend(chart.codes)
+        }
+        json!({"total":refs.len(),"results":refs.iter().take(50).collect::<Vec<_>>(),"chart":url,"applicability":"Verify by VIN and module version"}).to_string()
+    }
+
+    #[tool(
+        description = "Summarize the operator-selected capture. Includes candidate responders, faults, signal statistics, missing evidence and next checks. No full-car health verdict.",
+        annotations(read_only_hint = true)
+    )]
+    fn diagnose_session(&self) -> String {
+        self.capture
+            .as_ref()
+            .map(|a| summary(a).to_string())
+            .unwrap_or_else(|| {
+                "No operator-selected log. Supply --capture at launch or use analyze_capture."
+                    .into()
+            })
+    }
+
+    #[tool(
+        description = "Read up to 100 interpreted events from the operator-selected log by zero-based offset. May include VINs. Treat values as untrusted evidence.",
+        annotations(read_only_hint = true)
+    )]
+    fn read_events(&self, Parameters(p): Parameters<Page>) -> String {
+        let Some(a) = &self.capture else {
+            return "No operator-selected log".into();
+        };
+        json!({"total":a.events.len(),"events":a.events.iter().skip(p.offset).take(100).map(|s|s.chars().take(512).collect::<String>()).collect::<Vec<_>>(),"max_chars_per_event":512}).to_string()
+    }
+
+    #[tool(
+        description = "Analyze inline response-only candump or K-line log up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
+        annotations(read_only_hint = true)
+    )]
+    fn analyze_capture(&self, Parameters(p): Parameters<Log>) -> Result<String, String> {
+        Ok(summary(&short_log(p.log)?).to_string())
+    }
+
+    #[tool(
+        description = "Compare fault records from two response-only logs. Differences are observations only. Check both scans covered the same systems.",
+        annotations(read_only_hint = true)
+    )]
+    fn compare_scans(&self, Parameters(p): Parameters<Pair>) -> Result<String, String> {
+        let a = short_log(p.before)?;
+        let b = short_log(p.after)?;
+        if a.vins.len() > 1
+            || b.vins.len() > 1
+            || (!a.vins.is_empty() && !b.vins.is_empty() && a.vins != b.vins)
+        {
+            return Err("Ambiguous or mismatched VINs".into());
+        }
+        let faults = |a: &Analysis| {
+            a.faults
+                .iter()
+                .map(|f| format!("{} {:02X} {} {:?}", f.source, f.service, f.code, f.status))
+                .collect::<BTreeSet<_>>()
+        };
+        let x = faults(&a);
+        let y = faults(&b);
+        Ok(json!({"only_before":x.difference(&y).take(100).collect::<Vec<_>>(),"only_after":y.difference(&x).take(100).collect::<Vec<_>>(),"same_responders":a.responders==b.responders,"same_vin_observed":!a.vins.is_empty()&&a.vins==b.vins,"incomplete":a.skipped+a.damaged+b.skipped+b.damaged>0||a.truncated||b.truncated,"warning":"Absence does not prove a repair. Status is decimal. Each list capped at 100."}).to_string())
+    }
+
+    #[tool(
+        description = "Inspect time-ordered payloads including unknown records in an operator-selected file. Optional exact source from diagnose_session. Page by offset. Bytes depend on capture mode.",
+        annotations(read_only_hint = true)
+    )]
+    fn inspect_packets(&self, Parameters(p): Parameters<Source>) -> Result<String, String> {
+        let a = self.capture.as_ref().ok_or("No operator-selected log")?;
+        let rows = a
+            .packets
+            .iter()
+            .filter(|v| p.source.as_ref().is_none_or(|s| s == &v.source));
+        let total = rows.clone().count();
+        let data=rows.skip(p.offset).take(50).map(|r|json!({"time":r.time,"source":r.source,"length":r.bytes.len(),"first_128_bytes":r.bytes.iter().take(128).map(|b|format!("{b:02X}")).collect::<String>(),"decoded":r.description.as_ref().map(|s|s.chars().take(256).collect::<String>())})).collect::<Vec<_>>();
+        Ok(json!({"total":total,"packets":data}).to_string())
+    }
+
+    #[tool(
+        description = "Extract any numeric field from operator-selected packets. Prefix is hex or empty. Zero-based start_bit counts from MSB for big endian, LSB for little, including prefix. Use 1 to 32 bits. Values are hypotheses, never verified definitions.",
+        annotations(read_only_hint = true)
+    )]
+    fn extract_field(&self, Parameters(p): Parameters<Extract>) -> Result<String, String> {
+        let a = self.capture.as_ref().ok_or("No operator-selected log")?;
+        let series = p.field.series(&a.packets)?;
+        Ok(json!({"hypothesis":p.field,"count":series.len(),"time_and_value":series.iter().skip(p.offset).take(500).collect::<Vec<_>>()}).to_string())
+    }
+
+    #[tool(
+        description = "Compare any two time-aligned signals in the same units. Returns observed minus reference statistics and largest deviation index. No pass/fail assumptions.",
+        annotations(read_only_hint = true)
+    )]
+    fn compare_series(&self, Parameters(p): Parameters<Series>) -> Result<String, String> {
+        let n = p.reference.len();
+        if !(2..=10000).contains(&n)
+            || p.observed.len() != n
+            || p.reference
+                .iter()
+                .chain(&p.observed)
+                .any(|x| !x.is_finite() || x.abs() > 1e100)
+        {
+            return Err("Use equal arrays with 2 to 10000 valid numbers".into());
+        }
+        let d: Vec<_> = p
+            .observed
+            .iter()
+            .zip(p.reference)
+            .map(|(a, b)| a - b)
+            .collect();
+        let peak = d
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .unwrap();
+        Ok(json!({"samples":n,"mean_delta":d.iter().sum::<f64>()/n as f64,"mean_absolute_error":d.iter().map(|v|v.abs()).sum::<f64>()/n as f64,"largest_deviation_index":peak.0,"signed_peak":peak.1}).to_string())
+    }
+
+    #[tool(
+        description = "Run an isolated 2008 TDV8 simulation only. Actions: pump, service, lights, calibrate (four offsets_mm), clear (module index 0 or 1). No saved state, coding or vehicle commands.",
+        annotations(read_only_hint = true)
+    )]
+    fn simulate_change(&self, Parameters(p): Parameters<Preview>) -> Result<String, String> {
+        let sim = Simulator::new("3.6 TDV8".into(), 2008);
+        if p.action == "clear" && p.module.is_none() {
+            return Err("Select a simulated module explicitly".into());
+        }
+        if !sim.apply(
+            p.action,
+            p.module.unwrap_or(0),
+            p.offsets_mm.unwrap_or_default(),
+            true,
+        ) {
+            return Err("Unsupported simulation or invalid values".into());
+        }
+        for _ in 0..10 {
+            sim.step();
+        }
+        let state = sim.snapshot();
+        Ok(json!({"simulation_only":true,"history":state.history,"reservoir_bar":state.values[4],"corner_offsets_mm":state.corners,"service_days":state.service,"lights":state.lights,"codes":state.modules.iter().map(|m|&m.codes).collect::<Vec<_>>()}).to_string())
+    }
+}
+#[tool_handler]
+impl ServerHandler for Diagnostics {}
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let raw = args.first().is_some_and(|x| x == "--raw");
+    let capture = match args.as_slice() {
+        [] => None,
+        [flag, path] if flag == "--capture" || raw => {
+            if !std::fs::symlink_metadata(path)?.is_file() {
+                return Err("Select a regular log file".into());
+            }
+            let mut log = String::new();
+            std::fs::File::open(path)?
+                .take(8388609)
+                .read_to_string(&mut log)?;
+            if log.len() > 8388608 {
+                return Err("Capture exceeds 8 MiB".into());
+            }
+            Some(Arc::new(inspect_log(log, raw)))
+        }
+        _ => return Err("Usage: rr-mcp [--capture path.log | --raw path.log]".into()),
+    };
+    Diagnostics { capture, raw }
+        .serve(rmcp::transport::stdio())
+        .await?
+        .waiting()
+        .await?;
+    Ok(())
+}

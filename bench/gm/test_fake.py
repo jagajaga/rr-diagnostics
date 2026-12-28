@@ -151,7 +151,7 @@ dev = C.c_uint32()
 ok(lib.PassThruOpen(None, C.byref(dev)), "open")
 cmds = [struct.unpack_from("<H", b, 4)[0] for b in fake.sent]
 assert cmds == [0x0100, 0x0109, 0x000C, 0x0111, 0x0103, 0x0003, 0x0109, 0x0013], [hex(c) for c in cmds]
-# Fell modification: Darwin PTYs do not enforce TIOCEXCL on this host.
+# RR Diagnostics modification: Darwin PTYs do not enforce TIOCEXCL on this host.
 # Exercise advisory exclusion for cooperating clients independently.
 try:
     lock_flags = os.O_EXLOCK | os.O_NONBLOCK if sys.platform == "darwin" else 0

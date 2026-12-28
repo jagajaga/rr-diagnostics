@@ -1,4 +1,4 @@
-use fell::*;
+use rrdiagnostics::*;
 #[test]
 fn interleaved() {
     let a = analyze(include_str!("sample.log").into());
@@ -107,4 +107,54 @@ fn no_cross_engine_substitution() {
             .codes
             .contains(&"B0001-13".to_owned())
     );
+}
+
+#[test]
+fn diagnostic_evidence() {
+    let a = analyze("(1) can0 7E8#075902FF132B2209".into());
+    assert_eq!(a.faults[0].code, "P132B-22");
+    assert_eq!(a.faults[0].status, Some(9));
+    assert_eq!(a.packets[0].bytes, [0x59, 2, 255, 0x13, 0x2b, 0x22, 9]);
+}
+#[test]
+fn negative_control() {
+    let group = |v: &str| format!("(0) can0 123#{v}\n").repeat(3);
+    let changes = correlations([group("00"), group("03"), group("02"), group("03")]).unwrap();
+    assert_eq!(changes["candidates"].as_array().unwrap().len(), 1);
+    assert_eq!(changes["candidates"][0]["bit_lsb0"], 0);
+    assert!(
+        correlations([group("00"), group("03"), group("00"), group("00")]).unwrap()["candidates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+#[test]
+fn unknown_payloads_are_investigable() {
+    let a = analyze("(1) can1 638#05621234FFFE".into());
+    assert_eq!(a.skipped, 1);
+    let mut f = Field {
+        source: "can1 638".into(),
+        prefix: "621234".into(),
+        start_bit: 24,
+        bits: 16,
+        little_endian: false,
+        signed: true,
+        scale: 0.5,
+        bias: 3.,
+    };
+    assert_eq!(f.series(&a.packets).unwrap(), [(1., 2.)]);
+    f.bits = 0;
+    assert!(f.series(&a.packets).is_err());
+    let raw = inspect_log("(2) can1 638#F03A".into(), true);
+    assert!(raw.events.is_empty());
+    assert_eq!(raw.damaged, 0);
+    f.bits = 8;
+    f.start_bit = 4;
+    f.little_endian = true;
+    f.prefix.clear();
+    f.scale = 1.;
+    f.bias = 0.;
+    f.signed = false;
+    assert_eq!(f.series(&raw.packets).unwrap(), [(2., 175.)]);
 }

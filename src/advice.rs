@@ -1,0 +1,127 @@
+//! Offline reasoning helpers. No vehicle requests or action dispatch.
+use crate::{Analysis, identify};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const SCOPE: &str = "Offline only. VIN profile selection, DTC references, passive response decoding, capture comparisons, simulation and USB metadata. No authenticated ECU inventory, active vehicle reads, writes, flashing, CCF changes or tuning. Unknown services remain unknown. No evidence of a fault is not evidence of health.";
+
+pub fn summary(a: &Analysis) -> serde_json::Value {
+    use serde_json::json;
+    let mut groups = BTreeMap::<String, (usize, f64, f64)>::new();
+    for r in &a.samples {
+        let g = groups
+            .entry(format!("{} {}", r.source, r.signal))
+            .or_insert((0, r.value, r.value));
+        g.0 += 1;
+        g.1 = g.1.min(r.value);
+        g.2 = g.2.max(r.value)
+    }
+    let profiles: Vec<_> = a.vins.iter().map(|v| identify(v.clone())).collect();
+    let mut next = BTreeSet::<String>::new();
+    if a.damaged > 0 || a.skipped > 0 || a.truncated {
+        next.insert("Review dropped, unsupported or truncated records and repeat collection before drawing conclusions.".into());
+    }
+    if profiles.len() != 1 || profiles[0].is_none() {
+        next.insert(
+            "Confirm a single vehicle identity and engine before applying model-specific guidance."
+                .into(),
+        );
+    }
+    let mut by_source = BTreeMap::<String, usize>::new();
+    for pkt in &a.packets {
+        *by_source.entry(pkt.source.clone()).or_default() += 1;
+    }
+    if a.faults.is_empty() {
+        next.insert("No supported DTC records found. Obtain a full module scan. This cannot exclude faults.".into());
+    } else {
+        next.insert("Confirm the responding ECU, fault format, status and freeze frame before clearing any memory.".into());
+    }
+    json!({"scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),
+ "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
+ "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100})
+}
+
+/// Generic field hypothesis. Big-endian fields count bits from the MSB,
+/// little-endian from the LSB. Neither assumes a DBC start-bit convention.
+#[derive(serde::Deserialize, serde::Serialize, uniffi::Record, Debug)]
+#[cfg_attr(feature = "mcp", derive(rmcp::schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub source: String,
+    pub prefix: String,
+    pub start_bit: u32,
+    pub bits: u8,
+    pub little_endian: bool,
+    pub signed: bool,
+    pub scale: f64,
+    pub bias: f64,
+}
+#[cfg(feature = "mcp")]
+use rmcp::schemars;
+impl Field {
+    pub fn series(&self, packets: &[crate::Packet]) -> Result<Vec<(f64, f64)>, String> {
+        let h = self.prefix.trim();
+        if !h.is_ascii()
+            || h.len() % 2 != 0
+            || h.len() > 128
+            || !h.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("Use an even-length hexadecimal prefix or an empty string".into());
+        }
+        if !(1..=32).contains(&self.bits)
+            || self.start_bit > 32759
+            || !self.scale.is_finite()
+            || !self.bias.is_finite()
+        {
+            return Err("Invalid field bounds or scaling".into());
+        }
+        let prefix: Vec<_> = (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            .collect();
+        let mut points = vec![];
+        for p in packets
+            .iter()
+            .filter(|p| p.source == self.source && p.bytes.starts_with(&prefix))
+        {
+            let start = self.start_bit as usize;
+            let width = self.bits as usize;
+            if start + width > p.bytes.len() * 8 {
+                continue;
+            }
+            let mut v = 0i64;
+            for i in 0..width {
+                let n = start + i;
+                let b = p.bytes[n / 8];
+                if self.little_endian {
+                    v |= i64::from((b >> (n % 8)) & 1) << i
+                } else {
+                    v = (v << 1) | i64::from((b >> (7 - n % 8)) & 1)
+                }
+            }
+            if self.signed && v >= 1i64 << (width - 1) {
+                v -= 1i64 << width
+            }
+            let value = v as f64 * self.scale + self.bias;
+            if !value.is_finite() {
+                return Err("Field scaling overflow".into());
+            }
+            points.push((p.time, value));
+        }
+        Ok(points)
+    }
+}
+
+#[uniffi::export]
+pub fn preview_field(field: Field, packets: Vec<crate::Packet>) -> Vec<crate::Reading> {
+    field
+        .series(&packets)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(time, value)| crate::Reading {
+            source: field.source.clone(),
+            signal: "Unverified field".into(),
+            time,
+            value,
+        })
+        .collect()
+}

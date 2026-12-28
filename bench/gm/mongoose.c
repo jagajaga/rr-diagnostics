@@ -275,7 +275,7 @@ static int32_t tty_open(const char *path, int *fd)
 		return errno == EBUSY ? fail(ERR_DEVICE_IN_USE, "%s is in use by another program", path)
 				      : fail(ERR_DEVICE_NOT_CONNECTED, "open %s: %s", path, strerror(errno));
 #ifdef __APPLE__
-	/* Fell modification: Darwin PTYs can ignore TIOCEXCL. Protect cooperating clients too. */
+	/* RR Diagnostics modification: Darwin PTYs can ignore TIOCEXCL. Protect cooperating clients too. */
 	if (flock(*fd, LOCK_EX | LOCK_NB) < 0) {
 		close(*fd);
 		*fd = -1;
