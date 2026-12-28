@@ -393,13 +393,15 @@ impl Sdd {
         let Some((group, kind)) = applicable(year, &engine) else {
             return vec![];
         };
-        let q = query.trim().to_ascii_uppercase();
+        // Preserve the spelling in the verified index, including lowercase 0x.
+        let q = query.trim();
+        let matches = |s: &str| s.get(..q.len()).is_some_and(|v| v.eq_ignore_ascii_case(q));
         self.entries
             .iter()
             .filter(|r| {
                 group.contains(&r.group.as_str())
                     && (r.engine.is_empty() || r.engine == kind)
-                    && (q.is_empty() || r.code.starts_with(&q) || r.module.starts_with(&q))
+                    && (matches(&r.code) || matches(&r.module))
             })
             .cloned()
             .collect()
@@ -408,6 +410,35 @@ impl Sdd {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hex_prefix() {
+        let mut db = Sdd::invalid(String::new());
+        db.entries.push(Definition {
+            group: "MY07".into(),
+            engine: "V8DIESEL".into(),
+            module: "PAM".into(),
+            code: "0x000A".into(),
+            description: "Synthetic".into(),
+            possible_causes: vec![],
+        });
+        let find = |q: &str| db.search(2008, "3.6 TDV8".into(), q.into());
+        for q in ["0x000A", "0X000a", " 0x00 ", "pam"] {
+            let hits = find(q);
+            assert_eq!(hits.len(), 1, "{q}");
+            assert_eq!(hits[0].code, "0x000A");
+        }
+        for q in ["0x000B", "0x000A0", "é", "000A"] {
+            assert!(find(q).is_empty());
+        }
+        assert!(
+            db.search(2008, "4.2 V8 SC".into(), "0x000A".into())
+                .is_empty()
+        );
+        assert!(
+            db.search(2010, "3.6 TDV8".into(), "0x000A".into())
+                .is_empty()
+        );
+    }
     #[test]
     fn restrict() {
         assert!(applicable(2004, "3.6 TDV8").is_none());

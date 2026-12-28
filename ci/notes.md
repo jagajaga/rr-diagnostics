@@ -2,11 +2,13 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
+**Code index** now finds local hexadecimal codes regardless of how you type the prefix or letters. The fix applies to the app and MCP. Existing SDD indexes continue to work.
+
 **Cluster diagnostics** adds a disconnected pin 8 setup check and an isolated parking-aid bench experiment. The read requires an independent reference, matching module identification and explicit confirmation. The pin 8 path has passed software peer checks only. Keep the vehicle disconnected.
 
 **I-bus analysis** accepts passive recordings and synchronized pin 8 observations. Systems and MCP show timing and candidate evidence. The reader was checked against a public BMW recording. No raw I-bus forwarding, clock setting, display editing, configuration or tuning.
 
-[Wiring research](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/L322%20I%20bus%20through%20OBD.md) · [Recording formats and safeguards](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#pin-8-and-the-cluster)
+[Gateway, clock and display evidence](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/L322%20gateway%20and%20clock%20evidence.md) · [Wiring research](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/L322%20I%20bus%20through%20OBD.md) · [Recording formats and safeguards](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#pin-8-and-the-cluster)
 
 **Claude-Persist for Mac** is available in AI connection. Enable optional USB identification during setup and use Copy USB request for a 90-second cable check. Leave the vehicle end disconnected. The helper can inspect numeric USB details while RR Diagnostics is closed. Disable that permission through setup.
 

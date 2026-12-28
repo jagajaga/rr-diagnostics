@@ -60,6 +60,17 @@ try:
     else:
         def rules(q, module="PCM"):
             return json.loads(call('list_pinpoints',**profile,query=q,module=module))['entries']
+        parking = json.loads(call("lookup_code",year=2008,engine="3.6 TDV8",prefix="pam"))
+        assert parking["sdd_total"] == 18
+        for row in parking["sdd_matches"]:
+            for q in (row["code"].upper(), row["code"].lower()):
+                hits = json.loads(call("lookup_code",year=2008,engine="3.6 TDV8",prefix=q))
+                assert row in hits["sdd_matches"]
+        links = [r for n in (0,50) for r in json.loads(call("list_pinpoints",year=2008,
+                 engine="3.6 TDV8",query="pam",module="PAM",offset=n))["entries"]]
+        assert len(links) == 64 and all(r['linked'] and r['unresolved'] for r in links)
+        assert {r['code'].upper() for r in parking['sdd_matches']} - {r['code'].upper() for r in links} == {"0X0010","0X0012"}
+        print("All 18 local parking-aid codes and 64 conditional references passed")
         assert rules("P132B-22", "TCM")==[]
         pair = rules('P132B-22')
         assert len(pair)==2 and all(r['linked'] and r['unresolved'] and r['subtype'] for r in pair)

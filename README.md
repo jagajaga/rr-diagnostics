@@ -55,6 +55,8 @@ See [technical notes and evidence](TECHNICAL.md) for VIN coverage, file formats,
 
 ## Cluster and I-bus
 
+The [follow-up report](reports/L322%20gateway%20and%20clock%20evidence.md) compares the clock and driver display evidence. If you have imported SDD, search **Code index** by module or local hexadecimal prefix. Case is ignored. Always confirm the module because different modules can use the same local number.
+
 For the **2008 3.6 TDV8**, the [wiring and service evidence](reports/L322%20I%20bus%20through%20OBD.md) shows the cluster mediating diagnostics to an internal I-bus device. **USB devices → Check pin 8 setup** requests adapter settings with the vehicle end disconnected. Save the output. Acknowledgement cannot verify the electrical route.
 
 **Read parking aid (DS2)** is an isolated bench experiment for 2007–09. It requires a matching [independent reference](TECHNICAL.md#parking-aid-reference) and explicit confirmation. No parking-aid address is assumed. The software peer exercises the read sequence. The actual Mongoose and vehicle have yet to be tested.
