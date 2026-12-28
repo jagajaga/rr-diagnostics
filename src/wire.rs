@@ -5,6 +5,7 @@ mod monitor;
 mod pin8;
 pub use monitor::MonitorControl;
 mod survey;
+pub(crate) mod timeline;
 pub(crate) use jlr::Bus;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
@@ -26,6 +27,7 @@ pub(crate) trait Pipe {
 pub(crate) enum Mode {
     Identify,
     CheckPin8,
+    Timeline(Box<timeline::Recorder>),
     Parking(crate::gateway::Reference),
     Listen(Bus),
     Discover(Bus),
@@ -65,6 +67,8 @@ struct Link<'a, T: Pipe> {
     discovering: bool,
     inbox: jlr::Inbox,
     line: pin8::Line,
+    recorder: Option<Box<timeline::Recorder>>,
+    previous_channel: Option<(u16, Vec<u32>)>,
 }
 
 impl<T: Pipe> Link<'_, T> {
@@ -94,6 +98,9 @@ impl<T: Pipe> Link<'_, T> {
         Ok(None)
     }
     fn ingest(&mut self, b: &[u8]) -> Result<(), String> {
+        if self.recorder.is_some() && matches!(word(b, 4), 9 | 10) {
+            return self.observe(b);
+        }
         if word(b, 0) != 0 || Some(word(b, 2)) != self.channel {
             return Ok(());
         }
@@ -256,6 +263,7 @@ impl<T: Pipe> Link<'_, T> {
         }
         self.power()?;
         match mode {
+            Mode::Timeline(r) => self.listen_both(r)?,
             Mode::Listen(bus) => self.open_raw(bus, true)?,
             Mode::Discover(bus) => self.open_raw(bus, false)?,
             Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,
@@ -370,7 +378,7 @@ impl<T: Pipe> Link<'_, T> {
     }
     fn close(&mut self) -> Vec<String> {
         let mut errors = vec![];
-        if let Some(node) = self.channel {
+        while let Some(node) = self.channel {
             while !self.filters.is_empty() {
                 if let Err(e) = self.remove_filter(node) {
                     errors.push(e)
@@ -378,6 +386,11 @@ impl<T: Pipe> Link<'_, T> {
             }
             if let Err(e) = self.command(node, 7, &[]) {
                 errors.push(e)
+            }
+            self.channel = None;
+            if let Some((other, filters)) = self.previous_channel.take() {
+                self.channel = Some(other);
+                self.filters = filters;
             }
         }
         if self.opened {
@@ -405,6 +418,8 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
         discovering: false,
         inbox: jlr::Inbox::default(),
         line: pin8::Line::default(),
+        recorder: None,
+        previous_channel: None,
     };
     let identity_only = matches!(mode, Mode::Identify | Mode::CheckPin8);
     let label = match &mode {
@@ -440,6 +455,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 #[cfg(test)]
 mod tests {
     mod pin8_tests;
+    mod timeline_tests;
     use super::*;
     use std::collections::VecDeque;
     fn hex(s: &str) -> Vec<u8> {

@@ -347,6 +347,34 @@ pub fn gateway_capture(
         },
     }
 }
+#[uniffi::export]
+pub fn record_networks(
+    folder: String,
+    seconds: u16,
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::TimelineControl>,
+) -> String {
+    use crate::wire::timeline;
+    if !confirmed {
+        return "Explicit operator confirmation required".into();
+    }
+    let folder = std::path::Path::new(&folder);
+    let recorder = match timeline::Recorder::prepare(folder, seconds, control) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let result = capture(Mode::Timeline(recorder), serial);
+    let mut note = format!(
+        "{} · {seconds} s requested\n{}",
+        if serial { "USB serial" } else { "Direct USB" },
+        result.note
+    );
+    if let Err(e) = timeline::report(folder, &note) {
+        note.push_str(&format!("\nSession report failed · {e}"))
+    }
+    note
+}
 fn capture(mode: Mode, serial: bool) -> VehicleCapture {
     let reject = |message: &str| VehicleCapture {
         note: message.to_owned(),

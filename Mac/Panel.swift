@@ -66,6 +66,9 @@ struct Desk: View {
                 r.shared ? mint : amber)
             }.buttonStyle(.plain)
           }
+          if s.activeTimeline != nil && s.page != .adapter {
+            Button("Recording · Stop") { s.stopTimeline() }.disabled(s.stopping)
+          }
           if s.activeMonitor != nil && s.page != .signals {
             Button("Recording · Stop") { s.stopMonitor() }.disabled(s.stopping)
           }
@@ -207,7 +210,11 @@ struct Desk: View {
             amber)
         }
         if a.truncated {
-          Text("Stopped at 100,000 lines. Export is partial.").foregroundStyle(amber)
+          Text(
+            a.clipStatus == nil
+              ? "Stopped at 100,000 lines. Export is partial."
+              : "Incomplete clip. Verify the session report."
+          ).foregroundStyle(amber)
         }
         if !a.vins.isEmpty {
           ForEach(a.vins.prefix(2), id: \.self) { vin in
@@ -227,6 +234,33 @@ struct Desk: View {
         let diagnostics = Dictionary(uniqueKeysWithValues: a.udsSources.map { ($0.source, $0) })
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
+            HeaterEvidence(s: s, a: a)
+            ForEach(a.calendarCandidates, id: \.source) { clock in
+              VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                  Text("Calendar candidate").font(.headline)
+                  Text(clock.source).tagText()
+                  Spacer()
+                  Button("Inspect frames") {
+                    s.selectedSource = clock.source
+                    s.page = .explore
+                  }
+                }
+                Text(clock.first + "  →  " + clock.last).font(.body.monospaced()).textSelection(
+                  .enabled)
+                Text(
+                  "\(clock.frames) frames · \(clock.minuteRollovers) minute rollovers · \(a.sequenceGaps) log gaps"
+                )
+                .foregroundStyle(.secondary)
+                Text(
+                  "Bytes 2–7 track elapsed time. The source and clock-setting method are unknown."
+                )
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+              }.card()
+            }
+            if let status = a.clipStatus {
+              ClipEvents(analysis: a, status: status).id(s.captureRevision)
+            }
             ForEach(
               s.counts.keys.sorted().filter {
                 filter.isEmpty || $0.localizedCaseInsensitiveContains(filter)
@@ -318,7 +352,8 @@ struct Desk: View {
             Text("Fault codes").tag(Session.LibraryTab.faults)
             if db.hasGuidance() { Text("Test references").tag(Session.LibraryTab.pinpoints) }
             Text("Measurements").tag(Session.LibraryTab.measurements)
-          }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 408)
+            if db.hasServices() { Text("Services").tag(Session.LibraryTab.services) }
+          }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 480)
           if s.libraryTab == .measurements {
             Spacer()
             Toggle("L322 only", isOn: $s.specificFields)
@@ -327,6 +362,7 @@ struct Desk: View {
         switch s.libraryTab {
         case .measurements: RecordedMeasurements(s: s, db: db)
         case .pinpoints: TestReferences(s: s, db: db)
+        case .services: ServiceReferences(s: s, db: db)
         case .faults: faults
         }
       } else {
@@ -341,7 +377,7 @@ struct Desk: View {
         HStack {
           Label("SDD 169  /  L322", systemImage: "books.vertical").font(.headline)
           Spacer()
-          if let db = s.sdd, !db.hasGuidance() && !s.importing {
+          if let db = s.sdd, (!db.hasGuidance() || !db.hasServices()) && !s.importing {
             Button("Update library…") { s.selectInstaller() }
           } else if s.sdd != nil && !s.importing {
             Text("IMPORTED").tagText()
@@ -357,7 +393,7 @@ struct Desk: View {
         }
         Text(
           s.sdd == nil
-            ? "Select your licensed SDD_169.00.001_FULL.exe to index English faults, test references and measurements locally. The installer will never run."
+            ? "Select your licensed SDD_169.00.001_FULL.exe to index English faults, tests, service references and measurements locally. The installer will never run."
             : (s.profile.year < 2004
               ? "No year group mapped for this profile. Check the vehicle build date and workshop documentation."
               : "Filtered by year group and engine family. Confirm the responding module and fault suffix before using a match.")
@@ -458,12 +494,18 @@ struct Desk: View {
         }.disabled(s.busy)
           .alert(action.label + "?", isPresented: $adapterConfirmation) {
             Button("Cancel", role: .cancel) {}
-            Button(action.replacesSession ? "Run on test bus" : "Vehicle disconnected · Run") {
+            Button(
+              action == .timeline
+                ? "Choose folder…"
+                : action.replacesSession ? "Run on test bus" : "Vehicle disconnected · Run"
+            ) {
               s.runAdapter(action, route: route, serial: action != .bench && s.transportSerial)
             }
           } message: {
             Text(
-              (action == .survey ? s.profile.engine + " · " : "")
+              (action == .timeline
+                ? String(s.timelineSeconds) + " seconds · "
+                : action == .survey ? s.profile.engine + " · " : "")
                 + action.warning(route, serial: s.transportSerial, year: s.profile.year)
                 + (review.map { "\n\n" + $0 } ?? ""))
           }
@@ -474,7 +516,9 @@ struct Desk: View {
         }
         Text(action.details(s.transportSerial)).foregroundStyle(.secondary).fixedSize(
           horizontal: false, vertical: true)
-        if action == .parking {
+        if action == .timeline {
+          TimelinePanel(s: s)
+        } else if action == .parking {
           if let review {
             Text(review).font(.callout.monospaced()).textSelection(.enabled).fixedSize(
               horizontal: false, vertical: true)
@@ -662,6 +706,165 @@ struct Explorer: View {
       }
     } else {
       Button("Open a session first") { s.page = .reader }
+    }
+  }
+}
+
+private struct TimelinePanel: View {
+  @ObservedObject var s: Session
+  var body: some View {
+    VStack(alignment: .leading, spacing: 11) {
+      HStack(spacing: 12) {
+        if s.activeTimeline != nil, let p = s.timelineProgress {
+          Text(
+            p.ready
+              ? String(format: "%.1f / %d s", Double(p.elapsedMs) / 1000, Int(s.timelineSeconds))
+              : "Opening…"
+          ).monospacedDigit()
+          Text("HS  \(p.hs)").tagText()
+          Text("MS  \(p.ms)").tagText()
+          Spacer()
+          Button("Mark event (\(p.marks))") { s.markEvent() }.disabled(
+            !p.ready || s.stopping || p.marks >= 64)
+          Button(s.stopping ? "Stopping…" : "Stop") { s.stopTimeline() }.disabled(s.stopping)
+        } else {
+          Picker("Limit", selection: $s.timelineSeconds) {
+            Text("15 s").tag(UInt16(15))
+            Text("1 min").tag(UInt16(60))
+            Text("3 min").tag(UInt16(180))
+          }.pickerStyle(.segmented).frame(width: 250).disabled(s.busy)
+          Spacer()
+          if let url = s.timelineFolder {
+            Button("Show folder") { NSWorkspace.shared.open(url) }
+            Button("Open clip…") { s.openClip() }.disabled(s.busy || s.unsavedLog != nil)
+          }
+        }
+      }
+      if let p = s.timelineProgress, s.activeTimeline != nil {
+        ProgressView(value: min(1, Double(p.elapsedMs) / 1000 / Double(s.timelineSeconds))).tint(
+          mint)
+      }
+      Text("Isolated bench only · simultaneous reception and electrical silence unverified.")
+        .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      Text(
+        "Save up to 2 million frames in CSV clips. Mark events to compare one second on each side."
+      ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+private struct ClipEvents: View {
+  let analysis: Analysis
+  let status: String
+  @State private var index = 0
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("CAN recording").font(.headline)
+        Text(status.uppercased()).tagText(status == "partial" || analysis.truncated ? amber : mint)
+        Spacer()
+        if !analysis.markers.isEmpty {
+          Picker("Event", selection: $index) {
+            ForEach(analysis.markers.indices, id: \.self) { i in
+              let m = analysis.markers[i]
+              Text(String(format: "#%u · %.3f s", m.number, m.time)).tag(i)
+            }
+          }.fixedSize()
+        }
+      }
+      if analysis.truncated || analysis.damaged > 0 || status == "partial" {
+        Text("Incomplete or damaged clip. Comparisons withheld.").foregroundStyle(amber)
+      } else if analysis.markers.indices.contains(index) {
+        let m = analysis.markers[index]
+        Text("\(m.changed) of \(m.compared) sources changed stable bits · 1 s before and after")
+          .font(.callout.bold())
+        Text(
+          "Two or more samples per side, same length. Values show only the masked bits. Timing alone cannot establish cause."
+        ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        ForEach(m.differences, id: \.self) { diff in
+          Text(diff).font(.callout.monospaced()).textSelection(.enabled).fixedSize(
+            horizontal: false, vertical: true)
+        }
+        if m.changed > 20 { Text("Showing the first 20 sources.").foregroundStyle(.secondary) }
+      } else {
+        Text("No markers in this clip. Times use the recorder’s elapsed clock.").foregroundStyle(
+          .secondary)
+      }
+    }.card()
+  }
+}
+
+private struct HeaterEvidence: View {
+  @ObservedObject var s: Session
+  let a: Analysis
+
+  var body: some View {
+    if let label = a.events.first(where: { $0.hasPrefix("AHCM candidate") }) {
+      VStack(alignment: .leading, spacing: 9) {
+        Text("Auxiliary heater · DS2").font(.headline)
+        Text(label).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        ForEach(a.heaterFaults.indices, id: \.self) { i in
+          let entry = a.heaterFaults[i]
+          Divider()
+          HStack {
+            Text(entry.code).font(.body.monospaced().bold()).textSelection(.enabled)
+            Text("Possible occurrence byte · \(entry.occurrences)").foregroundStyle(.secondary)
+          }
+          if (2007...2009).contains(s.profile.year), s.profile.engine == "3.6 TDV8",
+            let db = s.sdd
+          {
+            let hits = db.search(year: s.profile.year, engine: s.profile.engine, query: entry.code)
+              .filter { $0.module == "AHCM" && $0.group == "MY07" && $0.code == entry.code }
+            ForEach(hits.indices, id: \.self) { index in
+              Text(hits[index].description).fixedSize(horizontal: false, vertical: true)
+            }
+            if hits.isEmpty {
+              Text("No matching MY07 AHCM definition.").foregroundStyle(.secondary)
+            }
+          }
+        }
+        Text("Local code candidates only. Current fault status and heater operation are unknown.")
+          .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        if let db = s.sdd, (2007...2009).contains(s.profile.year), s.profile.engine == "3.6 TDV8" {
+          HStack {
+            Button("Heater codes") {
+              s.query = "AHCM"
+              s.libraryTab = .faults
+              s.page = .library
+            }
+            if db.hasGuidance() {
+              Button("Test references") {
+                s.query = "AHCM"
+                s.libraryTab = .pinpoints
+                s.page = .library
+              }
+            }
+          }
+        }
+      }.card()
+    }
+    ForEach(a.heaterTraces, id: \.source) { trace in
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Auxiliary heater · CAN candidate").font(.headline)
+          Text(trace.source).tagText()
+          Spacer()
+          Button("View channels") {
+            s.focusMeasurement = trace.source
+            s.page = .signals
+          }
+        }
+        Text(
+          "\(trace.paired) matched pairs · \(trace.requests) requests · \(trace.replies) replies")
+        if trace.statusCount > 0 {
+          Text("Status bits disagree on \(trace.conflicts) of \(trace.statusCount) replies.")
+            .foregroundStyle(amber)
+        }
+        Text(
+          "2010 reference only. Only paired reads appear in Telemetry. Fan units and flame status are unverified."
+        )
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }.card()
     }
   }
 }

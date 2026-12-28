@@ -14,6 +14,17 @@ macro_rules! params {
  struct $name{$($f:$t),*}
  }
 }
+params!(ClockObservation {
+    seconds: f64,
+    hhmm: String
+});
+params!(ClockQuery{observations:Vec<ClockObservation>,radius_ms:u16});
+params!(ServiceQuery {
+    year: u16,
+    engine: String,
+    query: String,
+    offset: usize
+});
 params!(GuidanceQuery{year:u16,engine:String,query:String,module:Option<String>,offset:usize});
 const GUIDANCE_NOTE: &str = "Candidate references only. Verify the reporting module, suffix, symptom, equipment and session requirements. Linked means the ID appears in the English catalogue. No procedure, authorization or confirmed cause.";
 params!(UsbWatch { wait_seconds: u8 });
@@ -159,6 +170,48 @@ impl Diagnostics {
 #[tool_router]
 impl Diagnostics {
     #[tool(
+        description = "Compare 3 to 32 independently observed vehicle clock readings in HH:MM (24 hour) with an approved raw CAN recording. Use recording timestamps in seconds, nonoverlapping windows, radius_ms 1 to 2000 and at least three distinct minute values. Read-only evidence. Never infer a clock command.",
+        annotations(read_only_hint = true)
+    )]
+    fn compare_clock(&self, Parameters(p): Parameters<ClockQuery>) -> Result<String, String> {
+        let view = self.snapshot();
+        if !view.raw {
+            return Err("Open a raw CAN recording first".into());
+        }
+        let a = view.capture.as_ref().ok_or("No operator-selected log")?;
+        let readings = p
+            .observations
+            .into_iter()
+            .map(|o| (o.seconds, o.hhmm))
+            .collect::<Vec<_>>();
+        Ok(match_clock(a, &readings, p.radius_ms)?.to_string())
+    }
+    #[tool(
+        description = "Search shared SDD service references by English title, procedure ID prefix or source folder. Use an empty query for all. Up to 50 entries per page. References by year group only. No procedure execution.",
+        annotations(read_only_hint = true)
+    )]
+    fn list_services(&self, Parameters(p): Parameters<ServiceQuery>) -> Result<String, String> {
+        let db = self
+            .sdd
+            .as_deref()
+            .filter(|db| db.has_services())
+            .ok_or("Reimport SDD 169 with service references and enable library sharing.")?;
+        if p.year < 2004
+            || !profiles()
+                .iter()
+                .any(|v| v.year == p.year && v.engine == p.engine)
+        {
+            return Err("No SDD group for this profile".into());
+        }
+        let rows = db.services(p.year, p.engine, p.query);
+        Ok(json!({
+            "breakpoint_note": breakpoint_note(p.year),
+            "note": "Year group references only. The engine validates the selected profile. Equipment, engine and session conditions remain unresolved. Candidate counts reflect rule occurrences. IDs identify catalogue entries and cannot be sent to a vehicle.",
+            "total": rows.len(),
+            "entries": rows.iter().skip(p.offset).take(50).collect::<Vec<_>>(),
+        }).to_string())
+    }
+    #[tool(
         description = "Look up SDD symptom and pinpoint test references by fault or module prefix, optionally filtered by exact module. Use a full fault suffix for a subtype-specific match. Unknown conditions remain unresolved. No test execution.",
         annotations(read_only_hint = true)
     )]
@@ -177,7 +230,14 @@ impl Diagnostics {
         }
         let mut rows = db.pinpoints(p.year, p.engine, p.query);
         if let Some(module) = p.module {
-            rows.retain(|x| x.module.eq_ignore_ascii_case(module.trim()));
+            let name = module.trim();
+            let module = if name.eq_ignore_ascii_case("fbh") || name.eq_ignore_ascii_case("webasto")
+            {
+                "AHCM"
+            } else {
+                name
+            };
+            rows.retain(|x| x.module.eq_ignore_ascii_case(module));
         }
         Ok(json!({"breakpoint_note":breakpoint_note(p.year),"note":GUIDANCE_NOTE,"total":rows.len(),"entries":rows.iter().skip(p.offset).take(50).collect::<Vec<_>>()}).to_string())
     }
@@ -261,7 +321,7 @@ impl Diagnostics {
     )]
     fn coverage(&self) -> String {
         let view = self.snapshot();
-        json!({"usb_identification":self.usb,"app_session":view.status,"scope":SCOPE,"profiles":profiles(),"operator_capture":view.capture.is_some(),"raw_can":view.raw,"sdd169":self.sdd.is_some(),"pinpoint_library":self.sdd.as_ref().is_some_and(|db|db.has_guidance()),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
+        json!({"usb_identification":self.usb,"app_session":view.status,"scope":SCOPE,"profiles":profiles(),"operator_capture":view.capture.is_some(),"raw_can":view.raw,"sdd169":self.sdd.is_some(),"service_library":self.sdd.as_ref().is_some_and(|db|db.has_services()),"pinpoint_library":self.sdd.as_ref().is_some_and(|db|db.has_guidance()),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
     }
 
     #[tool(

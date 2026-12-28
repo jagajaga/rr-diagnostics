@@ -1,0 +1,9 @@
+{"event":"session","version":1,"protocol":"DS2","pin":8,"module":"AHCM","vin":"SALLMAM738A123456","origin":"synthetic"}
+{"t":0.0,"dir":"tx","data":"ED050400EC"}
+{"t":0.01,"dir":"rx","data":"ED0504"}
+{"t":0.02,"dir":"rx","data":"00ECED05"}
+{"t":0.05,"dir":"rx","data":"A0024A"}
+{"t":1.0,"dir":"tx","data":"ED050401ED"}
+{"t":1.05,"dir":"rx","data":"ED08A00206080148"}
+{"t":2.0,"dir":"tx","data":"ED050402EE"}
+{"t":2.05,"dir":"rx","data":"ED08A0020B040048"}

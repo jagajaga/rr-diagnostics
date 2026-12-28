@@ -256,3 +256,48 @@ struct TestReferences: View {
     }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled).card()
   }
 }
+
+struct ServiceReferences: View {
+  @ObservedObject var s: Session
+  let db: Sdd
+  @State private var query = ""
+  var body: some View {
+    let results = db.services(year: s.profile.year, engine: s.profile.engine, query: query)
+    VStack(alignment: .leading, spacing: 12) {
+      Text(
+        "SDD lists these services for the model-year group. Check the engine, fitted equipment and procedure conditions separately. RR Diagnostics cannot run these procedures."
+      )
+      .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      HStack {
+        TextField("Service title or procedure ID", text: $query).textFieldStyle(.roundedBorder)
+        Text(results.count == 1 ? "1 reference" : "\(results.count) references").tagText()
+      }
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 13) {
+          if results.isEmpty {
+            Text(
+              s.profile.year < 2004
+                ? "No SDD group for this year." : "No matching reference. Try a shorter search."
+            )
+            .foregroundStyle(.secondary)
+          }
+          ForEach(results.indices, id: \.self) { i in
+            let ref = results[i]
+            VStack(alignment: .leading, spacing: 8) {
+              HStack {
+                Text(ref.procedureId).font(.system(.headline, design: .monospaced))
+                Text(ref.group).tagText()
+                Spacer()
+                Text(ref.candidateCount == 1 ? "1 mention" : "\(ref.candidateCount) mentions")
+                  .font(.callout).foregroundStyle(.secondary)
+              }
+              Text(ref.title).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+              Text(ref.sources.joined(separator: "  ·  ")).font(.caption.monospaced())
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.textSelection(.enabled).card()
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }.id(s.title + query)
+    }
+  }
+}

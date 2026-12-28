@@ -2,20 +2,12 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Code index** now finds local hexadecimal codes regardless of how you type the prefix or letters. The fix applies to the app and MCP. Existing SDD indexes continue to work.
+**Webasto** now recognizes labelled 2007–09 3.6 TDV8 DS2 recordings and separately analyzes later CAN heater exchanges. The DS2 checks use synthetic data. Two 2010 recordings supplied the CAN test and negative control. The status interpretations disagree on 28 of 128 readings. No flame verdict, live heater read, reset or activation. [Heater guide](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/ahcm.md)
 
-**Cluster diagnostics** adds a disconnected pin 8 setup check and an isolated parking-aid bench experiment. The read requires an independent reference, matching module identification and explicit confirmation. The pin 8 path has passed software peer checks only. Keep the vehicle disconnected.
+**Clock and OBD** adds recorded calendar detection, independent time comparison through MCP, and an experimental simultaneous CAN recorder with markers. Mongoose tests used a software peer. No verified physical capture or clock correction on the 2008 car. [Socket-only evidence](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/L322%20clock%20through%20OBD%20alone.md)
 
-**I-bus analysis** accepts passive recordings and synchronized pin 8 observations. Systems and MCP show timing and candidate evidence. The reader was checked against a public BMW recording. No raw I-bus forwarding, clock setting, display editing, configuration or tuning.
+**Code index** adds 212 service references across four year groups. Update an older library to see Services. For a 2008 TDV8, search Webasto or AHCM for 45 local heater codes, and ABS for the VDM entries. The reference library cannot run procedures.
 
-[Gateway, clock and display evidence](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/L322%20gateway%20and%20clock%20evidence.md) · [Wiring research](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/L322%20I%20bus%20through%20OBD.md) · [Recording formats and safeguards](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#pin-8-and-the-cluster)
+**Session and MCP** preserve selected scan warnings when reopening or sharing new response recordings. The helper has 18 tools including list_services and compare_clock. The installer and private index are excluded.
 
-**Claude-Persist for Mac** is available in AI connection. Enable optional USB identification during setup and use Copy USB request for a 90-second cable check. Leave the vehicle end disconnected. The helper can inspect numeric USB details while RR Diagnostics is closed. Disable that permission through setup.
-
-**Ask in app** lets a local client request an unsaved session or propose a bench scan. Match the code and review each request. Starting a scan and sharing its results require separate confirmation. The report now shows missing CAN evidence and year-specific DS2 and MOST limits.
-
-**Scan both CAN buses** is an experimental isolated-bench operation. It checks up to 20 candidate addresses for 2007–09 and 16 for 2010–12. A matching VIN, year and engine are required before each fault request. Stop after a request to keep partial results. See [the address evidence](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#two-bus-survey).
-
-The session view and MCP reports separate unknown results, negative responses and explicit zero counts by source. Try the [synthetic recording](https://github.com/jagajaga/rr-diagnostics/blob/main/tests/survey.log) in Open responses. MCP now has 16 tools. The release contains no installer or extracted JLR library.
-
-Direct USB and macOS USB serial, both CAN routes, VIN discovery and fault reads remain experimental. Tests used replay, a virtual serial port and offline data. No physical adapter or L322 validation, full module scan, ECU writes or tuning. [Isolated bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).
+The first check is USB identification with the vehicle end disconnected. Firmware, electrical silence, simultaneous reception and module reads still need physical validation. No ECU writes or tuning. [Bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).

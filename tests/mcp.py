@@ -43,7 +43,7 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==16 and [x['name'] for x in tools if not x['annotations']['readOnlyHint']]==['request_session']
+    assert len(tools)==18 and [x['name'] for x in tools if not x['annotations']['readOnlyHint']]==['request_session']
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
     rejected('request_session',action='current')
     rejected('collect_usb',wait_seconds=0)
@@ -54,7 +54,19 @@ try:
     assert json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B-22'))['sdd_total'] == int(bool(index))
     profile = dict(year=2008, engine='3.6 TDV8', offset=0)
     assert json.loads(call('coverage'))['measurement_library']==bool(index)
+    if json.loads(call('coverage'))['service_library']:
+        assert json.loads(call('list_services', **profile, query=''))['total']==55
+        assert json.loads(call('list_services', **profile, query='66030'))['total']==1
+    else:
+        rejected('list_services', **profile, query='')
     guidance = json.loads(call('coverage'))['pinpoint_library']
+    if guidance:
+        for label in ('AHCM','webasto','FBH','vebasko'):
+            local=json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix=label))
+            assert local['sdd_total']==45 and all(r['module']=='AHCM' for r in local['sdd_matches'])
+            assert json.loads(call('list_pinpoints', **profile,query=label))['total']==27
+        if json.loads(call('coverage'))['service_library']:
+            assert json.loads(call('list_services', **profile,query='Webasto'))['entries'][0]['procedure_id']=='64310'
     if not guidance:
         rejected('list_pinpoints', **profile, query='')
     else:
@@ -83,6 +95,8 @@ try:
     if not index:
         rejected('list_measurements',**profile,query='')
     if index:
+        brakes=json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix='ABS'))
+        assert brakes['sdd_total']==144 and all(r['module']=='VDM' for r in brakes['sdd_matches'])
         matches = json.loads(call('list_measurements',**profile,query=''))
         assert matches['total']==6426 and len(matches['entries'])==50
         specific=json.loads(call('list_measurements',**profile,query='',l322_only=True))
@@ -245,6 +259,12 @@ if os.getenv('RR_2010_CSV'):
         rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
         rpc('notifications/initialized',{},True)
         sample = json.loads(call('diagnose_session'))
+        heater, = sample['heater_can_candidates']
+        assert (heater['paired'],heater['requests'],heater['replies'])==(313,379,382)
+        assert (heater['conflicts'],heater['sdd_high'],heater['monitor_high'])==(28,93,65)
+        clock, = sample['calendar_candidates']
+        assert clock['source']=='csv0 000004D2' and clock['frames']==478 and clock['minute_rollovers']==2
+        assert clock['first']=='2026-12-25 19:46:02' and clock['last']=='2026-12-25 19:52:47'
         assert sample['sequence_gaps']==45 and sample['source_count']==68
         assert sample['packet_count']==51695 and sample['fault_count']==sample['responder_count']==0
         assert json.loads(call('inspect_packets',source="csv0 0000073B",offset=380))['total']==382
@@ -265,3 +285,34 @@ if os.getenv('RR_2010_CSV'):
             assert sum(a['raw']!=b['raw'] for a,b in zip(result['points'],second['points']))==28
             print('SDD measurements matched 128 frames and preserved 28 disagreements')
         print("2010 L322 raw capture passed")
+
+with subprocess.Popen([helper, '--raw', 'tests/timeline.csv'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+    rpc('notifications/initialized',{},True)
+    result = json.loads(call('diagnose_session'))
+    assert result['clip_status'] == 'stopped' and result['packet_count'] == 8
+    assert not result['candidate_ids'] and not result['obd_last_reported_counts']
+    m = result['event_markers'][0]
+    assert m['compared'] == 2 and m['changed'] == 1 and '0080000000000000' in m['differences'][0]
+    assert 'Marker 1' in call('read_events', offset=0)
+    print("Both CAN widths, raw clip markers and stable bit comparison passed")
+
+with subprocess.Popen([helper, '--raw', 'tests/observations.log'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+    rpc('notifications/initialized',{},True)
+    obs=[dict(seconds=t, hhmm=value) for t,value in [(1,'13:58'),(61,'13:59'),(121,'14:00')]]
+    result=json.loads(call("compare_clock", observations=obs, radius_ms=120))
+    assert result["total"] == 3 and result["distinct_hours"] == 2
+    rejected("compare_clock",observations=obs[:2],radius_ms=100)
+    rejected("compare_clock",observations=obs,radius_ms=10000)
+    rejected("compare_clock",observations=obs,radius_ms=100,execute=True)
+    print("Clock correlation and malformed observation rejection passed")
+
+with subprocess.Popen([helper, '--capture', 'tests/fixtures/ahcm.jsonl'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+    rpc('notifications/initialized',{},True)
+    result=json.loads(call('diagnose_session'))
+    assert 'synthetic' in result['heater_ds2_label']
+    assert [r['code'] for r in result['heater_fault_candidates']]==['0x0608','0x0B04']
+    assert result['fault_count']==0 and not result['heater_can_candidates']
+    print("Synthetic DS2 heater evidence isolated from confirmed fault records")

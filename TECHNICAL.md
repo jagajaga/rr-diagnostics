@@ -44,6 +44,14 @@ Each of the 9,594 source rules retains its own conditions, symptom and module. A
 
 To compare every imported rule against a separately extracted authorized installer, run `python3 tests/compare_sdd.py /path/to/unshield-root /path/to/SDD169.json`. This offline comparison uses the original XML hierarchy. The synthetic Rust tests exercise negation, absent suffixes and unresolved requirements without OEM data.
 
+## Service references
+
+The verified SDD importer intersects each group’s 441 English service IDs with candidate procedure IDs found in its recommendation tables. It checks matching IDs, titles and expected row counts before exporting a deterministic index. See the [underlying data survey](reports/L322%20legacy%20networks%20and%20SDD%20tables.md#a-shared-service-catalogue-overstates-usable-coverage). The four groups have 4, 45, 55 and 108 matched references. The 212 entries count the same reference again if it occurs in another group. The 2006 profile deliberately includes both MY06 and MY07. Profiles are validated. Engine, equipment, permission and session predicates for these service recommendations are unresolved.
+
+The genuine installer import on Apple Silicon matched an independent extraction of the source XML byte for byte. Older verified indexes remain readable. Reimport to add services. Run `python3 tests/services.py /path/to/rr-mcp /private/new-index.json /private/old-index.json` to check availability, pagination and refusal of execution. A catalogue ID cannot be sent to a vehicle.
+
+In MY07, the ABS search includes VDM, the vehicle dynamics controller. See the [L322 network table](https://www.blackbox-solutions.com/site/product?sku=SM131) and the MY07 VDM definition for C1A99-01 in SDD 169. This alias changes search and display only. The 2008 TDV8 group returns 144 VDM code definitions. The [heater guide](docs/ahcm.md) explains the separate AHCM and FBH terminology and diagnostic path.
+
 ## Recorded measurements
 
 The SDD 169 importer reads English Gradex converter records 18520–20373 and snapshot descriptors 20374–20379. The latter cover ordinary and bit-level data identifiers (DIDs) at three levels of specificity. Of 15,281 field records, 463 select the L322 explicitly, 2,568 select a module without a vehicle model and 3,806 have neither restriction. The other models are excluded. This leaves 6,837 possible layouts across 1,343 DIDs and 509 referenced converters. The search applies year, engine family and displacement when specified. The **L322 only** filter requires an explicit model condition. The 2008 V8 diesel selection has 37 L322 year matches without engine restrictions and 15 with them.
@@ -137,6 +145,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 
 | Operation | Requested traffic | Capture |
 | --- | --- | --- |
+| Record both CAN buses | Request listen-only on 0501 and 1501 together, wildcard filters for each width. No diagnostic transmission or flow control. | Up to 15, 60 or 180 seconds in separate 90,000-frame clips |
 | Record CAN traffic | Channel 0501 or 1501, listen flag and wildcard pass filter. Electrical silence unverified. | Four seconds, up to 50,000 nonempty classic data frames of the selected width |
 | Discover UDS responders | Fixed physical addresses, 22 F1 90 and conditional 19 02 AF with host ISO-TP flow control | VIN candidate and status-filtered fault records on the chosen bus |
 | Scan both CAN buses | Year-specific HS then MS candidates with per-target VIN and gated fault reads | One log and an adapter journal, including incomplete operations |
@@ -147,7 +156,27 @@ The raw CAN implementation draws on a [bench MS trace](https://github.com/Oleg-m
 
 See the [H3 read log](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-script-h3-20260919T081902Z-per-id-fix.txt) for the name and fault requests. The validation report covers the three live PIDs in a separate raw CAN test. The combined sequence here has only run against software. Request transmission requires a matching 0106 indication. Queue acceptance alone is insufficient. The journal counts a decoded matching service and PID in the 1.3 second window as an answer. Delayed or unrelated replies can still be misattributed. No physical ECU identity follows from a CAN ID. The app checks connector power between requests, attempts to remove installed filters and close the channel and device on error, and preserves partial results. A failed cleanup leaves state uncertain. Stop testing and isolate the adapter.
 
-The CAN log uses device timestamps in microseconds and omits USB metadata, sent requests and adapter indications. Preserve the separate output alongside the log. Device timer rollover, unsupported responses and incomplete multi-frame records limit interpretation. The log does not attest to its source. Both CAN routes require physical validation. K-line electrical initialization and manufacturer service procedures are unavailable.
+The single-bus and scan logs use device timestamps in microseconds and omits USB metadata, sent requests and adapter indications. Preserve the separate output alongside the log. Device timer rollover, unsupported responses and incomplete multi-frame records limit interpretation. The log does not attest to its source. Both CAN routes require physical validation. K-line electrical initialization and manufacturer service procedures are unavailable.
+
+### Simultaneous CAN recordings
+
+The app requests the same HS and MS settings as the separate listeners, leaving HS open during MS setup. [ADR-0043](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0043-one-pass-filter-on-every-can-channel-before-it-listens.md) records filter acceptance on each bus. The [passive reader](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/crates/mongoose-jlr/src/passive.rs) provides reference field layouts. Neither source verifies simultaneous reception on the target hardware. Even acknowledgement of the listen flag cannot establish electrical silence.
+
+After the two channels and four filters are configured, the recorder starts a monotonic clock. It excludes setup traffic. The approximate host start time in microseconds since the Unix epoch is recorded in session.txt. Host timestamps include transport, buffering, scheduling and storage delays. Preserve the device counter separately. Its rollover, relationship between channels and units on other firmware have yet to be verified.
+
+A fresh 0700 subdirectory contains 0600 files on filesystems supporting Unix permissions. The recorder caps a session at two million frames and 64 markers. Clips use the header `host_us,adapter_us,bus,id,flags,data`. The time axis is host elapsed microseconds, the second value is the raw 32-bit device counter. The bus is hs0 or ms0. Three or eight hex digits preserve identifier width. The flags field is the raw status. Bytes are hex in wire order. A mark row has the elapsed time, an empty device counter, mark, its sequence number and two empty fields. The end row substitutes end and one of elapsed, stopped, next or partial. Check session.txt independently for errors during cleanup.
+
+The importer suppresses marker comparisons on malformed, partial or unterminated clips. For each marker and source it compares frames of equal length up to one second on each side inside this clip. It requires two or more frames on each side, excludes exact ties, and retains bits that stay fixed on each side but differ across the event. The report lists up to 20 differing sources per marker. Sparse traffic, jitter, rollover across clips and simultaneous changes limit interpretation. No continuity is assumed between files. Software peer tests cover 90,001 frames, rotation, both widths, cancellation, refusal, overflow, disconnection and attempted cleanup of both channels. The software peer rejects any CAN transmit request on this path.
+
+### Clock observations
+
+See [L322 clock through OBD alone](reports/L322%20clock%20through%20OBD%20alone.md) for the two 2010 recordings. On raw CAN the reader checks each source for a calendar interpretation of bytes 2–7 in eight-byte records without filtering by ID. Every sample must contain a valid binary date and time in 2000–2099. It requires ten advances over at least ten recording seconds with no backward movement. The difference between elapsed calendar and capture time must stay within 1.5 seconds of the initial offset, a heuristic that tolerates whole-second quantization and modest jitter. It counts only adjacent 59 to 00 second transitions one second apart. It reports at most 20 candidates, including on logger files with known sequence gaps. Gaps remain unobserved. Malformed or truncated logs suppress this check. A time correction can itself break the progression test.
+
+With independently noted readings, [compare_clock](MCP.md#review-saved-evidence) checks a clean recording for adjacent hour and minute bytes in binary or BCD in either order, or ASCII HH:MM. A position must match every frame of the same source and size within every window. These are hypotheses. No identifier or pattern establishes the receiving ECU, permission to write or a clock-setting command.
+
+### Scan outcome preservation
+
+New nonempty UDS survey, discovery and OBD response logs can start with `# rr-scan-v1 ` and a JSON object. The writer projects completion, cancellation, cleanup, skipped route and missed response counts from the adapter journal. It excludes free text, USB descriptors and error details. The reader limits this header to 1 KiB and validates the field set and route syntax. Treat it as untrusted metadata. An absent header leaves the outcome unknown. A reached route cannot prove a request was sent. Keep the original journal separately for transport diagnosis. The header never authorizes a request.
 
 ### OBD monitor
 

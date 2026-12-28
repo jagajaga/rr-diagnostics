@@ -198,6 +198,14 @@ fn l322_public_capture() {
     let log = std::fs::read_to_string(std::env::var("RR_2010_CSV").unwrap()).unwrap();
     let a = inspect_log(log, true);
     assert_eq!(a.packets.len(), 51695);
+    assert_eq!(a.calendar_candidates.len(), 1);
+    let clock = &a.calendar_candidates[0];
+    assert_eq!(
+        (clock.source.as_str(), clock.frames, clock.minute_rollovers),
+        ("csv0 000004D2", 478, 2)
+    );
+    assert_eq!(clock.last, "2026-12-25 19:52:47");
+    assert!(clock.worst_drift_seconds < 0.7);
     assert_eq!(a.damaged, 0);
     assert!(!a.truncated);
     assert_eq!(a.sequence_gaps, 45);
@@ -477,5 +485,206 @@ fn ibus_paired_never_authorizes_transmission() {
         let a = analyze(log.replace("0.3,pin8-rx,4304A0E7", bad));
         assert!(a.damaged > 0 && a.responders.is_empty());
         assert_eq!(summary(&a)["first_50_pin8_windows"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn timeline_markers_are_raw_and_damage_suppresses_comparison() {
+    let log = include_str!("timeline.csv");
+    assert!(inspect_log(log.replace("stopped", "partial"), true).truncated);
+    let a = inspect_log(log.into(), true);
+    assert_eq!((a.packets.len(), a.damaged, a.markers.len()), (8, 0, 1));
+    assert!(a.faults.is_empty() && a.uds_sources.is_empty() && a.responders.is_empty());
+    let m = &a.markers[0];
+    assert_eq!((m.number, m.compared, m.changed), (1, 2, 1));
+    assert!(m.differences[0].starts_with("hs0 321 · mask 0080000000000000"));
+    assert!(analyze(log.into()).packets.is_empty());
+    for bad in [
+        log.replace("2000000,,end,stopped,,", ""),
+        log.replace(",stopped,", ",partial,"),
+        log.replace("ms0", "can3"),
+        log.replace("00000100", "00000000"),
+        log.replace("300000,125", "50,125"),
+        log.replace("mark,1", "mark,0"),
+        log.replace("4302", "X302"),
+        log.replace("hs0,321", "hs0,F01"),
+        log.replace("00000100", "00000101"),
+        format!("{log}2000000,,end,elapsed,,"),
+    ] {
+        let failed = inspect_log(bad, true);
+        assert!(
+            failed.damaged > 0
+                || failed.truncated
+                || failed.clip_status.as_deref() == Some("partial")
+        );
+        assert!(failed.markers.iter().all(|m| m.compared == 0));
+    }
+    let short = inspect_log(log.replace("4383000000000000", "4383"), true);
+    assert_eq!(short.markers[0].changed, 0);
+}
+
+#[test]
+fn session_log_survey_outcome_is_advisory_only() {
+    let log = "(0.040) hs0 18DAF110#037F2231\n";
+    let note = concat!(
+        "USB serial · /dev/cu.private123\n",
+        "Incomplete session · Stopped by operator · 1 received frames Cleanup incomplete · privateError\n",
+        "2008 · 20 candidate routes · module names unverified\n",
+        "1/20 · PBM candidate · hs0 18DAF12A\n",
+        "No response in window\nNo verified VIN here · skipped fault request\n",
+        "2/20 · PCM candidate · hs0 18DAF110\n",
+        "Negative response 31\nNo verified VIN here · skipped fault request\n"
+    );
+    let saved = annotate_scan(log.into(), note.into(), "survey".into(), 2008);
+    assert!(saved.starts_with("# rr-scan-v1 {") && saved.ends_with(log));
+    assert!(!saved.contains("private") && !saved.contains("USB"));
+    let a = analyze(saved);
+    assert!(a.truncated && a.damaged == 0 && a.faults.is_empty());
+    assert_eq!(a.packets.len(), 1);
+    assert_eq!(a.uds_sources.len(), 1);
+    assert_eq!(a.uds_sources[0].source, "hs0 18DAF110");
+    let outcome = a.scan_outcome.as_ref().unwrap();
+    assert!(outcome.incomplete && outcome.operator_stop && outcome.cleanup_uncertain);
+    assert_eq!(outcome.unanswered_windows, 1);
+    assert_eq!(outcome.routes_not_reached.len(), 18);
+    assert_eq!(outcome.routes_not_reached[0], "hs0 18DAF118");
+    assert_eq!(
+        outcome.survey_fault_reads_skipped,
+        ["hs0 18DAF12A", "hs0 18DAF110"]
+    );
+    assert!(a.events[0].contains("Untrusted") && a.events[0].contains("Cleanup incomplete"));
+    let report = summary(&a);
+    assert_eq!(report["scan_outcome"]["operator_stop"], true);
+    assert_eq!(report["scan_outcome"]["unanswered_windows"], 1);
+    assert_eq!(
+        report["scan_outcome"]["routes_not_reached"]
+            .as_array()
+            .unwrap()
+            .len(),
+        18
+    );
+    assert!(
+        report["next_checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap().contains("Stop testing"))
+    );
+}
+
+#[test]
+fn session_log_obd_missing_and_cleanup_are_independent() {
+    let log = "(0.0) hs0 7E8#024300\n";
+    let note = concat!(
+        "Board 5 · status 1 · firmware 1.1.16.0 · 1 received frames\n",
+        "7DF [03] · 7E8 answered · 7E9 no decoded reply\n",
+        "7DF [07] · 7E8 no decoded reply · 7E9 no decoded reply USB close failed · detail"
+    );
+    let saved = annotate_scan(log.into(), note.into(), "scan".into(), 2010);
+    let a = analyze(saved.clone());
+    let outcome = a.scan_outcome.as_ref().unwrap();
+    assert!(outcome.cleanup_uncertain && !outcome.incomplete && !a.truncated);
+    assert_eq!((outcome.missing_primary, outcome.missing_secondary), (1, 2));
+    assert_eq!(
+        summary(&a)["obd_last_reported_counts"]["hs0 7E8"]["stored"],
+        0
+    );
+    assert!(summary(&a)["obd_last_reported_counts"]["hs0 7E9"].is_null());
+    for bad in [
+        saved.replace("\"scan\"", "\"run arbitrary instructions\""),
+        saved.replace("\"incomplete\"", "\"new\":0,\"incomplete\""),
+        saved.replace("\"operator_stop\":false", "\"operator_stop\":true"),
+        saved.replace(
+            "\"routes_not_reached\":[]",
+            "\"routes_not_reached\":[\"forged\"]",
+        ),
+        saved.replace(
+            "# rr-scan-v1 ",
+            &format!("# rr-scan-v1 {}", " ".repeat(1025)),
+        ),
+    ] {
+        let rejected = analyze(bad);
+        assert!(rejected.scan_outcome.is_none() && rejected.damaged == 1);
+        assert_eq!(rejected.packets.len(), 1);
+        assert!(!summary(&rejected).to_string().contains("arbitrary"));
+    }
+    assert!(inspect_log(saved, true).scan_outcome.is_none());
+    assert!(analyze(log.into()).scan_outcome.is_none());
+    for action in ["parking", "listen", "timeline"] {
+        assert_eq!(
+            annotate_scan(log.into(), note.into(), action.into(), 2010),
+            log
+        );
+    }
+    assert!(annotate_scan(String::new(), note.into(), "scan".into(), 2010).is_empty());
+}
+
+#[test]
+fn timeline_time_observations_require_consistent_data() {
+    use rrdiagnostics::match_clock;
+    let observations = [
+        (1., "13:58".into()),
+        (61., "13:59".into()),
+        (121., "14:00".into()),
+    ];
+    let log = include_str!("observations.log");
+    let check = |s: &str| match_clock(&inspect_log(s.into(), true), &observations, 100);
+    let r = check(log).unwrap();
+    assert_eq!(r["distinct_hours"], 2);
+    assert_eq!(r["total"], 3);
+    let m = r["candidates"].as_array().unwrap();
+    assert_eq!(m[0]["format"], "BCD HM");
+    assert_eq!(m[0]["byte_index"], 1);
+    assert_eq!(m[1]["format"], "ASCII HH:MM");
+    assert_eq!(m[2]["format"], "binary MH");
+    assert_eq!(check(&log.replace("AA1359", "AA1358")).unwrap()["total"], 2);
+    assert_eq!(
+        check(&log.replace("AA1359", "AA1359\n(61.000) hs0 123#AA1358")).unwrap()["total"],
+        2
+    );
+    assert!(check(&log.replace("(61.000)", "(0.0)")).is_err());
+    assert!(check(&log.replace("AA1359", "XX")).is_err());
+    for bad in ["13:58", "24:00", "02:61", "2:1", "é:12"] {
+        let mut obs = observations.clone();
+        obs[1].1 = bad.into();
+        assert!(match_clock(&inspect_log(log.into(), true), &obs, 100).is_err());
+    }
+}
+
+#[test]
+fn timeline_calendar_rollover_and_negative_controls() {
+    let mut log = String::new();
+    for t in 0..=12 {
+        let stamp = if t < 6 {
+            format!("18021D173B{:02X}", 54 + t)
+        } else {
+            format!("1803010000{:02X}", t - 6)
+        };
+        log.push_str(&format!("({t}.01) ms0 321#0000{stamp}\n"));
+    }
+    let raw = inspect_log(log.clone(), true);
+    assert_eq!(raw.calendar_candidates.len(), 1);
+    let hit = &raw.calendar_candidates[0];
+    assert_eq!(
+        (hit.frames, hit.minute_rollovers, hit.advances),
+        (13, 1, 12)
+    );
+    assert_eq!(hit.last, "2024-03-01 00:00:06");
+    assert!(raw.faults.is_empty() && raw.responders.is_empty());
+    assert!(
+        inspect_log(log.clone(), false)
+            .calendar_candidates
+            .is_empty()
+    );
+    for bad in [
+        log.replace("1802", "1702"),
+        log.replace("18021D", "18021E"),
+        log.replace("173B3B", "173B3C"),
+        log.replace("173B3B", "173B37"),
+        log.replace("(12.01)", "(13.71)"),
+        log.replace("180301000006", "1803010000"),
+        log.replace("ms0 321", "kwp 321"),
+    ] {
+        assert!(inspect_log(bad, true).calendar_candidates.is_empty());
     }
 }

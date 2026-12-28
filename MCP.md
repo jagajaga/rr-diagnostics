@@ -25,6 +25,20 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 **File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
 
+## Review saved evidence
+
+A saved scan can retain an untrusted `scan_outcome` header. Review incomplete operations, skipped routes and cleanup warnings separately from actual replies. An absent header leaves the outcome unknown.
+
+Share one raw recording or clip through the app or launch with `--raw` and an operator-selected path. **diagnose_session** returns `clip_status`, `event_markers` and `calendar_candidates`. The latter are time-like observations only. **compare_clock** accepts independent readings taken at the recording’s timestamp scale. This example uses the [synthetic test recording](tests/observations.log).
+
+```json
+{"observations":[{"seconds":1,"hhmm":"13:58"},{"seconds":61,"hhmm":"13:59"},{"seconds":121,"hhmm":"14:00"}],"radius_ms":120}
+```
+
+Use at least three different minute values. Repeat with negative controls and changed hours. A match cannot authorize replay or clock correction. The helper cannot start a dual recording or send a clock command.
+
+For the [Webasto evidence](docs/ahcm.md), check `heater_ds2_label` and `heater_fault_candidates` on a tagged 2007–09 3.6 TDV8 serial log. Search AHCM under the selected profile and match the local number and module. In raw CAN, `heater_can_candidates` summarizes the later recording format. Compare the paired channels with all status replies before drawing conclusions. Neither bit alone proves combustion.
+
 ## Optional local library
 
 After importing SDD 169 in **Code index**, enable **Allow lookups in the imported SDD library** only if authorized to share that data. Apply setup again and restart the client. This works independently of session sharing. Tool results may reach your AI provider. Manual setup appends `"--sdd", "/absolute/path/to/SDD169.json"` as the last two arguments. The helper validates the index at launch. An invalid index stops startup.
@@ -83,6 +97,8 @@ Test logs live in the source repository only. The app sends only an approved sna
 | analyze_capture | log as inline UTF-8 response data up to 256 KiB |
 | compare_scans | before and after logs, with changed fault records and responder coverage |
 | lookup_code | year, engine as listed by coverage, and prefix |
+| list_services | With service_library enabled, use year, engine, query and numeric offset. Up to 50 references per page. Older imports require an update. No service execution. |
+| compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean clip or candump log. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |
 | list_measurements | year, engine, query and offset. Optional l322_only excludes broader tables. Optional source selects matching recorded 62 replies. Up to 50 fields. |
 | measurement_series | year, engine, source, key from list_measurements and offset. Up to 500 points with time, raw counts, value and state. Null values indicate unverified scaling or interpretation. |

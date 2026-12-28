@@ -20,9 +20,13 @@ Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 cand
 
 ### Find a test reference
 
-For imports from v0.3.4–6, select **Code index → Fault codes → Update library** and choose the same installer. Older imports remain readable. Choose **Test references** to search by code or module. A fault lookup from a recording carries the query across tabs. Confirm the selected vehicle profile separately. A full suffix narrows the results. Searching the base code also shows other subtypes.
+For older imports missing a tab, select **Code index → Fault codes → Update library** and choose the same installer. Older imports remain readable. Choose **Test references** to search by code or module. A fault lookup from a recording carries the query across tabs. Confirm the selected vehicle profile separately. A full suffix narrows the results. Searching the base code also shows other subtypes.
 
 Each result retains the reporting module, symptom path, reference ID and conditions. Expand **SDD conditions** for the source terms. Check the symptom against the vehicle. Different symptoms can lead to one test. Missing English links and unresolved conditions remain visible. The app has no instructions or vehicle controls for these references.
+
+### Find a service reference
+
+Choose **Code index → Services** and search by title, ID or recommendation folder. An older library can be upgraded from **Fault codes → Update library**. The MY07 group covering 2008 has 55 distinct references, including suspension calibration and heater priming. Equipment, build and procedure conditions still require verification. These entries cannot run a service.
 
 ### Explore measurements
 
@@ -53,7 +57,15 @@ For a recording, choose a source in **Session**, then **SDD fields** in **Signal
 
 See [technical notes and evidence](TECHNICAL.md) for VIN coverage, file formats, protocol assumptions, sources and validation gaps.
 
+## Auxiliary heater
+
+For the **2008 3.6 TDV8**, search **Code index** for Webasto, FBH or AHCM. The private library has 45 local heater codes and 27 conditional test references. Open an independently recorded [DS2 heater exchange](docs/ahcm.md) as responses. The reader keeps candidate records separate from standard fault counts. There is no live heater read, unlock, reset or activation.
+
+For a **2010 CAN recording**, open raw CAN and use **View channels** on a matched heater exchange. The [TERRANZ comparison](docs/ahcm.md#compare-the-2010-recordings) shows why the app reports raw numbers and two conflicting status interpretations. No flame verdict is available.
+
 ## Cluster and I-bus
+
+The [OBD-only clock investigation](reports/L322%20clock%20through%20OBD%20alone.md) covers the 2008 TDV8. Raw recordings are checked for calendar values that advance with elapsed time. Two 2010 recordings contain such values. Their source and a clock-setting procedure remain unverified.
 
 The [follow-up report](reports/L322%20gateway%20and%20clock%20evidence.md) compares the clock and driver display evidence. If you have imported SDD, search **Code index** by module or local hexadecimal prefix. Case is ignored. Always confirm the module because different modules can use the same local number.
 
@@ -77,6 +89,12 @@ Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V1
 To inspect the expected display without a cable, open [the synthetic two-bus recording](tests/survey.log) in **Session → Open responses**. Each source shows available evidence, including the last valid UDS fault reply and last negative reply. A candidate module name is an address hint. Confirm identity independently.
 
 No reply is an unknown result. A zero count applies only to the responding address and service. These tests do not establish ECU compatibility or vehicle health.
+
+### Record both CAN buses
+
+On a qualified, independently monitored **isolated bench**, choose **USB devices → Record both CAN buses**. Select 15, 60 or 180 seconds, review the warning, confirm and choose a private local folder. Wait for the channel setup to finish before using **Mark event**. The app attempts simultaneous listen-only capture at both identifier widths. No physical adapter test has established concurrent reception or electrical silence.
+
+Use **Stop** to end early. Keep session.txt and every clip. Use **Open clip** or **Session → Open raw CAN** to inspect one clip. Each marker compares stable bits in the preceding and following second. A difference is a lead to test independently. See [capture formats and timing](TECHNICAL.md#simultaneous-can-recordings).
 
 ## Build and verification
 

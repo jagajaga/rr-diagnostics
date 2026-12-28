@@ -53,6 +53,14 @@ import SwiftUI
       else { exit(1) }
       print("SDD · packaged pinpoint references verified")
     }
+    if let db = session.sdd, db.hasServices() {
+      session.page = .library
+      session.libraryTab = .services
+      let refs = db.services(year: 2008, engine: "3.6 TDV8", query: "")
+      guard refs.count == 55, refs.contains(where: { $0.procedureId == "66030" })
+      else { exit(1) }
+      print("SDD · packaged service references verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_SURVEY_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let scan = analyze(log: log)
@@ -77,6 +85,31 @@ import SwiftUI
       session.adopt(analysis, rawMode: false, url: URL(fileURLWithPath: path), synthetic: true)
       session.page = .signals
       print("Telemetry · packaged RPM channel verified")
+    }
+    if let file = ProcessInfo.processInfo.environment["RR_CLIP_FIXTURE"] {
+      let clip = try String(contentsOfFile: file, encoding: .utf8)
+      let a = inspectLog(log: clip, raw: true)
+      guard a.markers.first?.changed == 1 && a.markers.first?.compared == 2 && a.faults.isEmpty
+      else { exit(1) }
+      session.adopt(
+        a, rawMode: true, url: URL(fileURLWithPath: file), synthetic: true, sourceText: clip)
+      session.page = .reader
+    }
+    if let file = ProcessInfo.processInfo.environment["RR_HEATER_FIXTURE"] {
+      let log = try String(contentsOfFile: file, encoding: .utf8)
+      let a = analyze(log: log)
+      guard a.heaterFaults.count == 2, a.faults.isEmpty else { exit(1) }
+      session.adopt(a, rawMode: false, synthetic: true, sourceText: log)
+      session.page = .reader
+      print("Synthetic DS2 heater candidates verified")
+    }
+    if let file = ProcessInfo.processInfo.environment["RR_CALENDAR_FIXTURE"] {
+      let clip = try String(contentsOfFile: file, encoding: .utf8)
+      let a = inspectLog(log: clip, raw: true)
+      guard a.calendarCandidates.count == 1, a.faults.isEmpty else { exit(1) }
+      session.adopt(a, rawMode: true, url: URL(fileURLWithPath: file), sourceText: clip)
+      session.page = .reader
+      print("Calendar candidate checked against recorded elapsed time")
     }
     if let screen = ProcessInfo.processInfo.environment["RR_SCREEN"],
       let page = Page(rawValue: screen)

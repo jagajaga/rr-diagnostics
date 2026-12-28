@@ -1,6 +1,14 @@
+mod heater_can;
+mod heater_ds2;
+pub use heater_can::HeaterTrace;
+pub use heater_ds2::HeaterFault;
+mod time_evidence;
+pub use time_evidence::{CalendarCandidate, match_clock};
 pub(crate) mod ds2;
 mod ibus;
 mod paired;
+pub(crate) mod timeline;
+pub use timeline::EventMarker;
 mod uds;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 use std::collections::{BTreeSet, HashMap};
@@ -8,6 +16,12 @@ pub use uds::UdsSource;
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub heater_faults: Vec<HeaterFault>,
+    pub heater_traces: Vec<HeaterTrace>,
+    pub calendar_candidates: Vec<CalendarCandidate>,
+    pub scan_outcome: Option<ScanOutcome>,
+    pub markers: Vec<EventMarker>,
+    pub clip_status: Option<String>,
     pub packets: Vec<Packet>,
     pub uds_sources: Vec<UdsSource>,
     pub faults: Vec<Fault>,
@@ -307,14 +321,174 @@ fn logger_row(line: &str) -> Option<(u32, u32, u32, String, Vec<u8>)> {
     ))
 }
 
+// A diagnostic response log can carry advisory run metadata. Never use it to
+// identify a vehicle, synthesize replies or authorize requests. No free text
+// from USB descriptors, paths, errors or the adapter journal enters the header.
+const SCAN_HEADER: &str = "# rr-scan-v1 ";
+#[derive(uniffi::Record, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanOutcome {
+    pub operation: String,
+    pub incomplete: bool,
+    pub operator_stop: bool,
+    pub cleanup_uncertain: bool,
+    pub routes_not_reached: Vec<String>,
+    pub survey_fault_reads_skipped: Vec<String>,
+    pub discovery_fault_reads_skipped: u8,
+    pub unanswered_windows: u8,
+    pub missing_primary: u8,
+    pub missing_secondary: u8,
+}
+
+impl ScanOutcome {
+    fn valid(&self) -> bool {
+        if self.operator_stop && !self.incomplete {
+            return false;
+        }
+        let survey = self.operation == "survey";
+        let uds = self.operation == "uds";
+        if !matches!(
+            self.operation.as_str(),
+            "survey" | "uds" | "obd" | "scan" | "monitor"
+        ) || (!self.incomplete && !self.routes_not_reached.is_empty())
+            || (!uds && self.discovery_fault_reads_skipped != 0)
+            || (!survey && !uds && self.unanswered_windows != 0)
+            || ((survey || uds) && (self.missing_primary != 0 || self.missing_secondary != 0))
+        {
+            return false;
+        }
+        let mut seen = BTreeSet::new();
+        self.routes_not_reached
+            .iter()
+            .chain(&self.survey_fault_reads_skipped)
+            .all(|s| {
+                survey
+                    && seen.insert(s)
+                    && seen.len() <= 20
+                    && s.split_once(' ').is_some_and(|(bus, id)| {
+                        matches!(bus, "hs0" | "ms0")
+                            && matches!(id.len(), 3 | 8)
+                            && id.bytes().all(|b| b.is_ascii_hexdigit())
+                            && u32::from_str_radix(id, 16)
+                                .is_ok_and(|v| v <= if id.len() == 3 { 0x7ff } else { 0x1fffffff })
+                    })
+            })
+    }
+
+    fn description(&self) -> String {
+        let mut lines = vec![format!("Untrusted scan metadata · {}", self.operation)];
+        if self.incomplete {
+            lines.push("Incomplete session".into());
+        }
+        if self.operator_stop {
+            lines.push("Stopped by operator".into());
+        }
+        if self.cleanup_uncertain {
+            lines.push("Cleanup incomplete or uncertain".into());
+        }
+        if !self.routes_not_reached.is_empty() {
+            lines.push(format!(
+                "Routes not reached · {}",
+                self.routes_not_reached.join(", ")
+            ));
+        }
+        if !self.survey_fault_reads_skipped.is_empty() {
+            lines.push(format!(
+                "Fault reads skipped · {}",
+                self.survey_fault_reads_skipped.join(", ")
+            ));
+        }
+        for (label, count) in [
+            (
+                "Discovery fault reads skipped",
+                self.discovery_fault_reads_skipped,
+            ),
+            ("Unanswered UDS windows", self.unanswered_windows),
+            ("7E8 windows without decoded reply", self.missing_primary),
+            ("7E9 windows without decoded reply", self.missing_secondary),
+        ] {
+            if count > 0 {
+                lines.push(format!("{label} · {count}"));
+            }
+        }
+        lines.join("\n")
+    }
+}
+
+#[uniffi::export]
+pub fn annotate_scan(log: String, note: String, operation: String, year: u16) -> String {
+    if !log.starts_with('(') || !note.contains(" received frames") {
+        return log;
+    }
+    let count = |text: &str| u8::try_from(note.matches(text).count()).unwrap_or(u8::MAX);
+    let mut outcome = ScanOutcome {
+        operation,
+        incomplete: note.contains("Incomplete session"),
+        operator_stop: note.contains("Stopped by operator"),
+        cleanup_uncertain: [
+            "Cleanup incomplete",
+            "Cleanup uncertain",
+            "USB close failed",
+        ]
+        .iter()
+        .any(|s| note.contains(*s)),
+        discovery_fault_reads_skipped: count("Unknown vehicle. Fault read skipped."),
+        unanswered_windows: count("No response in window"),
+        missing_primary: count("7E8 no decoded reply"),
+        missing_secondary: count("7E9 no decoded reply"),
+        ..Default::default()
+    };
+    if outcome.operation == "survey" {
+        let plan = crate::survey_routes(year);
+        // The journal names a route before configuration and the VIN request.
+        // Reaching this line cannot establish that the request went out.
+        let mut reached = 0;
+        for line in note.lines() {
+            if let Some(route) = plan.get(reached)
+                && line
+                    == format!(
+                        "{}/{} · {} candidate · {}",
+                        reached + 1,
+                        plan.len(),
+                        route.module,
+                        route.source
+                    )
+            {
+                reached += 1;
+            } else if line == "No verified VIN here · skipped fault request" && reached > 0 {
+                outcome
+                    .survey_fault_reads_skipped
+                    .push(plan[reached - 1].source.clone());
+            }
+        }
+        if outcome.incomplete {
+            outcome.routes_not_reached = plan.into_iter().skip(reached).map(|r| r.source).collect();
+        }
+    }
+    if outcome.valid()
+        && let Ok(json) = serde_json::to_string(&outcome)
+    {
+        format!("{SCAN_HEADER}{json}\n{log}")
+    } else {
+        log
+    }
+}
+
 #[uniffi::export]
 pub fn inspect_log(log: String, raw: bool) -> Analysis {
+    if raw && log.lines().next() == Some(timeline::HEADER) {
+        let mut clip = timeline::read(&log);
+        time_evidence::detect(&mut clip);
+        heater_can::detect(&log, &mut clip);
+        return clip;
+    }
     if !raw && log.lines().next() == Some(paired::HEADER) {
         return paired::read(&log);
     }
     if !raw && log.lines().next().is_some_and(ds2::json_header) {
         let mut a = ds2::read_json(&log);
         crate::gateway::annotate(&log, &mut a);
+        heater_ds2::annotate(&log, &mut a);
         return a;
     }
     let mut out = Analysis::default();
@@ -327,6 +501,22 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
             out.truncated = true;
             out.events.push("Stopped at 100000 lines".into());
             break;
+        }
+        if i == 0
+            && !raw
+            && let Some(data) = line.strip_prefix(SCAN_HEADER)
+        {
+            if data.len() <= 1024
+                && let Ok(meta) = serde_json::from_str::<ScanOutcome>(data)
+                && meta.valid()
+            {
+                out.truncated |= meta.incomplete;
+                out.events.push(meta.description());
+                out.scan_outcome = Some(meta);
+            } else {
+                out.damaged += 1;
+            }
+            continue;
         }
         if logger {
             if i == 0 {
@@ -435,6 +625,9 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     out.responders = sources.into_iter().collect();
     if !raw {
         out.uds_sources = uds::summarize(&out);
+    } else {
+        time_evidence::detect(&mut out);
+        heater_can::detect(&log, &mut out);
     }
     out
 }

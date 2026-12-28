@@ -9,7 +9,9 @@ RR_DIAGNOSTICS_SCREENSHOTS="$PWD/out" "$app/Contents/MacOS/RRDiagnostics" --veri
 for screen in Systems "Fault codes"; do
   RR_SCREEN="$screen" RR_SURVEY_FIXTURE="$PWD/tests/survey.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
-for operation in pin8 parking; do
+RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+for operation in pin8 parking timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_TELEMETRY_FIXTURE="$PWD/tests/sample.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package

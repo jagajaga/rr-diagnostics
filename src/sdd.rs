@@ -2,6 +2,7 @@
 //! Only the exact verified distribution and its read-only data tables are supported.
 mod guidance;
 mod measurements;
+mod services;
 use flate2::read::DeflateDecoder;
 use guidance::Guidance;
 pub use guidance::Pinpoint;
@@ -9,6 +10,7 @@ use measurements::Tables;
 pub use measurements::{Measurement, MeasurementPoint};
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
+pub use services::ServiceReference;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -23,6 +25,7 @@ const SHA: &str = "b56b0d8426f532f3c217d3d481aa97a218c0b902c77b986fedf561df3ef48
 const CACHE_SHA: &str = "6c95deb177eda8296788a287aa90dc58894711b8b20c4602f55cbe8e0b620661";
 const GUIDANCE_SHA: &str = "699bbddbc3908b939d99fb07e04df4ac7541a0dc46bc1569eaae01f8c3c84bdd";
 const MEASUREMENTS_SHA: &str = "5cf576ee66c346129cc2fbb0bee1662afb5a830c94cfb5abb5eaf48806686663";
+const SERVICES_SHA: &str = "f690140431503291ee3329565636f2222c6fbf1b9f37cd5bf348dd7db749e548";
 const MAX_CACHE: u64 = 48 * 1024 * 1024;
 const EXPECTED: usize = 11524;
 const HELP: std::ops::RangeInclusive<usize> = 11646..=17816;
@@ -44,6 +47,8 @@ pub struct Sdd {
     tables: Tables,
     #[serde(default, skip_serializing_if = "Guidance::empty")]
     guidance: Guidance,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    services: Vec<ServiceReference>,
     #[serde(skip)]
     error: String,
 }
@@ -86,7 +91,7 @@ fn inflate(blocks: &[u8], size: usize) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
-fn load(path: &Path) -> Result<(Vec<Definition>, Tables, Guidance), String> {
+fn load(path: &Path) -> Result<Sdd, String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() != SIZE {
@@ -126,7 +131,14 @@ fn load(path: &Path) -> Result<(Vec<Definition>, Tables, Guidance), String> {
             entries.len()
         ));
     }
-    Ok((entries, Tables::read(&mut f)?, Guidance::read(&mut f)?))
+    Ok(Sdd {
+        source: SHA.into(),
+        entries,
+        tables: Tables::read(&mut f)?,
+        guidance: Guidance::read(&mut f)?,
+        services: services::read(&mut f)?,
+        error: String::new(),
+    })
 }
 
 fn archive(
@@ -303,6 +315,17 @@ pub fn breakpoint_note(year: u16) -> String {
         _=>""
     }.into()
 }
+fn heater_alias(query: &str) -> bool {
+    matches!(
+        query.trim().to_ascii_lowercase().as_str(),
+        "webasto"
+            | "vebasko"
+            | "fbh"
+            | "fuel burning heater"
+            | "fuel-burning heater"
+            | "auxiliary heater"
+    )
+}
 fn applicable(y: u16, e: &str) -> Option<(&'static [&'static str], &'static str)> {
     let group: &[&str] = match y {
         2004..=2005 => &["MY04_5"],
@@ -329,6 +352,7 @@ impl Sdd {
             entries: vec![],
             tables: Tables::default(),
             guidance: Guidance::default(),
+            services: vec![],
             source: String::new(),
             error,
         }
@@ -341,7 +365,7 @@ impl Sdd {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        if hash != CACHE_SHA && hash != MEASUREMENTS_SHA && hash != GUIDANCE_SHA {
+        if ![CACHE_SHA, MEASUREMENTS_SHA, GUIDANCE_SHA, SERVICES_SHA].contains(&hash.as_str()) {
             return Err("Invalid or outdated library. Reimport SDD 169.".into());
         }
         let value: Self = serde_json::from_slice(data).map_err(|e| e.to_string())?;
@@ -355,16 +379,7 @@ impl Sdd {
 impl Sdd {
     #[uniffi::constructor]
     pub fn import_installer(path: String) -> Self {
-        match load(Path::new(&path)) {
-            Ok((entries, tables, guidance)) => Self {
-                guidance,
-                tables,
-                source: SHA.to_string(),
-                entries,
-                error: String::new(),
-            },
-            Err(e) => Self::invalid(e),
-        }
+        load(Path::new(&path)).unwrap_or_else(Self::invalid)
     }
     #[uniffi::constructor]
     pub fn open(path: String) -> Self {
@@ -395,13 +410,19 @@ impl Sdd {
         };
         // Preserve the spelling in the verified index, including lowercase 0x.
         let q = query.trim();
+        let heater = heater_alias(q);
         let matches = |s: &str| s.get(..q.len()).is_some_and(|v| v.eq_ignore_ascii_case(q));
         self.entries
             .iter()
             .filter(|r| {
                 group.contains(&r.group.as_str())
                     && (r.engine.is_empty() || r.engine == kind)
-                    && (matches(&r.code) || matches(&r.module))
+                    && (matches(&r.code)
+                        || matches(&r.module)
+                        || (heater && r.module == "AHCM")
+                        || (r.group == "MY07"
+                            && r.module == "VDM"
+                            && q.eq_ignore_ascii_case("ABS")))
             })
             .cloned()
             .collect()
@@ -453,6 +474,7 @@ mod tests {
             entries,
             tables: Tables::default(),
             guidance: Guidance::default(),
+            services: vec![],
             error: String::new(),
         };
         assert_eq!(
@@ -476,6 +498,9 @@ mod tests {
                 .len(),
             57
         );
+        let abs = db.search(2008, "3.6 TDV8".into(), "abs".into());
+        assert_eq!(abs.len(), 144);
+        assert!(abs.iter().all(|d| d.module == "VDM" && d.group == "MY07"));
         let all = db.search(2008, "3.6 TDV8".into(), "".into());
         assert_eq!(all.len(), 2337);
         let p = db.search(2008, "3.6 TDV8".into(), "P132B-22".into());
@@ -503,6 +528,14 @@ mod tests {
         measurements::verify(&loaded);
         assert!(loaded.has_guidance());
         guidance::verify(&loaded);
+        assert!(loaded.has_services());
+        assert_eq!(
+            loaded.services(2008, "3.6 TDV8".into(), "".into()).len(),
+            55
+        );
+        loaded.services.clear();
+        let previous = Sdd::from_bytes(&loaded.export_index()).unwrap();
+        assert!(!previous.has_services() && previous.has_guidance());
         loaded.guidance = Guidance::default();
         let old = Sdd::from_bytes(&loaded.export_index()).unwrap();
         assert!(!old.has_guidance() && old.has_measurements());

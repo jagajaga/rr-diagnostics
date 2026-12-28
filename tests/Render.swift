@@ -22,6 +22,19 @@ import SwiftUI
     print(usbInventory())
     precondition(s.profile.engine == "3.6 TDV8" && s.page == .systems && s.capture == nil)
     try testDiagnostics()
+    let clip = try String(contentsOfFile: "tests/timeline.csv", encoding: .utf8)
+    let observation = inspectLog(log: clip, raw: true)
+    precondition(
+      observation.markers.count == 1 && observation.markers[0].changed == 1
+        && observation.markers[0].compared == 2)
+    precondition(observation.markers[0].differences[0].contains("0080000000000000"))
+    let alert = AdapterAction.timeline.warning(.hs29, serial: true)
+    precondition(alert.contains("6/14") && alert.contains("3/11") && alert.contains("USB serial"))
+    precondition(!TimelineControl().mark())
+    precondition(
+      recordNetworks(
+        folder: "", seconds: 15, serial: false, confirmed: false, control: TimelineControl()
+      ).contains("confirmation"))
     let fixture = try String(contentsOfFile: "tests/sample.log", encoding: .utf8)
     s.adopt(inspectLog(log: fixture, raw: true), rawMode: true, log: fixture)
     precondition(s.raw && s.unsavedLog == fixture && s.captureURL == nil)
@@ -76,7 +89,7 @@ import SwiftUI
         in (Page.allCases + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
           .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
-          .systems,
+          .systems, .adapter, .adapter, .reader,
         ])
         .enumerated()
       {
@@ -164,6 +177,21 @@ import SwiftUI
           s.adopt(analyze(log: clock), rawMode: false, log: clock, synthetic: true)
           precondition(s.diagnosticReport.contains("17:49") && s.sourceIndex.replyCounts.isEmpty)
         }
+        if idx == 28 {
+          s.activeTimeline = TimelineControl()
+          s.timelineProgress = TimelineProgress(
+            hs: 15400, ms: 5800, elapsedMs: 16324, marks: 1, ready: true)
+          s.adapterActive = true
+          s.busy = true
+          s.usb = "Synthetic capture · interface check only"
+        }
+        if idx == 29 {
+          s.adopt(
+            observation, rawMode: true, url: URL(fileURLWithPath: "tests/timeline.csv"),
+            synthetic: true, sourceText: clip)
+          precondition(
+            s.sourceIndex.replyCounts.isEmpty && s.diagnosticReport.contains("0080000000000000"))
+        }
         if idx == 19 {
           s.activeSurvey = SurveyControl()
           s.surveyStep = 9
@@ -176,7 +204,7 @@ import SwiftUI
           s.request = RelayRequest(id: 1, code: "41C59032", survey: true, shared: false)
         }
         s.transportSerial = idx == 11
-        let op: AdapterAction =
+        let standard: AdapterAction =
           idx == 24
           ? .pin8
           : idx == 25
@@ -184,7 +212,7 @@ import SwiftUI
         let host = NSHostingView(
           rootView: Desk(
             s: s,
-            action: op,
+            action: (idx == 27 || idx == 28) ? .timeline : standard,
             route: idx == 11 ? .ms11 : .hs29,
             initialClient: idx == 20 ? .persist : .codex, initialUSB: idx == 20
           ).frame(width: CGFloat(w), height: 720)
@@ -201,6 +229,12 @@ import SwiftUI
         host.layoutSubtreeIfNeeded()
         let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         host.cacheDisplay(in: host.bounds, to: rep)
+        if idx == 28 {
+          s.activeTimeline = nil
+          s.timelineProgress = nil
+          s.adapterActive = false
+          s.busy = false
+        }
         if idx == 19 {
           s.activeSurvey = nil
           s.adapterActive = false

@@ -19,7 +19,9 @@ struct SourceIndex {
     } else if !a.vins.isEmpty && identity == nil {
       warnings.append("Unrecognized VIN")
     }
-    if a.truncated { warnings.append("Truncated") }
+    if a.truncated {
+      warnings.append(a.clipStatus == "partial" ? "Partial recording" : "Truncated")
+    }
     if a.damaged > 0 { warnings.append("\(a.damaged) malformed") }
     if a.skipped > 0 { warnings.append("\(a.skipped) unknown") }
     if a.sequenceGaps > 0 { warnings.append("\(a.sequenceGaps) sequence gaps") }
@@ -27,7 +29,7 @@ struct SourceIndex {
       packets[p.source, default: 0] += 1
       if p.source.hasPrefix("I-bus ") || p.source.hasPrefix("DS2 ") {
         if let text = p.description {
-          if text.hasPrefix("PAM candidate") {
+          if text.hasPrefix("PAM candidate") || text.hasPrefix("AHCM candidate") {
             serialEvidence[p.source, default: []].append(text)
           } else if text.hasPrefix("Pin 8 window") || text.hasPrefix("BMW display time candidate") {
             serialEvidence[p.source] = ["Last in file · " + text]
@@ -36,7 +38,7 @@ struct SourceIndex {
         continue
       }
       // Only count positives already validated by the response decoder.
-      guard p.description != nil, p.bytes.count >= 2 else { continue }
+      guard a.clipStatus == nil, p.description != nil, p.bytes.count >= 2 else { continue }
       let service = p.bytes[0]
       if [0x43, 0x47, 0x4A, 0x58].contains(service) {
         replyCounts[p.source, default: [:]][service] = p.bytes[1]
@@ -90,7 +92,8 @@ struct SourceIndex {
     "OCS": "Occupant sensing",
     "RDCM": "Rear differential", "TPM": "Tyre pressure", "PBM": "Parking brake",
     "IPC": "Instrument cluster",
-    "ABS": "Anti-lock brakes", "RHVAC": "Rear climate", "ACM": "Audio", "ATCM": "Terrain response",
+    "VDM": "ABS and traction control", "ABS": "Anti-lock brakes", "RHVAC": "Rear climate",
+    "ACM": "Audio", "ATCM": "Terrain response",
   ]
 }
 
@@ -142,6 +145,25 @@ extension Session {
       "Packets \(a.packets.count) · Sources \(counts.count) · Fault records \(a.faults.count)",
       "Counts reflect only recorded traffic. Missing replies cannot establish vehicle health or fitted equipment.",
     ]
+    lines += a.events.filter {
+      $0.hasPrefix("Calendar candidate") || $0.hasPrefix("AHCM candidate")
+    }
+    for heater in a.heaterTraces {
+      lines.append(
+        "Heater candidate · 2010 reference · \(heater.source) · \(heater.paired) matched pairs · status bits disagree in \(heater.conflicts) of \(heater.statusCount) replies · operation unknown"
+      )
+    }
+    if let status = a.clipStatus {
+      lines.append(
+        "CAN clip · " + status + " · host elapsed seconds · timing alone cannot show cause")
+      for m in a.markers {
+        lines.append(
+          String(
+            format: "Event %u · %.6f s · %u of %u sources changed stable bits", m.number, m.time,
+            m.changed, m.compared))
+        lines += m.differences
+      }
+    }
     if !index.warnings.isEmpty { lines.append(index.warnings.joined(separator: " · ")) }
     for id in index.ordered {
       lines += ["", id + "   " + (index.uds[id]?.evidence ?? index.result(id))]
@@ -442,8 +464,12 @@ struct SystemsView: View {
           if let failure = row.lastNegative {
             Text("Last negative · " + failure).foregroundStyle(amber)
           }
+        } else if let heater = a.heaterTraces.first(where: { $0.source == id }) {
+          Text(
+            "Auxiliary heater · 2010 CAN candidate · \(heater.paired) matched pairs · flame status unknown"
+          ).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
         } else if s.raw {
-          Text("Raw traffic · no diagnostic interpretation").foregroundStyle(amber)
+          Text("Raw traffic · no fault interpretation").foregroundStyle(amber)
         } else if id.hasPrefix("DS2 ") {
           Text("DS2 · module and fault format unverified.").foregroundStyle(amber)
         } else if id.hasPrefix("I-bus ") {

@@ -94,6 +94,20 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     if a.sequence_gaps > 0 || a.damaged > 0 || a.skipped > 0 || a.truncated {
         next.insert("Review dropped, unsupported or truncated records and repeat collection before drawing conclusions.".into());
     }
+    if let Some(outcome) = &a.scan_outcome {
+        if outcome.cleanup_uncertain {
+            next.insert("The untrusted journal flags uncertain adapter cleanup. Stop testing and verify the adapter state.".into());
+        }
+        if outcome.incomplete
+            || !outcome.survey_fault_reads_skipped.is_empty()
+            || outcome.discovery_fault_reads_skipped > 0
+            || outcome.unanswered_windows > 0
+            || outcome.missing_primary > 0
+            || outcome.missing_secondary > 0
+        {
+            next.insert("Review reported stops, skipped reads and missing replies before assessing coverage.".into());
+        }
+    }
     if profiles.len() != 1 || profiles[0].is_none() {
         next.insert(
             "Confirm a single vehicle identity and engine before applying model-specific guidance."
@@ -101,12 +115,13 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         );
     }
     if a.packets.iter().any(|p| p.source.starts_with("DS2 ")) {
-        next.insert("DS2 candidates retain complete frames. Verify the module variant and response meaning. No DS2 fault count or L322 compatibility is inferred.".into());
+        next.insert("DS2 candidates retain complete frames. Verify the module variant and response meaning. Check any labelled AHCM candidates separately. No L322 compatibility is established.".into());
     }
     let mut by_source = BTreeMap::<String, usize>::new();
     let mut replies = BTreeMap::<&str, BTreeMap<&str, u8>>::new();
     for pkt in &a.packets {
-        if !pkt.source.starts_with("DS2 ")
+        if a.clip_status.is_none()
+            && !pkt.source.starts_with("DS2 ")
             && !pkt.source.starts_with("I-bus ")
             && let [sid @ (0x43 | 0x47 | 0x4a), n, ..] = pkt.bytes.as_slice()
             && pkt.description.is_some()
@@ -152,7 +167,22 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         .filter(|d| d.starts_with("Pin 8 window"))
         .take(50)
         .collect::<Vec<_>>();
-    json!({"first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."},"network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
+    let heater_label = a
+        .events
+        .iter()
+        .find(|line| line.starts_with("AHCM candidate"));
+    if heater_label.is_some() {
+        next.insert("Check heater identity and the independent DS2 reference. Match local codes only to AHCM. The occurrence byte cannot establish present status.".into());
+    }
+    if !a.heater_traces.is_empty() {
+        next.insert("Confirm heater and model year independently. Compare fan and both disputed bits against a known reference including shutdown. Do not equate missing data with heater off.".into());
+    }
+    json!({"heater_ds2_label":heater_label,"heater_fault_candidates":a.heater_faults,
+    "heater_can_candidates":a.heater_traces.iter().take(20).collect::<Vec<_>>(),
+    "heater_limits":"DS2 codes are layout hypotheses from a labelled file. Occurrences are unverified bytes. CAN counts are raw observations matching a 2010 reference. Only paired reads contribute samples. The two status bits disagree. No flame, current condition or 2008 CAN compatibility inferred.",
+    "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."},"network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
+    "scan_outcome":a.scan_outcome,
+    "scan_outcome_limits":"Untrusted log metadata only. Null means unavailable. Missing primary and secondary count 7E8 and 7E9 windows without a decoded reply. Unanswered windows count UDS timeouts. Routes name candidate reply sources. A route heading cannot confirm transmission. No completeness or vehicle health guarantee.",
     "uds_source_count":a.uds_sources.len(),"route_candidates":routes,
     "uds_limits":"Candidate routes only. No request history. Zero means an explicit empty 59 02 response under its filter. Null means no decoded fault reply. Counts use the last valid positive response. Negative replies include pending responses. Confirm module identity separately.",
     "obd_last_reported_counts":replies.into_iter().take(100).collect::<BTreeMap<_,_>>(),"obd_limits":"Missing categories or sources are unknown. Counts reflect the last decoded reply in capture order.","scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),

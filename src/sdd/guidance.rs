@@ -307,7 +307,11 @@ impl Sdd {
         let Some((groups, kind)) = applicable(year, &engine) else {
             return vec![];
         };
-        let prefix = query.trim().to_ascii_uppercase();
+        let prefix = if super::heater_alias(&query) {
+            "AHCM".into()
+        } else {
+            query.trim().to_ascii_uppercase()
+        };
         self.guidance
             .rules
             .iter()

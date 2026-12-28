@@ -205,7 +205,8 @@ func testConnection() throws {
   let fresh = ask("survey")
   s.runAdapter(.survey, route: .hs29, serial: false, requestID: fresh) { year, engine, serial, _ in
     precondition(year == 2008 && engine == "3.6 TDV8" && !serial)
-    return VehicleCapture(note: "Test survey", log: survey)
+    return VehicleCapture(
+      note: "Incomplete session · Stopped by operator · 12 received frames", log: survey)
   }
   finish()
   precondition(s.canShare && s.page == .reader)
@@ -214,6 +215,8 @@ func testConnection() throws {
   s.share(fresh, revision: s.captureRevision)
   waitFor("ready")
   precondition(call("diagnose_session")["uds_source_count"] as? Int == 4)
+  precondition(
+    (call("diagnose_session")["scan_outcome"] as? Object)?["operator_stop"] as? Bool == true)
   s.allowRequests(false)
   waitFor("closed")
   print(

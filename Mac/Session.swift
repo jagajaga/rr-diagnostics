@@ -9,13 +9,14 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, uds, survey, obd, scan, monitor, parking
+  case bench, board, pin8, listen, timeline, uds, survey, obd, scan, monitor, parking
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
     case .parking: return "Read parking aid (DS2)"
     case .bench: return "USB self-check"
     case .board: return "Read board identity"
+    case .timeline: return "Record both CAN buses"
     case .listen: return "Record CAN traffic"
     case .uds: return "Discover UDS responders"
     case .survey: return "Scan both CAN buses"
@@ -46,6 +47,9 @@ enum AdapterAction: String, CaseIterable {
         "Disconnect from the vehicle. Open the USB interface, check for an interrupt and close."
     case .board:
       return "Disconnect from the vehicle. Request an echo and board information over USB."
+    case .timeline:
+      return
+        "Listen on HS and MS together for 11-bit and 29-bit traffic. No diagnostic messages. Capture starts after both channels are configured."
     case .listen:
       return
         "Request listen-only mode for four seconds. No diagnostic requests. Electrical silence is unverified."
@@ -74,6 +78,10 @@ enum AdapterAction: String, CaseIterable {
     return detail
   }
   func warning(_ route: CanRoute, serial: Bool = false, year: UInt16 = 0) -> String {
+    if self == .timeline {
+      return (serial ? "USB serial · " : "Direct USB · ") + detail
+        + " Isolated bench only. HS 500 kbit/s on pins 6/14, MS 125 kbit/s on pins 3/11. This may start the firmware. Simultaneous reception and electrical silence are unverified. Close other tools. Logs can contain private vehicle data."
+    }
     if self == .survey {
       let candidates = surveyRoutes(year: year)
       guard !candidates.isEmpty else { return "No two-bus scan for this model year." }
@@ -135,6 +143,10 @@ enum Page: String, CaseIterable {
   @Published var focusFaultSource: String?
   @Published var focusSystem: String?
   @Published var focusMeasurement: String?
+  @Published var activeTimeline: TimelineControl?
+  @Published var timelineSeconds: UInt16 = 60
+  @Published var timelineProgress: TimelineProgress?
+  @Published var timelineFolder: URL?
   @Published var activeMonitor: MonitorControl?
   @Published var pendingReadings = [Reading]()
   @Published var transportSerial = false
@@ -142,6 +154,7 @@ enum Page: String, CaseIterable {
   @Published var sessionJournal = ""
   var captureWarning: String? {
     if sessionJournal.contains("Cleanup incomplete") || sessionJournal.contains("USB close failed")
+      || sessionJournal.contains("Cleanup uncertain")
     {
       return "Adapter cleanup failed. Stop testing and review the report."
     }
@@ -166,7 +179,7 @@ enum Page: String, CaseIterable {
     stopping = true
   }
   @Published var unsavedLog: String?
-  enum LibraryTab { case faults, pinpoints, measurements }
+  enum LibraryTab { case faults, pinpoints, measurements, services }
   @Published var libraryTab = LibraryTab.faults
   @Published var measureRecorded = false
   @Published var specificFields = false
@@ -306,6 +319,7 @@ enum Page: String, CaseIterable {
   }
   func tick() {
     if listening { refreshRequest() }
+    if let control = activeTimeline { timelineProgress = control.progress() }
     if let control = activeSurvey { surveyStep = Int(control.progress()) }
     if let control = activeMonitor {
       let fresh = control.drain()
@@ -356,6 +370,10 @@ enum Page: String, CaseIterable {
     }
   ) {
     guard !busy && (!action.replacesSession || unsavedLog == nil) else { return }
+    if action == .timeline {
+      if requestID == nil { recordBoth(serial: serial) }
+      return
+    }
     let reference = action == .parking ? originalLog : nil
     guard action != .parking || gatewayReviewText != nil else {
       notice = "Open a matching independent parking-aid recording first."
@@ -397,6 +415,11 @@ enum Page: String, CaseIterable {
       }
       let (report, log) = await Task.detached {
         let header = [action.label, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104")]
+        func responses(_ result: VehicleCapture) -> (String, String) {
+          let saved = annotateScan(
+            log: result.log, note: result.note, operation: action.rawValue, year: year)
+          return ((header + [result.note]).joined(separator: "\n"), saved)
+        }
         if let reference {
           let result = gatewayCapture(
             log: reference, year: year, engine: engine, serial: serial, confirmed: true)
@@ -407,15 +430,15 @@ enum Page: String, CaseIterable {
         }
         if let recording {
           let result = monitorCapture(serial: serial, confirmed: true, control: recording)
-          return ((header + [result.note]).joined(separator: "\n"), result.log)
+          return responses(result)
         }
         if let survey {
           let result = runSurvey(year, engine, serial, survey)
-          return ((header + [result.note]).joined(separator: "\n"), result.log)
+          return responses(result)
         }
         let result = jlrCapture(
           operation: (serial ? "cdc-" : "") + action.operation(route), confirmed: true)
-        return ((header + [result.note]).joined(separator: "\n"), result.log)
+        return responses(result)
       }.value
       usb = report
       if !log.isEmpty {
@@ -452,7 +475,7 @@ enum Page: String, CaseIterable {
     if let request, requestedCapture != nil { decline(request.id) }
     originalLog = log ?? sourceText
     sourceIndex = SourceIndex(result)
-    sessionJournal = ""
+    sessionJournal = result.scanOutcome == nil ? "" : result.events.first ?? ""
     focusFaultSource = nil
     focusSystem = nil
     focusMeasurement = nil
@@ -505,6 +528,8 @@ enum Page: String, CaseIterable {
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
+        + a.events.filter { $0.contains("Marker ") || $0.contains("Clip end") }
+        + a.markers.flatMap { m in m.differences.map { "Marker \(m.number) · " + $0 } }
         + a.udsSources.map { $0.source + "  " + $0.evidence }
         + a.packets.map { packet in
           let hex = packet.bytes.map { String(format: "%02X", $0) }.joined()
@@ -529,5 +554,60 @@ extension UdsSource {
     }
     if let lastNegative { parts.append("Last negative · " + lastNegative) }
     return parts.joined(separator: "   /   ")
+  }
+}
+
+extension Session {
+  func stopTimeline() {
+    activeTimeline?.stop()
+    stopping = true
+  }
+  func markEvent() {
+    guard let activeTimeline else { return }
+    if activeTimeline.mark() { timelineProgress = activeTimeline.progress() }
+  }
+  func recordBoth(serial: Bool) {
+    guard !busy else { return }
+    let picker = NSOpenPanel()
+    picker.canChooseFiles = false
+    picker.canChooseDirectories = true
+    picker.canCreateDirectories = true
+    picker.message =
+      "Choose a local folder. RR Diagnostics creates a new private subfolder for the clips and session report."
+    picker.prompt = "Start recording"
+    guard picker.runModal() == .OK, let base = picker.url, !busy else { return }
+    let url = base.appendingPathComponent("RR-" + UUID().uuidString, isDirectory: true)
+    let seconds = timelineSeconds
+    let control = TimelineControl()
+    timelineFolder = nil
+    timelineProgress = control.progress()
+    activeTimeline = control
+    stopping = false
+    busy = true
+    adapterActive = true
+    usb = "Opening HS and MS channels…"
+    Task {
+      let result = await Task.detached {
+        recordNetworks(
+          folder: url.path, seconds: seconds, serial: serial, confirmed: true, control: control)
+      }.value
+      timelineProgress = control.progress()
+      activeTimeline = nil
+      if FileManager.default.fileExists(atPath: url.path) { timelineFolder = url }
+      usb = result
+      busy = false
+      adapterActive = false
+      stopping = false
+    }
+  }
+  func openClip() {
+    guard let timelineFolder, !busy, unsavedLog == nil else { return }
+    let picker = NSOpenPanel()
+    picker.directoryURL = timelineFolder
+    picker.canChooseDirectories = false
+    picker.prompt = "Open raw clip"
+    guard picker.runModal() == .OK, let url = picker.url else { return }
+    page = .reader
+    read(url, rawMode: true)
   }
 }
