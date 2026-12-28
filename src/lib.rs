@@ -1,7 +1,9 @@
+mod sdd;
+pub use sdd::*;
 mod mongoose;
 mod wire;
 pub use mongoose::mongoose_bench;
-pub use mongoose::{VehicleCapture, jlr_capture};
+pub use mongoose::{VehicleCapture, jlr_capture, jlr_targets};
 use nusb::MaybeFuture;
 mod advice;
 pub use advice::*;
@@ -30,6 +32,9 @@ pub fn usb_inventory() -> String {
             d.product_string().unwrap_or(""),
             mongoose::identity(d.vendor_id(), d.product_id())
         ));
+        if (d.vendor_id(), d.product_id()) == (0x18e1, 0x0104) {
+            lines.push(mongoose::serial_status());
+        }
         for i in d.interfaces() {
             lines.push(format!(
                 "    Interface {}   {:02X}/{:02X}/{:02X}",

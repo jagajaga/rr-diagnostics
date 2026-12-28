@@ -1,17 +1,31 @@
 import SwiftUI
 
+enum CanRoute: String, CaseIterable {
+  case hs29, ms29, hs11, ms11
+  var medium: Bool { self == .ms29 || self == .ms11 }
+  var width: Int { self == .ms29 || self == .hs29 ? 29 : 11 }
+  var label: String { (medium ? "MS" : "HS") + " · \(width)-bit" }
+  var wiring: String { medium ? "125 kbit/s · pins 3 and 11" : "500 kbit/s · pins 6 and 14" }
+}
+
 enum AdapterAction: String, CaseIterable {
-  case bench, board, listen, obd, scan
+  case bench, board, listen, uds, obd, scan
   var label: String {
     switch self {
     case .bench: return "USB self-check"
     case .board: return "Read board identity"
-    case .listen: return "Record HS-CAN"
+    case .listen: return "Record CAN traffic"
+    case .uds: return "Discover UDS responders"
     case .obd: return "Read OBD identity"
     case .scan: return "Scan OBD responses"
     }
   }
-  var usesCAN: Bool { self == .listen || self == .obd || self == .scan }
+  var selectable: Bool { self == .listen || self == .uds }
+  var usesCAN: Bool { selectable || self == .obd || self == .scan }
+  func operation(_ route: CanRoute) -> String {
+    if self == .listen && route == .hs11 { return "listen" }
+    return selectable ? rawValue + "-" + route.rawValue : rawValue
+  }
   var detail: String {
     switch self {
     case .bench:
@@ -21,7 +35,10 @@ enum AdapterAction: String, CaseIterable {
       return "Disconnect from the vehicle. Request an echo and board information over USB."
     case .listen:
       return
-        "Record 11-bit frames for four seconds. The adapter may acknowledge frames. It sends no diagnostic requests."
+        "Request listen-only mode for four seconds. No diagnostic requests. Electrical silence is unverified."
+    case .uds:
+      return
+        "Read VIN (22 F1 90) at fixed JLR addresses. Request faults (19 02 AF) only after an L322 VIN matches the address width. Includes ISO-TP flow control."
     case .scan:
       return
         "Request ECU names, stored, pending and permanent codes, coolant, RPM and speed. Send 09 0A, 03, 07, 0A, 01 05, 01 0C and 01 0D to 7DF. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
@@ -30,10 +47,20 @@ enum AdapterAction: String, CaseIterable {
         "Send 01 00 and 09 02 to 7DF for supported PIDs and VIN. The adapter can send flow control on 7E0 for replies on 7E8."
     }
   }
-  var warning: String {
-    detail
+  func details(_ serial: Bool) -> String {
+    if serial && self == .board {
+      return
+        "Disconnect from the vehicle. Request board information once over the macOS serial port."
+    }
+    return detail
+  }
+  func warning(_ route: CanRoute, serial: Bool = false) -> String {
+    let path = selectable ? route : .hs11
+    let addresses = self == .uds ? " " + jlrTargets(operation: operation(route)) + "." : ""
+    return (serial && self != .bench ? "USB serial · " : "Direct USB · ") + details(serial)
+      + addresses
       + (usesCAN
-        ? " Only use an isolated, verified 500 kbit/s test bus on pins 6 and 14. This may start the adapter firmware and affect the bus. The capture will replace the open session."
+        ? " Isolated test bus only · \(path.label) · \(path.wiring). This may start the adapter firmware and affect the bus. The capture will replace the open session."
         : "") + " Close other adapter tools first. Hardware support is unverified."
   }
 }
@@ -91,13 +118,19 @@ struct Change: Identifiable {
   @Published var adapterActive = false
   @Published var unsavedLog: String?
   @Published var query = ""
+  @Published var sdd: Sdd?
+  @Published var importing = false
+  let libraryURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[
+    0
+  ]
+  .appendingPathComponent("RRDiagnostics/SDD169.json")
   @Published var busy = false
   private var sim: Simulator
   private var csv = [String]()
   private var draft: Profile?
   private var input = ""
   var title: String { "\(profile.year)  ·  \(profile.engine)" }
-  init() {
+  init(loadLibrary: Bool = true) {
     let p = options.first { $0.year == 2008 && $0.engine == "3.6 TDV8" }!
     profile = p
     let device = Simulator(engine: p.engine, year: p.year)
@@ -105,6 +138,52 @@ struct Change: Identifiable {
     live = device.snapshot()
     offsets = live.corners
     warmup()
+    if loadLibrary && FileManager.default.fileExists(atPath: libraryURL.path) {
+      let db = Sdd.open(path: libraryURL.path)
+      if db.problem().isEmpty { sdd = db } else { notice = db.problem() }
+    }
+  }
+  func selectInstaller() {
+    guard !importing else { return }
+    let panel = NSOpenPanel()
+    panel.title = "Choose your licensed copy of SDD_169.00.001_FULL.exe"
+    panel.prompt = "Import fault data"
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    importing = true
+    let dest = libraryURL
+    Task {
+      defer { importing = false }
+      do {
+        let db = try await Task.detached(priority: .userInitiated) {
+          let result = Sdd.importInstaller(path: url.path)
+          guard result.problem().isEmpty else { return result }
+          try Session.cache(result, at: dest)
+          return result
+        }.value
+        if db.problem().isEmpty { sdd = db } else { notice = db.problem() }
+      } catch { notice = error.localizedDescription }
+    }
+  }
+  nonisolated static func cache(_ db: Sdd, at dest: URL) throws {
+    let dir = dest.deletingLastPathComponent()
+    let fm = FileManager.default
+    try fm.createDirectory(
+      at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let tmp = dir.appendingPathComponent(UUID().uuidString)
+    guard fm.createFile(atPath: tmp.path, contents: nil, attributes: [.posixPermissions: 0o600])
+    else {
+      throw CocoaError(.fileWriteUnknown)
+    }
+    defer { try? fm.removeItem(at: tmp) }
+    let handle = try FileHandle(forWritingTo: tmp)
+    try handle.write(contentsOf: db.exportIndex())
+    try handle.close()
+    guard Sdd.open(path: tmp.path).problem().isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+    if fm.fileExists(atPath: dest.path) {
+      _ = try fm.replaceItemAt(dest, withItemAt: tmp, options: .usingNewMetadataOnly)
+    } else {
+      try fm.moveItem(at: tmp, to: dest)
+    }
   }
   func warmup() {
     points = (0..<80).map { _ in sim.step() }
@@ -180,7 +259,9 @@ struct Change: Identifiable {
     return nil
   }
   func saveLog() {
-    guard let log = unsavedLog, let url = save(log, raw ? "HS-CAN.log" : "OBD.log") else { return }
+    guard let log = unsavedLog, let url = save(log, raw ? "CAN.log" : "Responses.log") else {
+      return
+    }
     input = url.lastPathComponent
     captureURL = url
     unsavedLog = nil
@@ -205,7 +286,7 @@ struct Change: Identifiable {
       } catch { notice = error.localizedDescription }
     }
   }
-  func runAdapter(_ action: AdapterAction) {
+  func runAdapter(_ action: AdapterAction, route: CanRoute, serial: Bool) {
     guard !busy && (!action.usesCAN || unsavedLog == nil) else { return }
     busy = true
     adapterActive = true
@@ -220,7 +301,8 @@ struct Change: Identifiable {
         if action == .bench {
           return ((header + [mongooseBench(confirmed: true)]).joined(separator: "\n"), "")
         }
-        let result = jlrCapture(operation: action.rawValue, confirmed: true)
+        let result = jlrCapture(
+          operation: (serial ? "cdc-" : "") + action.operation(route), confirmed: true)
         return ((header + [result.note]).joined(separator: "\n"), result.log)
       }.value
       usb = report
@@ -241,7 +323,7 @@ struct Change: Identifiable {
     selectedSource = counts.keys.sorted().first ?? ""
     captureURL = url
     unsavedLog = log
-    input = url?.lastPathComponent ?? (rawMode ? "HS-CAN · unsaved" : "OBD · unsaved")
+    input = url?.lastPathComponent ?? (rawMode ? "Raw CAN · unsaved" : "Responses · unsaved")
     capture = result
   }
   func scan() {
@@ -280,7 +362,7 @@ struct Change: Identifiable {
       ([
         "RR DIAGNOSTICS / \(fileName) · \(raw ? "Raw CAN":"Diagnostic responses")",
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
-        "Malformed \(a.damaged) · unsupported \(a.skipped)",
+        "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
         + a.packets.map { packet in
           let hex = packet.bytes.map { String(format: "%02X", $0) }.joined()

@@ -4,7 +4,20 @@ import SwiftUI
   @MainActor static func main() throws {
     _ = NSApplication.shared
     try testConnection()
-    let s = Session()
+    let s = Session(loadLibrary: false)
+    if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
+      let db = Sdd.open(path: path)
+      precondition(db.problem().isEmpty)
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: dir) }
+      let file = dir.appendingPathComponent("private.json")
+      try Session.cache(db, at: file)
+      try Session.cache(db, at: file)
+      let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+      precondition(attrs[.posixPermissions] as? Int == 0o600)
+      s.sdd = Sdd.open(path: file.path)
+      precondition(s.sdd?.search(year: 2008, engine: "3.6 TDV8", query: "").count == 2337)
+    }
     print(usbInventory())
     precondition(s.live.modules[0].name == "3.6 TDV8")
     s.recording = true
@@ -18,7 +31,18 @@ import SwiftUI
     precondition(s.raw && s.unsavedLog == fixture && s.captureURL == nil)
     precondition(s.counts["can0 7E8"] == 7 && s.capture?.faults.isEmpty == true)
     precondition(jlrCapture(operation: "obd", confirmed: false).log.isEmpty)
-    precondition(AdapterAction.obd.warning.contains("7DF"))
+    precondition(AdapterAction.obd.warning(.hs29).contains("7DF"))
+    for route in CanRoute.allCases {
+      let key = AdapterAction.uds.operation(route)
+      let addresses = jlrTargets(operation: key)
+      precondition(!addresses.isEmpty && AdapterAction.uds.warning(route).contains(addresses))
+      precondition(AdapterAction.uds.warning(route).contains(route.wiring))
+      precondition(jlrCapture(operation: key, confirmed: false).note.contains("confirmation"))
+    }
+    precondition(AdapterAction.uds.warning(.hs29).contains("18DA10F1 → 18DAF110"))
+    precondition(AdapterAction.uds.warning(.ms11).contains("726 → 72E"))
+    precondition(AdapterAction.board.warning(.hs29, serial: true).contains("USB serial"))
+    precondition(!AdapterAction.board.warning(.hs29, serial: true).contains("echo"))
     precondition(!AdapterAction.board.usesCAN && AdapterAction.listen.usesCAN)
     s.adopt(
       analyze(log: fixture), rawMode: false, url: URL(fileURLWithPath: "tests/sample.log"),
@@ -29,7 +53,9 @@ import SwiftUI
     s.usb = usbInventory()
     s.vin = "SALLMAM738A123456"
     for w in [960, 1380] {
-      for (idx, p) in (Page.allCases + [.adapter, .reader]).enumerated() {
+      for (idx, p) in (Page.allCases + [.adapter, .reader, .adapter, .adapter, .reader])
+        .enumerated()
+      {
         let demo = idx >= Page.allCases.count
         if demo {
           s.adopt(analyze(log: fixture), rawMode: false, log: fixture, synthetic: true)
@@ -41,9 +67,26 @@ import SwiftUI
           s.usb = usbInventory()
         }
         s.page = p
+        if idx >= 10 {
+          s.unsavedLog = nil
+          s.usb = "No USB devices reported."
+        }
+        if idx == 12 {
+          let path = ProcessInfo.processInfo.environment["RR_2010_CSV"]
+          let raw =
+            try path.map { try String(contentsOfFile: $0, encoding: .utf8) }
+            ?? "epoch,seq,ms,id,dlc,data\n0,1,1,00000100,1,00\n0,3,20,00000200,1,01"
+          s.adopt(
+            inspectLog(log: raw, raw: true), rawMode: true,
+            url: URL(fileURLWithPath: path ?? "synthetic.csv"), synthetic: path == nil)
+          precondition(s.capture?.sequenceGaps == (path == nil ? 1 : 45))
+        }
         if p == .reader { s.query = "P132B" }
         let host = NSHostingView(
-          rootView: Desk(s: s, action: demo ? .scan : .bench).frame(width: CGFloat(w), height: 720)
+          rootView: Desk(
+            s: s, action: idx >= 10 ? .uds : demo ? .scan : .bench,
+            route: idx == 11 ? .ms11 : .hs29, serial: idx == 11
+          ).frame(width: CGFloat(w), height: 720)
             .environment(
               \.colorScheme, .dark))
         let window = NSWindow(

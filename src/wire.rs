@@ -1,21 +1,28 @@
 //! MongoosePro JLR application framing. Evidence and limits in TECHNICAL.md.
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
+mod jlr;
+pub(crate) use jlr::Bus;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 const DEVICE: u16 = 1;
 const CAN: u16 = 0x0501;
+const MS: u16 = 0x1501;
 const ISO: u16 = 0x0601;
 const NORMAL: Duration = Duration::from_secs(2);
 
 pub(crate) trait Pipe {
+    fn needs_echo(&self) -> bool {
+        true
+    }
     fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
     fn receive(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String>;
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Identify,
-    Listen,
+    Listen(Bus),
+    Discover(Bus),
     Obd,
     Scan,
 }
@@ -46,6 +53,9 @@ struct Link<'a, T: Pipe> {
     filters: Vec<u32>,
     tx_done: bool,
     journal: String,
+    extended: bool,
+    discovering: bool,
+    inbox: jlr::Inbox,
 }
 
 impl<T: Pipe> Link<'_, T> {
@@ -90,7 +100,12 @@ impl<T: Pipe> Link<'_, T> {
                     return Err("Invalid CAN packet size".into());
                 }
                 let id = u32::from_be_bytes(b[24..28].try_into().unwrap());
-                if id > 0x7ff || b.len() == 28 || long(b, 12) & 0xc0000100 != 0 {
+                let flags = long(b, 12);
+                if (flags & 0x100 != 0) != self.extended
+                    || id > if self.extended { 0x1fffffff } else { 0x7ff }
+                    || b.len() == 28
+                    || flags & 0xc0000001 != 0
+                {
                     return Ok(());
                 }
                 if self.channel == Some(ISO)
@@ -98,13 +113,31 @@ impl<T: Pipe> Link<'_, T> {
                 {
                     return Ok(());
                 }
+                if self.discovering && (self.inbox.rx.is_none() || !self.tx_done) {
+                    return Ok(());
+                }
+                if let Some(expected) = self.inbox.rx {
+                    if id != expected {
+                        return Ok(());
+                    }
+                    if self.inbox.frames.len() >= 600 {
+                        return Err("Too many frames for one response".into());
+                    }
+                    self.inbox.frames.push_back(b[28..].to_vec());
+                }
                 if self.count >= 50000 {
                     return Err("Capture limit reached".into());
                 }
                 let us = long(b, 16);
+                let name = if self.channel == Some(MS) {
+                    "ms0"
+                } else {
+                    "hs0"
+                };
+                let width = if self.extended { 8 } else { 3 };
                 write!(
                     self.log,
-                    "({}.{:06}) hs0 {id:03X}#",
+                    "({}.{:06}) {name} {id:0width$X}#",
                     us / 1000000,
                     us % 1000000
                 )
@@ -160,7 +193,9 @@ impl<T: Pipe> Link<'_, T> {
         Ok(())
     }
     fn identify(&mut self) -> Result<(u8, u8, u32), String> {
-        self.command(DEVICE, 0x100, &[])?;
+        if self.pipe.needs_echo() {
+            self.command(DEVICE, 0x100, &[])?;
+        }
         let b = self.command(DEVICE, 0x109, &[])?;
         if b.len() != 180 {
             return Err("Unrecognized board information length".into());
@@ -194,33 +229,34 @@ impl<T: Pipe> Link<'_, T> {
             return Err("Board identity or firmware state mismatch".into());
         }
         self.power()?;
-        let node = if mode == Mode::Listen { CAN } else { ISO };
-        self.channel = Some(node);
-        self.command(node, 6, &[0, 0, 0, 0, 0x20, 0xa1, 7, 0])?;
-        self.command(node, 0x12, &[1, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0])?;
-        if node == CAN {
-            self.add_filter(CAN, &[0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0])?;
-            self.collect(4000)?;
-        } else {
-            self.add_filter(
-                ISO,
-                &[
-                    2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe8, 0, 0, 0, 7, 0xe0, 0,
-                ],
-            )?;
-            if mode == Mode::Scan {
+        match mode {
+            Mode::Listen(bus) => self.open_raw(bus, true)?,
+            Mode::Discover(bus) => self.open_raw(bus, false)?,
+            Mode::Identify => unreachable!(),
+            Mode::Obd | Mode::Scan => {
+                self.channel = Some(ISO);
+                self.command(ISO, 6, &[0, 0, 0, 0, 0x20, 0xa1, 7, 0])?;
+                self.command(ISO, 0x12, &[1, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0])?;
                 self.add_filter(
                     ISO,
                     &[
-                        2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe9, 0, 0, 0, 7, 0xe1, 0,
+                        2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe8, 0, 0, 0, 7, 0xe0, 0,
                     ],
                 )?;
-                for service in [&[9, 10][..], &[3], &[7], &[10], &[1, 5], &[1, 12], &[1, 13]] {
-                    self.obd_read(service)?;
+                if mode == Mode::Scan {
+                    self.add_filter(
+                        ISO,
+                        &[
+                            2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe9, 0, 0, 0, 7, 0xe1, 0,
+                        ],
+                    )?;
+                    for service in [&[9, 10][..], &[3], &[7], &[10], &[1, 5], &[1, 12], &[1, 13]] {
+                        self.obd_read(service)?;
+                    }
+                } else {
+                    self.obd_read(&[1, 0])?;
+                    self.obd_read(&[9, 2])?;
                 }
-            } else {
-                self.obd_read(&[1, 0])?;
-                self.obd_read(&[9, 2])?;
             }
         }
         self.power()?;
@@ -301,10 +337,8 @@ impl<T: Pipe> Link<'_, T> {
     fn close(&mut self) -> Vec<String> {
         let mut errors = vec![];
         if let Some(node) = self.channel {
-            while let Some(handle) = self.filters.pop() {
-                let mut remove = vec![if node == CAN { 0 } else { 2 }, 0, 0, 0];
-                remove.extend(handle.to_le_bytes());
-                if let Err(e) = self.command(node, 14, &remove) {
+            while !self.filters.is_empty() {
+                if let Err(e) = self.remove_filter(node) {
                     errors.push(e)
                 }
             }
@@ -333,6 +367,9 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
         filters: vec![],
         tx_done: false,
         journal: String::new(),
+        extended: false,
+        discovering: false,
+        inbox: jlr::Inbox::default(),
     };
     let mut note = link
         .run(mode)
@@ -377,11 +414,17 @@ mod tests {
         stale: bool,
         missing_done: bool,
         reads: Vec<Vec<u8>>,
+        requests: Vec<Vec<u8>>,
+        fault: &'static str,
+        stage: u8,
+        id: u32,
+        vin: Vec<u8>,
     }
     impl Pipe for Fake {
         fn send(&mut self, b: &[u8]) -> Result<(), String> {
             let op = word(b, 8);
             self.ops.push(op);
+            self.requests.push(b.to_vec());
             if self.fail_at == op {
                 return Err("offline".into());
             }
@@ -429,7 +472,20 @@ mod tests {
                     })
                 );
             }
-            if op == 8 {
+            if op == 13 && word(b, 4) != ISO {
+                self.id = u32::from_be_bytes(b[28..32].try_into().unwrap());
+                if self.id == 0 {
+                    let is_ext = b[21] == 1;
+                    r.extend(Self::incoming(
+                        word(b, 4),
+                        if is_ext { 0x18daf110 } else { 0x720 },
+                        &[0xab; 8],
+                    ));
+                }
+            }
+            if op == 8 && word(b, 4) != ISO {
+                self.vehicle(b, &mut r);
+            } else if op == 8 {
                 assert_eq!(word(b, 4), ISO);
                 assert_eq!(&b[16..24], hex("40000000e8030000"));
                 assert_eq!(long(b, 24) as usize, b.len() - 28);
@@ -461,6 +517,200 @@ mod tests {
         }
         fn receive(&mut self, _: Duration) -> Result<Option<Vec<u8>>, String> {
             Ok(self.queue.pop_front())
+        }
+    }
+    impl Fake {
+        fn incoming(node: u16, id: u32, data: &[u8]) -> Vec<u8> {
+            let mut r = hex(FIRST);
+            r[6..8].copy_from_slice(&node.to_le_bytes());
+            r[17] = u8::from(id > 0x7ff);
+            r[28..32].copy_from_slice(&id.to_be_bytes());
+            r[32..].fill(0);
+            r[32..32 + data.len()].copy_from_slice(data);
+            r
+        }
+        fn vehicle(&mut self, b: &[u8], r: &mut Vec<u8>) {
+            let node = word(b, 4);
+            let target = u32::from_be_bytes(b[28..32].try_into().unwrap());
+            let ext = target > 0x7ff;
+            assert_eq!(long(b, 16), if ext { 0x100 } else { 0 });
+            assert_eq!(long(b, 24), 12);
+            assert_eq!(
+                self.id,
+                if ext {
+                    0x18daf100 | ((target >> 8) & 255)
+                } else {
+                    target + 8
+                }
+            );
+            self.reads.push(b[32..].to_vec());
+            if self.missing_done {
+                return;
+            }
+            let mut done = hex("1400f251000001060a000b0001000000060100001c0a5c00");
+            done[6..8].copy_from_slice(&b[4..6]);
+            done[10..12].copy_from_slice(&b[10..12]);
+            r.extend(done);
+            let respond =
+                |r: &mut Vec<u8>, bytes: &[u8]| r.extend(Self::incoming(node, self.id, bytes));
+            match &b[32..] {
+                [3, 0x22, 0xf1, 0x90, 0, 0, 0, 0] => {
+                    if self.fault == "negative" {
+                        respond(r, &[3, 0x7f, 0x22, 0x31]);
+                        return;
+                    }
+                    if self.fault == "silent" {
+                        return;
+                    }
+                    if self.fault == "pending" {
+                        respond(r, &[3, 0x7f, 0x22, 0x78]);
+                    }
+                    if self.fault == "wrong service" {
+                        respond(r, &[0x10, 20, 0x62, 0xf1, 0x91, 65, 66, 67]);
+                        return;
+                    }
+                    self.vin = if ext {
+                        b"SALLMAM738A123456".to_vec()
+                    } else {
+                        b"SALMF1E40AA123456".to_vec()
+                    };
+                    if self.fault == "other" {
+                        self.vin[0] = b'X'
+                    }
+                    if self.fault == "changed" && self.reads.len() > 1 {
+                        self.vin[16] = b'7'
+                    }
+                    let mut frame = vec![0x10, 20, 0x62, 0xf1, 0x90];
+                    frame.extend(&self.vin[..3]);
+                    respond(r, &frame);
+                    self.stage = 1;
+                }
+                [0x30, 0, 0, 0, 0, 0, 0, 0] if self.stage == 1 => {
+                    let mut part = vec![if self.fault == "sequence" { 0x22 } else { 0x21 }];
+                    part.extend(&self.vin[3..10]);
+                    respond(r, &part);
+                    part[0] = 0x22;
+                    part[1..].copy_from_slice(&self.vin[10..17]);
+                    respond(r, &part);
+                    self.stage = 2;
+                }
+                [3, 0x19, 2, 0xaf, 0, 0, 0, 0] if self.stage == 2 => {
+                    respond(r, &[0x10, 11, 0x59, 2, 0x7f, 0x9a, 0x85, 0x96]);
+                    self.stage = 3;
+                }
+                [0x30, 0, 0, 0, 0, 0, 0, 0] if self.stage == 3 => {
+                    respond(r, &[0x21, 0x28, 0xc1, 0x21, 0, 0x68]);
+                    self.stage = 0;
+                }
+                _ => panic!("Unexpected CAN request: {b:02X?}"),
+            }
+        }
+    }
+    #[test]
+    fn both_buses_and_widths() {
+        for (bus, ids, label, open, pins) in [
+            (
+                Bus::Ms11,
+                vec![0x726],
+                "ms0 720#",
+                "0000001048e80100",
+                "01000000030000000b000000",
+            ),
+            (
+                Bus::Hs11,
+                vec![0x7b4, 0x756, 0x726, 0x7e0],
+                "hs0 720#",
+                "0000001020a10700",
+                "01000000060000000e000000",
+            ),
+            (
+                Bus::Ms29,
+                vec![0x18da52f1, 0x18da80f1, 0x18dad8f1],
+                "ms0 18DAF110#",
+                "0001001048e80100",
+                "01000000030000000b000000",
+            ),
+            (
+                Bus::Hs29,
+                vec![0x18da2af1, 0x18da10f1],
+                "hs0 18DAF110#",
+                "0001001020a10700",
+                "01000000060000000e000000",
+            ),
+        ] {
+            let mut f = Fake::default();
+            let (note, log) = exchange(&mut f, Mode::Listen(bus));
+            assert!(
+                note.contains("1 received") && log.contains(label),
+                "{note} {log}"
+            );
+            assert!(!f.ops.contains(&8));
+            let addr = if label.starts_with("ms") {
+                0x1501
+            } else {
+                0x0501
+            };
+            for (op, data) in [(6, open), (0x12, pins)] {
+                let b = f.requests.iter().find(|b| word(b, 8) == op).unwrap();
+                assert_eq!(word(b, 4), addr);
+                assert_eq!(b[16..], hex(data));
+            }
+            let mut d = Fake {
+                fault: "pending",
+                ..Default::default()
+            };
+            let (note, log) = exchange(&mut d, Mode::Discover(bus));
+            assert!(!note.contains("Incomplete"), "{note}");
+            let a = crate::analyze(log);
+            assert_eq!(a.faults.len(), 2 * ids.len(), "{note}");
+            assert_eq!(a.faults[0].code, "B1A85-96");
+            assert_eq!(a.vins.len(), 1);
+            assert_eq!(a.damaged, 0);
+            assert_eq!(d.reads.len(), 4 * ids.len());
+            assert_eq!(
+                d.requests
+                    .iter()
+                    .filter(|b| word(b, 8) == 8 && b[33] == 0x22)
+                    .map(|b| u32::from_be_bytes(b[28..32].try_into().unwrap()))
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            assert!(d.ops.ends_with(&[7, 5]));
+        }
+    }
+    #[test]
+    fn only_a_matching_vin_allows_fault_reads() {
+        for reason in [
+            "negative",
+            "silent",
+            "wrong service",
+            "other",
+            "sequence",
+            "no tx",
+            "changed",
+        ] {
+            let mut f = Fake {
+                fault: reason,
+                missing_done: reason == "no tx",
+                ..Default::default()
+            };
+            let (note, _) = exchange(&mut f, Mode::Discover(Bus::Hs29));
+            let faults = f.reads.iter().filter(|q| q[1] == 0x19).count();
+            assert_eq!(faults, usize::from(reason == "changed"), "{reason} {note}");
+            if matches!(reason, "wrong service" | "no tx") {
+                assert_eq!(f.reads.len(), 1)
+            }
+            if matches!(reason, "sequence" | "wrong service" | "no tx" | "changed") {
+                assert!(note.contains("Incomplete"), "{note}");
+                assert!(f.ops.ends_with(&[14, 7, 5]), "{reason} {:?}", f.ops);
+            } else {
+                assert!(!note.contains("Incomplete"), "{note}");
+                assert!(f.ops.ends_with(&[14, 12, 7, 5]), "{reason} {:?}", f.ops);
+            }
+            assert_eq!(
+                f.ops.iter().filter(|o| **o == 13).count(),
+                f.ops.iter().filter(|o| **o == 14).count()
+            );
         }
     }
     #[test]
@@ -497,7 +747,7 @@ mod tests {
         );
         assert_eq!(f.reads, [vec![1, 0], vec![9, 2]]);
         let mut passive = Fake::default();
-        exchange(&mut passive, Mode::Listen);
+        exchange(&mut passive, Mode::Listen(Bus::Hs11));
         assert!(!passive.ops.contains(&8));
     }
     #[test]

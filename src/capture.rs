@@ -12,6 +12,7 @@ pub struct Analysis {
     pub samples: Vec<Reading>,
     pub skipped: u32,
     pub damaged: u32,
+    pub sequence_gaps: u32,
 }
 #[derive(uniffi::Record, Debug)]
 pub struct Reading {
@@ -265,16 +266,80 @@ fn retain(
     })
 }
 
+// Strict raw logger CSV. Padded identifiers carry no evidence of address width.
+fn logger_row(line: &str) -> Option<(u32, u32, u32, String, Vec<u8>)> {
+    let mut fields = line.split(',');
+    let epoch = fields.next()?.parse::<u32>().ok()?;
+    let seq = fields.next()?.parse::<u32>().ok()?;
+    let ms = fields.next()?.parse::<u32>().ok()?;
+    let id = fields.next()?;
+    let dlc = fields.next()?.parse::<usize>().ok()?;
+    let data = fields.next()?;
+    if fields.next().is_some()
+        || id.len() != 8
+        || !id.bytes().all(|v| v.is_ascii_hexdigit())
+        || u32::from_str_radix(id, 16).ok()? > 0x1fffffff
+        || dlc > 8
+        || data.len() != 2 * dlc
+        || !data.bytes().all(|v| v.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let bytes = (0..data.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&data[i..i + 2], 16).unwrap())
+        .collect();
+    Some((
+        epoch,
+        seq,
+        ms,
+        format!("csv{epoch} {}", id.to_ascii_uppercase()),
+        bytes,
+    ))
+}
+
 #[uniffi::export]
 pub fn inspect_log(log: String, raw: bool) -> Analysis {
     let mut out = Analysis::default();
     let mut pending = HashMap::<String, Pending>::new();
     let mut sources = BTreeSet::new();
+    let logger = raw && log.lines().next() == Some("epoch,seq,ms,id,dlc,data");
+    let mut previous: Option<(u32, u32)> = None;
     for (i, line) in log.lines().enumerate() {
         if i >= 100000 {
             out.truncated = true;
             out.events.push("Stopped at 100000 lines".into());
             break;
+        }
+        if logger {
+            if i == 0 {
+                continue;
+            }
+            if let Some((epoch, seq, ms, key, bytes)) = logger_row(line) {
+                if let Some((old, last)) = previous
+                    && (old != epoch || last.wrapping_add(1) != seq)
+                {
+                    out.sequence_gaps += 1;
+                    if out.sequence_gaps <= 100 {
+                        out.events.push(format!(
+                            "CSV line {} · sequence discontinuity {old}/{last} → {epoch}/{seq}",
+                            i + 1
+                        ));
+                    }
+                }
+                previous = Some((epoch, seq));
+                retain(
+                    &mut out,
+                    f64::from(ms) / 1000.,
+                    key,
+                    bytes,
+                    &mut sources,
+                    true,
+                );
+            } else {
+                out.damaged += 1
+            }
+            continue;
         }
         if line.split_whitespace().nth(1) == Some("kwp") {
             if let Some((t, key, data)) = kline(line) {

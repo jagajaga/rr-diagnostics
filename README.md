@@ -12,9 +12,15 @@ Native macOS capture reader, experimental MongoosePro JLR driver, MCP server and
 
 On Apple Silicon with macOS 14 or newer, expand RRDiagnostics-arm64.zip and drag RRDiagnostics.app into Applications. This build has an ad hoc signature and no Apple notarization. Gatekeeper may block downloaded copies. Building from reviewed source is an option. No background service, kernel extension or Windows runtime is needed.
 
+## Add the local JLR fault library
+
+In **Code index**, choose **Import installer** and select your authorized copy of [SDD_169.00.001_FULL.exe](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe) from [JLR](https://topix.jaguar.jlrext.com/topix/ui/mylinks). The app checks the full file hash without launching the installer. It saves a private English index at `~/Library/Application Support/RRDiagnostics/SDD169.json`. To remove it, turn off library sharing in connected clients, quit the app and clients, and delete that file.
+
+Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 candidate records before checking equipment. Expand possible causes where available. Always verify the module, fault suffix and actual build. The separate workshop references include related models. There is no SDD mapping for 2002–04 in the app. See [the full research report](reports/L322%20diagnostic%20evidence%20and%20gaps.md).
+
 ## Investigate a capture
 
-1. Open a diagnostic response log or unfiltered classic CAN capture in **Session**. The app builds its source list from the file. The bundled example is synthetic.
+1. Open a diagnostic response log or unfiltered classic CAN capture in **Session**. For raw traffic use candump or CSV with the header `epoch,seq,ms,id,dlc,data`. The app builds its source list from the file. The bundled example is synthetic.
 2. Select any source. **Signal explorer** shows timestamps, bytes and available interpretations. Unknown payloads remain accessible.
 3. To test a field, enter an optional hex prefix, zero-based starting bit, width from 1 to 32, signedness, byte order, scale and offset. Start counts from the beginning of the payload including the prefix. Big endian counts from the most significant bit and little endian from the least. The plot displays up to 3,000 recent points. CSV exports the full selected series.
 4. **AI connection** sets up Codex, Cursor, Claude Desktop or VS Code. Other clients can use the manual configuration. Share only logs you intend the client to read. See [the tool reference](MCP.md).
@@ -35,8 +41,8 @@ See [technical notes and evidence](TECHNICAL.md) for VIN coverage, file formats,
 
 Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V168 does not identify a USB revision. Only a single matching 18E1:0104 device can run these tests. Each operation requires confirmation. Close other diagnostic software first.
 
-1. With the vehicle disconnected, run **USB self-check** and **Read board identity**. Save each output. A successful handshake establishes only USB communication.
-2. For qualified bench testing, use an independently monitored, isolated 500 kbit/s bus on pins 6 and 14. The app checks board type 5 and firmware 1.1.16.0. **Record HS-CAN** collects 11-bit frames for four seconds. The adapter may acknowledge frames.
+1. With the vehicle disconnected, choose **Read board identity** over **USB serial** if a matching macOS callout is listed, or **Direct USB** for the raw nusb path. The separate **USB self-check** is direct only. Save each output. A successful handshake establishes only USB communication.
+2. For qualified bench testing, use an independently monitored, isolated bus. HS uses 500 kbit/s on pins 6/14 and MS uses 125 kbit/s on 3/11. The app checks board type 5 and firmware 1.1.16.0. **Record CAN traffic** requests listen mode for four seconds on the selected bus and width. Electrical silence is unverified. **Discover UDS responders** sends VIN requests to a limited list of candidate addresses. Only a recognized L322 VIN matching the address format permits a fault request to that responder. Review every destination before confirming.
 3. **Read OBD identity** requests supported PIDs and VIN. **Scan OBD responses** requests ECU names, stored, pending and permanent emissions codes, and single readings of coolant temperature, engine speed and vehicle speed. These operations transmit functional requests and enable automatic flow control. See [the exact requests and limits](TECHNICAL.md#bounded-can-sessions).
 4. **Save output** preserves adapter status and request results. If any frames were received, choose **View and save capture** and **Save CAN log**. Incomplete sessions may contain partial data. Check the output first. Save before quitting. Only a saved log can be shared through AI connection.
 
@@ -49,7 +55,8 @@ On an Apple Silicon Mac with Xcode, a recent stable Rust toolchain supporting ed
 ```sh
 ./build.sh
 cargo test --locked --test reader
-cargo test --locked --lib mongoose::tests
+cargo test --locked --lib mongoose::
+cargo test --locked --lib sdd::tests
 cargo test --locked --lib wire::tests
 ./check-ui.sh
 ./verify.sh

@@ -1,6 +1,13 @@
 //! MongoosePro JLR USB transport.
 //! Reference: wheelerlaw/mongoosepro-arm64 dtmonpro.c at 8eddee5.
-use crate::wire::{Mode, Pipe, exchange};
+mod serial;
+pub(crate) fn serial_status() -> String {
+    serial::path()
+        .map(|name| format!("USB serial available · {name}"))
+        .unwrap_or_else(|e| e)
+}
+static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+use crate::wire::{Bus, Mode, Pipe, exchange};
 use nusb::{
     Device, MaybeFuture,
     descriptors::TransferType,
@@ -214,6 +221,30 @@ pub struct VehicleCapture {
     pub note: String,
     pub log: String,
 }
+fn operation_mode(operation: &str) -> Option<Mode> {
+    Some(match operation {
+        "board" => Mode::Identify,
+        "listen" => Mode::Listen(Bus::Hs11),
+        "listen-hs29" => Mode::Listen(Bus::Hs29),
+        "listen-ms11" => Mode::Listen(Bus::Ms11),
+        "listen-ms29" => Mode::Listen(Bus::Ms29),
+        "uds-hs11" => Mode::Discover(Bus::Hs11),
+        "uds-hs29" => Mode::Discover(Bus::Hs29),
+        "uds-ms11" => Mode::Discover(Bus::Ms11),
+        "uds-ms29" => Mode::Discover(Bus::Ms29),
+        "obd" => Mode::Obd,
+        "scan" => Mode::Scan,
+        _ => return None,
+    })
+}
+
+#[uniffi::export]
+pub fn jlr_targets(operation: String) -> String {
+    match operation_mode(&operation) {
+        Some(Mode::Discover(bus)) => bus.address_list(),
+        _ => String::new(),
+    }
+}
 #[uniffi::export]
 pub fn jlr_capture(operation: String, confirmed: bool) -> VehicleCapture {
     let reject = |message: &str| VehicleCapture {
@@ -223,14 +254,18 @@ pub fn jlr_capture(operation: String, confirmed: bool) -> VehicleCapture {
     if !confirmed {
         return reject("Explicit operator confirmation required");
     }
-    let mode = match operation.as_str() {
-        "board" => Mode::Identify,
-        "listen" => Mode::Listen,
-        "obd" => Mode::Obd,
-        "scan" => Mode::Scan,
-        _ => return reject("Unsupported operation"),
+    let serial = operation.strip_prefix("cdc-");
+    let Some(mode) = operation_mode(serial.unwrap_or(&operation)) else {
+        return reject("Unsupported operation");
     };
-    match probe(Some(mode)) {
+    let Ok(_lock) = ACTIVE.try_lock() else {
+        return reject("Another session is active");
+    };
+    match if serial.is_some() {
+        serial::run(mode)
+    } else {
+        probe(Some(mode))
+    } {
         Ok((note, log)) => VehicleCapture { note, log },
         Err(e) => reject(&e),
     }
@@ -241,6 +276,9 @@ pub fn mongoose_bench(confirmed: bool) -> String {
     if !confirmed {
         return "Bench confirmation required. No USB request sent.".into();
     }
+    let Ok(_lock) = ACTIVE.try_lock() else {
+        return "Another session is active".into();
+    };
     probe(None).map(|(note, _)| note).unwrap_or_else(|e| e)
 }
 

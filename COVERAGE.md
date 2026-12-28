@@ -2,14 +2,16 @@
 
 The target vehicle is a 2008 Range Rover L322 3.6 TDV8. There is no physical ECU validation for any model. The program can inspect evidence supplied by an operator and run a separate simulation. It cannot certify a car as fault-free.
 
+The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.md) separates documented functions, captured evidence and unknowns. Importing SDD 169 adds English fault definitions for 57 module labels across four groups. One label can cover multiple variants. These counts cannot establish which modules are fitted.
+
 ## Evidence by system
 
 | System | Working today | Missing for a real diagnosis or change |
 | --- | --- | --- |
 | Identity | Two catalogue VIN layouts, 2002–12 model-year profiles | Actual build sheet, market variations, verified VIN request |
-| Mongoose | USB inventory, endpoint descriptors, experimental 18E1:0104 handshake and board check, USB message replay in tests | Target hardware revision, firmware, USB transport, wiring and independently verified read-only traffic |
-| HS/MS CAN | Separate log interfaces, experimental JLR 500 kbit/s capture on 6/14, virtual GM II tests | Physical verification, MS-CAN routing and manufacturer addressing |
-| ECM | Experimental two-address OBD reads on an isolated bench, generic response parsing, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, freeze frames, verified live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
+| Mongoose | USB inventory, endpoint descriptors, experimental 18E1:0104 handshake and board check, direct USB replay and virtual macOS CDC peer in tests | Target hardware revision, firmware, USB transport, wiring and independently verified read-only traffic |
+| HS/MS CAN | Separate log interfaces, experimental 11/29-bit JLR recording and fixed UDS probes on 6/14 and 3/11, offline 2010 MS-CAN capture | Physical verification, MS-CAN routing and manufacturer addressing |
+| ECM | Experimental two-address OBD reads on an isolated bench, generic response parsing, optional L322 fault help, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, freeze frames, verified live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
 | Twin turbos | Related-model references, generic signal comparisons on supplied samples | Native actuator feedback, sweep, calibration, boost control, ECU tuning |
 | Suspension | Five bulletin references, simulated offsets and compressor | Real sensor values, operating conditions, calibration and rollback |
 | ABS/DSC, transmission, transfer case, gateway | Example cards and generic log analysis | Module discovery, actual-status interpretation, service routines and adaptations |
@@ -17,7 +19,7 @@ The target vehicle is a 2008 Range Rover L322 3.6 TDV8. There is no physical ECU
 | Exterior lighting | Published references below | Circuit-specific diagnosis, verified LED options and configuration |
 | HVAC, audio, seats, park assist, steering, restraints, immobilizer, instrument cluster, TPMS, differential and other options | Generic log analysis if supported records exist | Module-specific support, DS2, MOST and other legacy protocols |
 | Configuration and service | Temporary simulated changes | CCF and per-module backup, authorization, edit, verification and recovery |
-| AI integration | Local MCP analysis of supplied evidence and isolated simulations | Physical actions, arbitrary ECU commands, remote vehicle access |
+| AI integration | Local MCP analysis of supplied evidence, opt-in SDD lookups and isolated simulations | Physical actions, arbitrary ECU commands, remote vehicle access |
 
 The [2006–09 IIDTool manual](https://www.fullfatrr.com/gallery/albums/userpics/10672/IIDToolV2.18.05-RR06.pdf) describes separate diagnostic, input/output and configuration functions. It warns that ECU control support varies. [GAP's more recent CCF guidance](https://www.gap-diagnostic.com/faq-items/how-can-i-have-access-to-the-complete-ccf-list/) says BMW-derived modules have individual settings and limits 2005–09 CCF use to entertainment. The older manual also describes CCF workflows. Neither provides a verified field for the requested 2008 mirror or lamp functions. Do not copy options from an L320 or a later L322 based on menu names.
 

@@ -17,7 +17,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     }
     let profiles: Vec<_> = a.vins.iter().map(|v| identify(v.clone())).collect();
     let mut next = BTreeSet::<String>::new();
-    if a.damaged > 0 || a.skipped > 0 || a.truncated {
+    if a.sequence_gaps > 0 || a.damaged > 0 || a.skipped > 0 || a.truncated {
         next.insert("Review dropped, unsupported or truncated records and repeat collection before drawing conclusions.".into());
     }
     if profiles.len() != 1 || profiles[0].is_none() {
@@ -47,7 +47,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         next.insert("Confirm the responding ECU, fault format, status and freeze frame before clearing any memory.".into());
     }
     json!({"obd_last_reported_counts":replies.into_iter().take(100).collect::<BTreeMap<_,_>>(),"obd_limits":"Missing categories or sources are unknown. Counts reflect the last decoded reply in capture order.","scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),
- "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
+ "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"sequence_gaps":a.sequence_gaps,"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
  "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100})
 }
 

@@ -173,3 +173,32 @@ fn obd_coverage() {
         serde_json::json!({})
     );
 }
+
+#[test]
+fn raw_logger_csv() {
+    let log = "epoch,seq,ms,id,dlc,data\r\n0,11,245,000007e8,4,03410C00\n0,13,255,000007E8,1,FA\n0,14,256,00000001,2,FF\n0,15,257,20000000,1,AA\n1,0,1,00000001,0,\n";
+    let a = inspect_log(log.into(), true);
+    assert_eq!(a.packets.len(), 3);
+    assert_eq!(a.packets[0].source, "csv0 000007E8");
+    assert_eq!(a.packets[0].time, 0.245);
+    assert_eq!(a.packets[1].bytes, [0xfa]);
+    assert!(a.samples.is_empty() && a.responders.is_empty());
+    assert_eq!(a.damaged, 2);
+    assert_eq!(a.sequence_gaps, 2);
+    assert_eq!(summary(&a)["sequence_gaps"], 2);
+    assert!(analyze(log.into()).packets.is_empty());
+}
+
+#[test]
+#[ignore = "optional external 2010 logger capture"]
+fn l322_public_capture() {
+    let log = std::fs::read_to_string(std::env::var("RR_2010_CSV").unwrap()).unwrap();
+    let a = inspect_log(log, true);
+    assert_eq!(a.packets.len(), 51695);
+    assert_eq!(a.damaged, 0);
+    assert!(!a.truncated);
+    assert_eq!(a.sequence_gaps, 45);
+    assert_eq!(summary(&a)["source_count"], 68);
+    assert_eq!(summary(&a)["packets_by_source"]["csv0 0000073B"], 382);
+    assert_eq!(summary(&a)["packets_by_source"]["csv0 00000733"], 379);
+}

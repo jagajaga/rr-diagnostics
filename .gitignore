@@ -2,3 +2,6 @@
 /out
 .DS_Store
 *.so
+/research_notes/
+SDD_*_FULL.exe
+SDD169.json

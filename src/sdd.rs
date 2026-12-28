@@ -1,0 +1,436 @@
+//! Private, offline SDD 169 English fault library. No installer code is executed.
+//! Only the exact verified distribution and its read-only help group are supported.
+use flate2::read::DeflateDecoder;
+use roxmltree::{Document, Node};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+const SIZE: u64 = 3_497_211_865;
+const SHA: &str = "b56b0d8426f532f3c217d3d481aa97a218c0b902c77b986fedf561df3ef48cb8";
+// Deterministic sorted export from the independently checked 169 build.
+const CACHE_SHA: &str = "6c95deb177eda8296788a287aa90dc58894711b8b20c4602f55cbe8e0b620661";
+const MAX_CACHE: u64 = 48 * 1024 * 1024;
+const EXPECTED: usize = 11524;
+const HELP: std::ops::RangeInclusive<usize> = 11646..=17816;
+
+#[derive(Clone, Debug, Serialize, Deserialize, uniffi::Record)]
+pub struct Definition {
+    pub group: String,
+    pub module: String,
+    pub engine: String,
+    pub code: String,
+    pub description: String,
+    pub possible_causes: Vec<String>,
+}
+#[derive(Serialize, Deserialize, uniffi::Object)]
+pub struct Sdd {
+    source: String,
+    entries: Vec<Definition>,
+    #[serde(skip)]
+    error: String,
+}
+
+fn read_exact_at(f: &mut File, addr: u64, size: usize) -> Result<Vec<u8>, String> {
+    let mut buffer = vec![0; size];
+    f.seek(SeekFrom::Start(addr))
+        .and_then(|_| f.read_exact(&mut buffer))
+        .map_err(|e| e.to_string())?;
+    Ok(buffer)
+}
+
+fn inflate(blocks: &[u8], size: usize) -> Result<Vec<u8>, String> {
+    let mut data = blocks;
+    let mut result = Vec::with_capacity(size);
+    while !data.is_empty() {
+        let n = u16::from_le_bytes(
+            data.get(..2)
+                .ok_or("Missing block size")?
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let block = data.get(2..2 + n).ok_or("Short InstallShield block")?;
+        if n == 0 {
+            return Err("Empty compressed block".into());
+        }
+        let input = block.chain(&[0, 0, 255, 255][..]);
+        DeflateDecoder::new(input)
+            .take((size - result.len() + 1) as u64)
+            .read_to_end(&mut result)
+            .map_err(|e| e.to_string())?;
+        if result.len() > size {
+            return Err("Block exceeds declared size".into());
+        }
+        data = &data[2 + n..];
+    }
+    if result.len() != size {
+        return Err("Wrong entry length".into());
+    }
+    Ok(result)
+}
+
+fn load(path: &Path) -> Result<Vec<Definition>, String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() != SIZE {
+        return Err("Select the full SDD 169.00.001 installer.".into());
+    }
+    let mut digest = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    if digest
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>()
+        != SHA
+    {
+        return Err("Installer SHA-256 mismatch. No data imported.".into());
+    }
+    // Offsets verified from the UTF-16 Disk1 file records and data1.hdr table.
+    const TABLE: u64 = 11765800 + 0x200 + 0x51e35 + 0x4e08;
+    const DATA2: u64 = 27918041;
+    let descriptors = read_exact_at(
+        &mut f,
+        TABLE + (*HELP.start() * 87) as u64,
+        HELP.count() * 87,
+    )?;
+    let mut entries = Vec::new();
+    for (index, d) in HELP.zip(descriptors.chunks_exact(87)) {
+        let field = |i: usize| u64::from_le_bytes(d[i..i + 8].try_into().unwrap());
+        let (size, n, pos) = (field(2), field(10), field(18));
+        if d[..2] != [4, 0]
+            || d[85..] != [2, 0]
+            || d[62..64] != 1947u16.to_le_bytes()
+            || size > 8_388_608
+            || n > 8_388_608
+            || pos > 3_465_227_656 - n
+        {
+            return Err(format!("Unexpected help descriptor {index}"));
+        }
+        let bytes = inflate(
+            &read_exact_at(&mut f, DATA2 + pos, n as usize)?,
+            size as usize,
+        )?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| format!("Invalid UTF-8 at {index}"))?;
+        if text.contains("L322") {
+            parse_help(text, &mut entries).map_err(|e| format!("Help entry {index} · {e}"))?;
+        }
+    }
+    entries.sort_by(|a, b| {
+        (&a.code, &a.module, &a.group, &a.engine).cmp(&(&b.code, &b.module, &b.group, &b.engine))
+    });
+    if entries.len() != EXPECTED {
+        return Err(format!(
+            "Incomplete SDD index · {} of {EXPECTED} definitions",
+            entries.len()
+        ));
+    }
+    Ok(entries)
+}
+fn qualification<'a>(n: Node<'a, '_>) -> Option<(&'a str, &'a str)> {
+    if n.attribute("model") != Some("L322") {
+        return None;
+    }
+    let group = n.attribute("year")?;
+    let mut conditions = n.children().filter(|x| x.is_element());
+    let engine = match conditions.next() {
+        None => "",
+        Some(q)
+            if q.has_tag_name("qual")
+                && q.attribute("type") == Some("TYPE")
+                && conditions.next().is_none() =>
+        {
+            q.attribute("value")?
+        }
+        _ => return None,
+    };
+    Some((group, engine))
+}
+
+fn parse_help(text: &str, entries: &mut Vec<Definition>) -> Result<(), String> {
+    let doc = Document::parse(text).map_err(|e| e.to_string())?;
+    let root = doc.root_element();
+    if !root.has_tag_name("dtcHelp") {
+        return Ok(());
+    }
+    let code = root
+        .children()
+        .find(|n| n.has_tag_name("dtcCode"))
+        .and_then(|n| n.text())
+        .ok_or("Missing code")?
+        .trim();
+    let mut descriptions = BTreeMap::new();
+    let mut words = BTreeMap::new();
+    let mut screens = BTreeMap::new();
+    let mut links = BTreeMap::<_, Vec<_>>::new();
+    for x in root.descendants().filter(Node::is_element) {
+        match x.tag_name().name() {
+            "dtcDescription" => {
+                descriptions.insert(x.attribute("id"), x.text().unwrap_or("").trim());
+            }
+            "mnemonic" => {
+                words.insert(x.attribute("name"), x.text().unwrap_or("").trim());
+            }
+            "helpScreen" => {
+                screens.insert(x.attribute("id"), x);
+            }
+            "helpScreenDataName" => {
+                let Some(id) = x.attribute("id") else {
+                    continue;
+                };
+                for s in x
+                    .children()
+                    .filter(|n| n.has_tag_name("helpScreenSelection"))
+                {
+                    for q in s
+                        .children()
+                        .filter(|n| n.has_tag_name("helpScreenQualifier"))
+                    {
+                        if let Some(key) = qualification(q) {
+                            links
+                                .entry((id, key))
+                                .or_default()
+                                .push(s.attribute("helpScreenId"))
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for sel in root
+        .descendants()
+        .filter(|n| n.has_tag_name("dtcDescriptionSelection"))
+    {
+        for q in sel.children().filter(|n| n.has_tag_name("dtcQualifier")) {
+            let Some((group, engine)) = qualification(q) else {
+                continue;
+            };
+            let module = q.attribute("module").ok_or("Module missing")?;
+            let label = descriptions
+                .get(&sel.attribute("dtcDescriptionId"))
+                .ok_or("Missing description")?;
+            let mut possible_causes = Vec::new();
+            for key in ["faultTypeHelpScreenDataNameId", "helpScreenDataNameId"] {
+                let Some(id) = sel.attribute(key) else {
+                    continue;
+                };
+                let Some(ids) = links.get(&(id, (group, engine))) else {
+                    continue;
+                };
+                if ids.len() != 1 {
+                    continue;
+                }
+                let Some(screen) = screens.get(&ids[0]) else {
+                    continue;
+                };
+                for item in screen
+                    .children()
+                    .filter(|n| n.has_tag_name("helpScreenItem"))
+                {
+                    let Some(name) = item
+                        .attribute("mnemonicName")
+                        .filter(|s| s.starts_with("H_CAUSE_"))
+                    else {
+                        continue;
+                    };
+                    if let Some(cause) = words.get(&Some(name))
+                        && !cause.is_empty()
+                        && !possible_causes.iter().any(|c| c == cause)
+                    {
+                        possible_causes.push((*cause).to_string());
+                    }
+                }
+            }
+            let code = match sel.attribute("faultType") {
+                Some(v) => format!(
+                    "{code}-{:02X}",
+                    v.parse::<u8>().map_err(|_| "Invalid fault type")?
+                ),
+                None => code.into(),
+            };
+            entries.push(Definition {
+                group: group.into(),
+                module: module.into(),
+                engine: engine.into(),
+                code,
+                description: (*label).into(),
+                possible_causes,
+            });
+        }
+    }
+    Ok(())
+}
+fn applicable(y: u16, e: &str) -> Option<(&'static str, &'static str)> {
+    let group = match y {
+        2005 => "MY04_5",
+        2006 => "MY06",
+        2007..=2009 => "MY07",
+        2010..=2012 => "MY10",
+        _ => return None,
+    };
+    let engine = match e {
+        "3.6 TDV8" | "4.4 TDV8" => "V8DIESEL",
+        "3.0 Td6" => "STR6DIESEL",
+        "4.2 V8 SC" | "5.0 V8 SC" => "V8SC",
+        "4.4 V8 BMW" | "4.4 V8 AJ" | "5.0 V8" => "V8NA",
+        _ => return None,
+    };
+    crate::profiles()
+        .iter()
+        .any(|p| p.year == y && p.engine == e)
+        .then_some((group, engine))
+}
+impl Sdd {
+    fn invalid(error: String) -> Self {
+        Self {
+            entries: vec![],
+            source: String::new(),
+            error,
+        }
+    }
+    pub fn from_bytes(data: &[u8]) -> Result<Self, String> {
+        if data.len() > MAX_CACHE as usize {
+            return Err("Library too large".into());
+        }
+        if Sha256::digest(data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+            != CACHE_SHA
+        {
+            return Err("Invalid or outdated library. Reimport SDD 169.".into());
+        }
+        let value: Self = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+        if value.source != SHA || value.entries.len() != EXPECTED {
+            return Err("Unexpected SDD library".into());
+        }
+        Ok(value)
+    }
+}
+#[uniffi::export]
+impl Sdd {
+    #[uniffi::constructor]
+    pub fn import_installer(path: String) -> Self {
+        match load(Path::new(&path)) {
+            Ok(entries) => Self {
+                source: SHA.to_string(),
+                entries,
+                error: String::new(),
+            },
+            Err(e) => Self::invalid(e),
+        }
+    }
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Self {
+        let read = || -> Result<Self, String> {
+            let mut b = Vec::new();
+            if !std::fs::symlink_metadata(&path)
+                .map_err(|e| e.to_string())?
+                .is_file()
+            {
+                return Err("Expected a regular library".into());
+            }
+            File::open(path)
+                .and_then(|f| f.take(MAX_CACHE + 1).read_to_end(&mut b))
+                .map_err(|e| e.to_string())?;
+            Self::from_bytes(&b)
+        };
+        read().unwrap_or_else(Self::invalid)
+    }
+    pub fn problem(&self) -> String {
+        self.error.clone()
+    }
+    pub fn export_index(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap_or_default()
+    }
+    pub fn search(&self, year: u16, engine: String, query: String) -> Vec<Definition> {
+        let Some((group, kind)) = applicable(year, &engine) else {
+            return vec![];
+        };
+        let q = query.trim().to_ascii_uppercase();
+        self.entries
+            .iter()
+            .filter(|r| {
+                r.group == group
+                    && (r.engine.is_empty() || r.engine == kind)
+                    && (q.is_empty() || r.code.starts_with(&q) || r.module.starts_with(&q))
+            })
+            .cloned()
+            .collect()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restrict() {
+        assert!(applicable(2004, "3.6 TDV8").is_none());
+        assert!(applicable(2008, "5.0 V8").is_none());
+        assert!(inflate(&[4, 0, 0], 4).is_err());
+        assert!(Sdd::from_bytes(b"{}").is_err());
+        let xml = r#"<dtcHelp><dtcCode>P0001</dtcCode><dtcDescriptionSelection dtcDescriptionId="1" faultType="34"><dtcQualifier module="TEST" model="L322" year="MY07"><qual type="TYPE" value="V8DIESEL"/></dtcQualifier><dtcQualifier module="IGNORED" model="L319" year="MY07"/></dtcDescriptionSelection><dtcDescription id="1">synthetic</dtcDescription></dtcHelp>"#;
+        let mut entries = vec![];
+        parse_help(xml, &mut entries).unwrap();
+        let db = Sdd {
+            source: String::new(),
+            entries,
+            error: String::new(),
+        };
+        assert_eq!(
+            db.search(2008, "3.6 TDV8".into(), "TEST".into())[0].code,
+            "P0001-22"
+        );
+        assert!(db.search(2008, "4.2 V8 SC".into(), "".into()).is_empty());
+        assert!(db.search(2010, "3.6 TDV8".into(), "".into()).is_empty());
+    }
+    #[test]
+    #[ignore = "requires local original installer, never distributed in CI"]
+    fn genuine() {
+        let db = Sdd::import_installer(std::env::var("SDD_FILE").unwrap());
+        assert!(db.error.is_empty(), "{}", db.error);
+        assert_eq!(db.entries.len(), EXPECTED);
+        assert_eq!(
+            db.entries
+                .iter()
+                .map(|r| &r.module)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            57
+        );
+        let all = db.search(2008, "3.6 TDV8".into(), "".into());
+        assert_eq!(all.len(), 2337);
+        let p = db.search(2008, "3.6 TDV8".into(), "P132B-22".into());
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].possible_causes.len(), 5);
+        let encoded = db.export_index();
+        println!(
+            "{} entries · {} bytes · {} linked cause lists",
+            db.entries.len(),
+            encoded.len(),
+            db.entries
+                .iter()
+                .filter(|e| !e.possible_causes.is_empty())
+                .count()
+        );
+        assert!(Sdd::from_bytes(&encoded).is_ok());
+        let mut modified = encoded.clone();
+        modified[500] ^= 1;
+        assert!(Sdd::from_bytes(&modified).is_err());
+        if let Ok(path) = std::env::var("SDD_INDEX") {
+            std::fs::write(path, encoded).unwrap();
+        }
+    }
+}

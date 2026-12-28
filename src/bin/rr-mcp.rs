@@ -43,6 +43,7 @@ params!(Page { offset: usize });
 struct Diagnostics {
     capture: Option<Arc<Analysis>>,
     raw: bool,
+    sdd: Option<Arc<Sdd>>,
 }
 
 fn short_log(log: String) -> Result<Analysis, String> {
@@ -50,6 +51,41 @@ fn short_log(log: String) -> Result<Analysis, String> {
         return Err("Inline capture exceeds 256 KiB. Use the operator-selected file.".into());
     }
     Ok(analyze(log))
+}
+impl Diagnostics {
+    fn report(&self, a: &Analysis) -> String {
+        let mut result = summary(a);
+        if let Some(db) = &self.sdd {
+            result["sdd_note"] = json!(
+                "Requires one recognized VIN. First 25 distinct codes, up to 8 candidates each. Confirm module and suffix. No cause proven."
+            );
+            if let [vin] = a.vins.as_slice()
+                && let Some(profile) = identify(vin.clone())
+            {
+                let mut seen = BTreeSet::new();
+                let mut records = vec![];
+                for f in &a.faults {
+                    if !seen.insert(&f.code) {
+                        continue;
+                    }
+                    let mut matches =
+                        db.search(profile.year, profile.engine.clone(), f.code.clone());
+                    matches.retain(|d| {
+                        d.code == f.code
+                            || d.code
+                                .strip_prefix(&f.code)
+                                .is_some_and(|tail| tail.starts_with('-'))
+                    });
+                    records.push(json!({"code":f.code,"total":matches.len(),"candidates":matches.iter().take(8).collect::<Vec<_>>()}));
+                    if records.len() == 25 {
+                        break;
+                    }
+                }
+                result["sdd_candidates"] = json!(records);
+            }
+        }
+        result.to_string()
+    }
 }
 #[tool_router]
 impl Diagnostics {
@@ -65,7 +101,7 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn coverage(&self) -> String {
-        json!({"scope":SCOPE,"profiles":profiles(),"operator_capture":self.capture.is_some(),"raw_can":self.raw,"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
+        json!({"scope":SCOPE,"profiles":profiles(),"operator_capture":self.capture.is_some(),"raw_can":self.raw,"sdd169":self.sdd.is_some(),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
     }
 
     #[tool(
@@ -77,7 +113,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Search LM petrol chart identifiers or 3.6 TDV8 related-model references by exact year, profile engine and code prefix. Max 50 results.",
+        description = "Search the operator-enabled SDD 169 L322 index by code or module prefix, plus separate related-model and chart references. Max 50 per source. Confirm year, engine, module and suffix. Possible causes are unverified hypotheses.",
         annotations(read_only_hint = true)
     )]
     fn lookup_code(&self, Parameters(c): Parameters<Chart>) -> String {
@@ -87,6 +123,11 @@ impl Diagnostics {
         {
             return "Unrecognized profile".into();
         }
+        let hits = self
+            .sdd
+            .as_ref()
+            .map(|db| db.search(c.year, c.engine.clone(), c.prefix.clone()))
+            .unwrap_or_default();
         let mut refs = lookup(c.prefix.clone());
         refs.retain(|v| c.engine == "3.6 TDV8" || v.contains("LTB00269"));
         let mut url = None;
@@ -94,7 +135,7 @@ impl Diagnostics {
             url = Some(chart.url);
             refs.extend(chart.codes)
         }
-        json!({"total":refs.len(),"results":refs.iter().take(50).collect::<Vec<_>>(),"chart":url,"applicability":"Verify by VIN and module version"}).to_string()
+        json!({"sdd169":self.sdd.is_some(),"sdd_total":hits.len(),"sdd_matches":hits.iter().take(50).collect::<Vec<_>>(),"total":refs.len(),"results":refs.iter().take(50).collect::<Vec<_>>(),"chart":url,"applicability":"Verify by VIN and module version"}).to_string()
     }
 
     #[tool(
@@ -104,7 +145,7 @@ impl Diagnostics {
     fn diagnose_session(&self) -> String {
         self.capture
             .as_ref()
-            .map(|a| summary(a).to_string())
+            .map(|a| self.report(a))
             .unwrap_or_else(|| {
                 "No operator-selected log. Supply --capture at launch or use analyze_capture."
                     .into()
@@ -127,7 +168,7 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn analyze_capture(&self, Parameters(p): Parameters<Log>) -> Result<String, String> {
-        Ok(summary(&short_log(p.log)?).to_string())
+        Ok(self.report(&short_log(p.log)?))
     }
 
     #[tool(
@@ -236,7 +277,19 @@ impl Diagnostics {
 impl ServerHandler for Diagnostics {}
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let sdd = if let [.., flag, path] = args.as_slice()
+        && flag == "--sdd"
+    {
+        let library = Sdd::open(path.to_str().ok_or("Invalid library path")?.to_owned());
+        if !library.problem().is_empty() {
+            return Err(library.problem().into());
+        }
+        args.truncate(args.len() - 2);
+        Some(Arc::new(library))
+    } else {
+        None
+    };
     let raw = args.first().is_some_and(|x| x == "--raw");
     let capture = match args.as_slice() {
         [] => None,
@@ -253,9 +306,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Some(Arc::new(inspect_log(log, raw)))
         }
-        _ => return Err("Usage: rr-mcp [--capture path.log | --raw path.log]".into()),
+        _ => {
+            return Err(
+                "Usage: rr-mcp [--capture path.log | --raw path.log] [--sdd path.json]".into(),
+            );
+        }
     };
-    Diagnostics { capture, raw }
+    Diagnostics { capture, raw, sdd }
         .serve(rmcp::transport::stdio())
         .await?
         .waiting()

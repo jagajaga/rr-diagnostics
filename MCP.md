@@ -5,6 +5,10 @@
 3. Choose **Set up** and confirm. Restart the client. Ask it to call `coverage`, then `diagnose_session` if you shared a file.
 4. To stop sharing, run setup again with sharing off or choose **Remove**. Restart the client. The toggle controls the next setup, not existing installations.
 
+After importing SDD 169 in **Code index**, enable **Allow lookups in the imported SDD library** only if authorized to share that data. Apply setup again and restart the client. This works independently of session sharing. Tool results may reach your AI provider. Manual setup appends `"--sdd", "/absolute/path/to/SDD169.json"` as the last two arguments. The helper validates the index at launch. An invalid index stops startup.
+
+`coverage` reports `sdd169`. With it enabled, `lookup_code` adds up to 50 matching definitions by module or code prefix under `sdd_matches`, separate from workshop references. With exactly one recognized VIN, `diagnose_session` and `analyze_capture` add candidate definitions for the first 25 distinct codes, up to eight matches per code. Check ECU and subtype before reasoning from possible causes. Raw logger CSV reports sequence discontinuities in `sequence_gaps` and `read_events`.
+
 For a USB capture, first select **View and save capture** and **Save CAN log**. The server sees received data only. It cannot initiate a USB operation. In `diagnose_session`, `obd_last_reported_counts` includes only categories with decoded replies. An absent category is unknown. A zero is an explicit reported count.
 
 **Test server** checks the bundled helper with an actual MCP initialization and tool listing. It does not confirm that an external client is running. Codex setup uses the [Codex CLI](https://developers.openai.com/codex/mcp/). For the other clients, setup updates only the named server entry in the standard user JSON file. Settings with comments or symbolic links require manual setup. Close the client before updating its settings.
@@ -26,7 +30,7 @@ RR Diagnostics includes a local stdio server built with the [official Rust MCP S
 }
 ```
 
-To share an existing file, set args to `["--capture", "/absolute/path/to/diagnostic.log"]`. For unfiltered classic CAN use `--raw` in place of `--capture`. Raw mode keeps frame bytes and skips service interpretation. Response mode retains complete ISO-TP and K-line payloads, including unrecognized services. The client launches a child process. There is no network listener. The server reads one regular file of up to 8 MiB at startup. Changing that file requires restarting the server. Remove the arguments and restart to revoke future sharing. AI clients may retain prior results and transmit them to a provider. Review captures for VINs and private data first. Never commit your personal configuration.
+To share an existing file, set args to `["--capture", "/absolute/path/to/diagnostic.log"]`. For unfiltered classic CAN use `--raw` in place of `--capture`. Raw mode keeps frame bytes and skips service interpretation. Response mode retains complete ISO-TP and K-line payloads, including unrecognized services. The client launches a child process. There is no network listener. The server reads one regular capture file of up to 8 MiB at startup. Changing that file requires restarting the server. Remove the arguments and restart to revoke future sharing. AI clients may retain prior results and transmit them to a provider. Review captures for VINs and private data first. Never commit your personal configuration.
 
 A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Resources/sample.log`. The server cannot see the running app's memory. A tool call cannot select arbitrary files. Only grant file access via launch configuration. Use immutable copies since each restart reopens the selected path. Use the original response logs described in [technical notes](TECHNICAL.md). CSV recordings of simulated signals and exported summaries are different formats.
 

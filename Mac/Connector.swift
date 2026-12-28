@@ -147,12 +147,14 @@ struct ConnectionView: View {
   @ObservedObject var s: Session
   @State private var client = Client.codex
   @State private var sharing = false
+  @State private var shareSDD = false
   @State private var running = false
   @State private var status = ""
   @State private var confirmation = false
   @State private var removing = false
   var setup: Connection {
-    let args = sharing ? s.captureURL.map { [s.raw ? "--raw" : "--capture", $0.path] } ?? [] : []
+    var args = sharing ? s.captureURL.map { [s.raw ? "--raw" : "--capture", $0.path] } ?? [] : []
+    if shareSDD && s.sdd != nil { args += ["--sdd", s.libraryURL.path] }
     return Connection(
       client: client,
       helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rr-mcp").path,
@@ -192,6 +194,9 @@ struct ConnectionView: View {
           Text("RR Diagnostics runs locally. Your client can send tool results to its AI provider.")
             .foregroundStyle(.secondary)
           Divider()
+          if s.sdd != nil {
+            Toggle("Allow lookups in the imported SDD library", isOn: $shareSDD)
+          }
           Toggle("Share this session on launch", isOn: $sharing).disabled(s.captureURL == nil)
           if let url = s.captureURL {
             Text(
@@ -250,8 +255,12 @@ struct ConnectionView: View {
       Text(
         "This will " + (removing ? "remove" : "add or replace")
           + " the rr-diagnostics entry in \(client.rawValue). "
-          + (!removing && sharing ? "The selected file will be read at every startup." : ""))
-    }.onChange(of: client) { _, _ in status = "" }.onChange(of: sharing) { _, _ in status = "" }
+          + (!removing && sharing ? "The selected file will be read at every startup. " : "")
+          + (!removing && shareSDD
+            ? "The AI provider may receive fault descriptions and possible causes. Share only if authorized."
+            : ""))
+    }.onChange(of: client) { _, _ in status = "" }.onChange(of: shareSDD) { _, _ in status = "" }
+      .onChange(of: sharing) { _, _ in status = "" }
   }
   func copy(_ text: String) {
     NSPasteboard.general.clearContents()

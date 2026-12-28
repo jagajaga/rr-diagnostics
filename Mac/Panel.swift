@@ -45,6 +45,8 @@ struct Desk: View {
   @State private var adapterConfirmation = false
   @State private var discardConfirmation = false
   @State var action = AdapterAction.bench
+  @State var route = CanRoute.hs29
+  @State var serial = false
   @State private var filter = ""
   @State private var device = ""
   var body: some View {
@@ -320,6 +322,10 @@ struct Desk: View {
           }
           metric("Malformed", Int(a.damaged))
         }
+        if a.sequenceGaps > 0 {
+          Text("Incomplete capture · \(a.sequenceGaps) sequence gaps or resets").foregroundStyle(
+            amber)
+        }
         if a.truncated {
           Text("Stopped at 100,000 lines. Export is partial.").foregroundStyle(amber)
         }
@@ -392,7 +398,7 @@ struct Desk: View {
             mint)
           Text("Start a session").font(.title2.bold())
           Text(
-            "Use responses for ISO-TP or K-line diagnostics. Choose raw CAN for unfiltered traffic and unknown signals."
+            "Use responses for ISO-TP or K-line diagnostics. Choose raw CAN for candump traffic or a logger CSV (epoch,seq,ms,id,dlc,data)."
           ).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
             .fixedSize(horizontal: false, vertical: true)
           Button("Inspect a USB adapter") { s.page = .adapter }
@@ -415,11 +421,76 @@ struct Desk: View {
     }.card()
   }
   var library: some View {
+    let rows = s.sdd?.search(year: s.profile.year, engine: s.profile.engine, query: s.query) ?? []
+    return VStack(alignment: .leading, spacing: 15) {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Label("SDD 169  /  L322", systemImage: "books.vertical").font(.headline)
+          Spacer()
+          if s.sdd != nil {
+            Text("IMPORTED").tagText()
+          } else if s.importing {
+            ProgressView().controlSize(.small)
+            Text("Verifying and importing…")
+          } else {
+            Link(
+              "JLR downloads ↗",
+              destination: URL(string: "https://topix.jaguar.jlrext.com/topix/ui/mylinks")!)
+            Button("Import installer…") { s.selectInstaller() }
+          }
+        }
+        Text(
+          s.sdd == nil
+            ? "Select your licensed SDD_169.00.001_FULL.exe to index English fault descriptions locally. The installer will never run."
+            : (s.profile.year < 2005
+              ? "No year group mapped for this profile. Check the vehicle build date and workshop documentation."
+              : "Filtered by year group and engine family. Confirm the responding module and fault suffix before using a match.")
+        )
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }.card()
+      HStack {
+        TextField(s.sdd == nil ? "Code or prefix" : "Code or module prefix", text: $s.query)
+          .textFieldStyle(.roundedBorder)
+        if s.sdd != nil { Text("\(rows.count) matches").tagText() }
+      }
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 13) {
+          ForEach(rows.indices, id: \.self) { i in
+            definition(rows[i])
+          }
+          references
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }.id(s.title + s.query)
+    }
+  }
+  func definition(_ d: Definition) -> some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack {
+        Text(d.code).font(.system(.headline, design: .monospaced))
+        Text(d.module).tagText()
+        Spacer()
+        Text(d.group + "  ·  " + (d.engine.isEmpty ? "No engine qualifier" : d.engine))
+          .font(.caption.monospaced()).foregroundStyle(.secondary)
+      }
+      Text(d.description).fixedSize(horizontal: false, vertical: true)
+      if !d.possibleCauses.isEmpty {
+        DisclosureGroup("Possible causes (\(d.possibleCauses.count))") {
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(d.possibleCauses, id: \.self) { text in
+              Text("•  " + text).fixedSize(horizontal: false, vertical: true)
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        }.tint(mint)
+      }
+    }.textSelection(.enabled).card()
+  }
+  var references: some View {
     let index = charts(year: s.profile.year, engine: s.profile.engine, query: s.query)
     let diesel = s.profile.engine == "3.6 TDV8"
     let extra = lookup(query: s.query).filter { diesel || $0.hasPrefix("C1A") }
     let matches = extra + (index?.codes.map { $0 + "   ·   LM chart reference" } ?? [])
     return VStack(alignment: .leading, spacing: 13) {
+      Text("Workshop references").font(.headline)
       if let index, let url = URL(string: index.url) {
         Link("Open matching LM chart index ↗", destination: url)
       }
@@ -430,17 +501,9 @@ struct Desk: View {
             ? "No engine index for this profile. " : "Chart entries are identifiers only. "))
           + "Ride level bulletin LTB00269 requires a VIN applicability check."
       ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      HStack {
-        TextField("Code or prefix", text: $s.query)
-        Text("\(matches.count) results").tagText()
-      }
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 10) {
-          ForEach(matches, id: \.self) { m in
-            Text(m).font(.body.monospaced()).textSelection(.enabled)
-            Divider()
-          }
-        }
+      ForEach(matches, id: \.self) { m in
+        Text(m).font(.body.monospaced()).textSelection(.enabled)
+        Divider()
       }
     }
   }
@@ -463,6 +526,12 @@ struct Desk: View {
           Picker("Operation", selection: $action) {
             ForEach(AdapterAction.allCases, id: \.self) { item in Text(item.label).tag(item) }
           }.labelsHidden().fixedSize()
+          if action != .bench {
+            Picker("Transport", selection: $serial) {
+              Text("Direct USB").tag(false)
+              Text("USB serial").tag(true)
+            }.labelsHidden().pickerStyle(.segmented).frame(width: 198)
+          }
           Button("Review and run…") { adapterConfirmation = true }
             .disabled(action.usesCAN && s.unsavedLog != nil)
           if s.adapterActive { ProgressView().controlSize(.small) }
@@ -470,14 +539,21 @@ struct Desk: View {
           .alert(action.label + "?", isPresented: $adapterConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button(action.usesCAN ? "Run on test bus" : "Vehicle disconnected · Run") {
-              s.runAdapter(action)
+              s.runAdapter(action, route: route, serial: action != .bench && serial)
             }
           } message: {
-            Text(action.warning)
+            Text(action.warning(route, serial: serial))
           }
-        Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if action.selectable {
+          Picker("Network", selection: $route) {
+            ForEach(CanRoute.allCases, id: \.self) { r in Text(r.label).tag(r) }
+          }.pickerStyle(.segmented).disabled(s.busy)
+        }
+        Text(action.details(serial)).foregroundStyle(.secondary).fixedSize(
+          horizontal: false, vertical: true)
         if action.usesCAN {
-          Text("Isolated test bus only · 500 kbit/s · pins 6 and 14").foregroundStyle(amber)
+          Text("Isolated test bus only · " + (action.selectable ? route : .hs11).wiring)
+            .foregroundStyle(amber)
         }
         if s.unsavedLog != nil {
           Button("View and save capture") { s.page = .reader }

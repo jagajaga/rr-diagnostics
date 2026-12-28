@@ -1,12 +1,15 @@
 """Exercise the actual packaged stdio executable without a network or vehicle."""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 helper = sys.argv[1] if len(sys.argv)>1 else 'out/RRDiagnostics.app/Contents/Helpers/rr-mcp'
 fixture = Path('tests/sample.log')
-proc = subprocess.Popen([helper, '--capture', str(fixture)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+index = os.getenv('RR_SDD_TEST_INDEX')
+args = [helper, '--capture', str(fixture)] + (['--sdd', index] if index else [])
+proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 counter = 0
 
 
@@ -42,6 +45,20 @@ try:
     print([x['name'] for x in tools])
     assert len(tools)==12 and all(x['annotations']['readOnlyHint'] for x in tools)
     assert json.loads(call('coverage'))['operator_capture']
+    assert json.loads(call('coverage'))['sdd169'] == bool(index)
+    assert 'sdd_candidates' not in json.loads(call('diagnose_session'))
+    assert json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B-22'))['sdd_total'] == int(bool(index))
+    if index:
+        hit = json.loads(call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B-22'))['sdd_matches'][0]
+        assert hit['module']=='PCM' and len(hit['possible_causes'])==5
+        assert json.loads(call('lookup_code',year=2008,engine='4.2 V8 SC',prefix='P132B-22'))['sdd_total']==0
+        data = bytes.fromhex('62f190') + b'SALLMAM738A123456'
+        frames = [b'\x10\x14'+data[:6], b'\x21'+data[6:13], b'\x22'+data[13:], bytes.fromhex('075902AF132B2209')]
+        sample = ''.join(f'({i}) can0 7E8#{f.hex()}\n' for i,f in enumerate(frames))
+        result = json.loads(call('analyze_capture',log=sample))
+        assert result['sdd_candidates'][0]['candidates']==[hit]
+        assert 'sdd_candidates' not in json.loads(call('analyze_capture',log=sample+fixture.read_text()))
+        print('Private SDD lookup, VIN selection and ambiguity checks passed')
     assert json.loads(call('identify_vehicle',vin='SALLMAM738A123456'))['candidate']['year']==2008
     assert 'control performance' in call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B')
     assert json.loads(call('diagnose_session'))['responder_count']==3
@@ -71,3 +88,14 @@ finally:
         proc.kill()
         proc.wait()
         raise
+
+if os.getenv('RR_2010_CSV'):
+    with subprocess.Popen([helper, '--raw', os.environ['RR_2010_CSV']], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+        rpc('notifications/initialized',{},True)
+        sample = json.loads(call('diagnose_session'))
+        assert sample['sequence_gaps']==45 and sample['source_count']==68
+        assert sample['packet_count']==51695 and sample['fault_count']==sample['responder_count']==0
+        assert json.loads(call('inspect_packets',source="csv0 0000073B",offset=380))['total']==382
+        assert "sequence discontinuity" in call('read_events',offset=0)
+        print("2010 L322 raw capture passed")
