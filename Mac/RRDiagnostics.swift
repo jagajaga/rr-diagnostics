@@ -161,6 +161,18 @@ import SwiftUI
       session.page = .signals
       print("SDD · packaged synthetic recording reopened")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_ARCHIVE_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = inspectLog(log: log, raw: false)
+      session.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+      session.page = .systems
+      guard analysis.snapshotCoverage.count == 1, let row = analysis.snapshotCoverage.first,
+        row.verified, row.listed == 2, row.received == 2,
+        analysis.freezeFrames.count == 2, analysis.faults.count == 1,
+        session.diagnosticReport.contains(row.counts), session.diagnosticReport.contains(row.reason)
+      else { exit(1) }
+      print("UDS · packaged synthetic fault archive and rechecks verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_PARTS_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = inspectLog(log: log, raw: false)

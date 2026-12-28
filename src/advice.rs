@@ -184,7 +184,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     let stored = a
         .freeze_frames
         .iter()
-        .take(20)
+        .take(32)
         .map(|f| {
             let n = f.data.len().min(192);
             json!({"source":f.source,"code":f.code,"record":f.record,"status":f.status,
@@ -194,7 +194,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         })
         .collect::<Vec<_>>();
     let mut report = json!({"freeze_frame_count":a.freeze_frames.len(),"freeze_frames":stored,
-    "freeze_frame_limits":"UDS 59 04 response candidates. First 20 headers, each with up to 192 payload bytes. Receipt time is not fault time. These records are separate from live readings and fault counts. Check original bytes and vehicle applicability. Missing or unmatched values are unknown.",
+    "freeze_frame_limits":"UDS 59 04 response candidates. First 32 headers, each with up to 192 payload bytes. Receipt time is not fault time. These records are separate from live readings and fault counts. Check original bytes and vehicle applicability. Missing or unmatched values are unknown.",
     "heater_ds2_label":heater_label,"heater_fault_candidates":a.heater_faults,
     "heater_can_candidates":a.heater_traces.iter().take(20).collect::<Vec<_>>(),
     "heater_limits":"DS2 codes are layout hypotheses from a labelled file. Occurrences are unverified bytes. CAN counts are raw observations matching a 2010 reference. Only paired reads contribute samples. The two status bits disagree. No flame, current condition or 2008 CAN compatibility inferred.","network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
@@ -206,6 +206,9 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
  "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"sequence_gaps":a.sequence_gaps,"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
  "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100});
     let recording = json!({
+        "snapshot_coverage_total":a.snapshot_coverage.len(),
+        "snapshot_coverage":a.snapshot_coverage.iter().take(20).collect::<Vec<_>>(),
+        "snapshot_coverage_limits":"First 20 sources, up to 32 missing and 32 unlisted keys each. Verified means matching fault and index rechecks in a single recording. Other reads may cover only one fault. No proof of hardware identity, record layout or vehicle health.",
         "module_part_count":a.module_parts.len(),
         "conflicting_part_replies":conflicts,
         "module_parts":a.module_parts.iter().take(100).collect::<Vec<_>>(),
@@ -365,4 +368,60 @@ pub fn compare_module_parts(before: &Analysis, after: &Analysis) -> serde_json::
     }
     json!({"available":true,"total":keys.len(),"counts":counts,"rows":rows,"limit":100,
            "limits":"Only same_bytes and different_bytes compare matched sources. Differences include padding. No software ordering, replacement, programming success or compatibility inferred."})
+}
+
+/// Only compare bounded collections with matching VIN, source and fault mask.
+pub fn compare_archives(before: &Analysis, after: &Analysis) -> serde_json::Value {
+    use serde_json::json;
+    fn identity(a: &Analysis) -> Option<(&str, &str, u8)> {
+        let [vin] = a.vins.as_slice() else {
+            return None;
+        };
+        let [row] = a.snapshot_coverage.as_slice() else {
+            return None;
+        };
+        let [source] = a.uds_sources.as_slice() else {
+            return None;
+        };
+        if !row.verified || source.source != row.source {
+            return None;
+        }
+        Some((vin, &row.source, source.status_availability?))
+    }
+    let id = identity(before);
+    if id.is_none() || id != identity(after) {
+        return json!({"available":false,"reason":"Need matching VIN, source and status availability with both rechecks in each recording."});
+    }
+    fn keyed(a: &Analysis) -> BTreeMap<(&str, u8), &crate::FreezeFrame> {
+        a.freeze_frames
+            .iter()
+            .map(|f| ((f.code.as_str(), f.record), f))
+            .collect()
+    }
+    let left = keyed(before);
+    let right = keyed(after);
+    let keys = left
+        .keys()
+        .chain(right.keys())
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut rows = vec![];
+    for key in keys {
+        let state = match (left.get(&key), right.get(&key)) {
+            (Some(x), Some(y)) => {
+                match (x.data != y.data || x.count != y.count, x.status != y.status) {
+                    (true, true) => "payload_and_status_changed",
+                    (true, false) => "payload_changed",
+                    (false, true) => "status_changed",
+                    (false, false) => "unchanged",
+                }
+            }
+            (Some(_), None) => "only_before",
+            _ => "only_after",
+        };
+        rows.push(json!({"code":key.0,"record":key.1,"state":state,
+            "before_status":left.get(&key).map(|f|f.status),"after_status":right.get(&key).map(|f|f.status)}));
+    }
+    json!({"available":true,"source":before.snapshot_coverage[0].source,"rows":rows,
+        "limits":"Compares full stored bytes and status by DTC, suffix and record number. A reused slot may represent another event. Differences cannot establish repair or erasure."})
 }

@@ -503,3 +503,25 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/parts.log'], stdin=s
         assert json.loads(call(key))
     print("MCP module parts, identity gates, conflicting and missing replies passed")
 # Module identification end
+
+# Archive start
+with subprocess.Popen([helper, '--capture', 'tests/fixtures/archive.log'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+    rpc('notifications/initialized',{},True)
+    base = Path("tests/fixtures/archive.log").read_text()
+    report = json.loads(call("diagnose_session"))
+    coverage, = report["snapshot_coverage"]
+    assert coverage["verified"] and coverage["received"] == coverage["listed"] == 2
+    assert report["fault_count"] == 1 and report["freeze_frame_count"] == 2
+    def changes(log):
+        return json.loads(call("compare_scans",before=base,after=log))["snapshot_comparison"]
+    assert all(r["state"] == "unchanged" for r in changes(base)["rows"])
+    payload = base.replace("#21020105040078","#21020105040079")
+    assert changes(payload)["rows"][1]["state"] == "payload_changed"
+    for text, expected in [(base,"status_changed"),(payload,"payload_and_status_changed")]:
+        row = changes(text.replace("5904132B2308","5904132B2309"))["rows"][1]
+        assert row["state"] == expected and row["before_status"] == 8 and row["after_status"] == 9
+    for other in [base.replace("5902AF","59027F"),base.replace("18DAF110","18DAF118"),base.replace("#210201","#210301"),"\n".join(base.splitlines()[:-1])]:
+        assert not changes(other)["available"]
+    print("MCP stored records, payload and status changes, incomplete scans and mismatched sources passed")
+# Archive end

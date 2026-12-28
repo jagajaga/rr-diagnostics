@@ -731,10 +731,10 @@ fn snapshot_evidence_without_live_or_duplicate_faults() {
     assert_eq!(orphan.freeze_frames.len(), 1);
     assert!(orphan.faults.is_empty() && orphan.samples.is_empty());
     assert!(orphan.uds_sources[0].module_candidate.is_none());
-    let many = analyze((standalone + "\n").repeat(25));
+    let many = analyze((standalone + "\n").repeat(35));
     let report = summary(&many);
-    assert_eq!(report["freeze_frame_count"], 25);
-    assert_eq!(report["freeze_frames"].as_array().unwrap().len(), 20);
+    assert_eq!(report["freeze_frame_count"], 35);
+    assert_eq!(report["freeze_frames"].as_array().unwrap().len(), 32);
 }
 
 #[test]
@@ -1055,4 +1055,81 @@ fn module_parts_additional_strategy_and_calibration_are_log_only() {
     assert_eq!(unknown.skipped, 1);
     assert_eq!(unknown.module_parts.len(), 4);
     assert!(inspect_log(trace, true).module_parts.is_empty());
+}
+
+#[test]
+fn archive_groups_by_source_and_requires_both_rechecks() {
+    let log = include_str!("fixtures/archive.log");
+    let a = analyze(log.into());
+    let row = &a.snapshot_coverage[0];
+    assert!(row.verified);
+    assert_eq!((row.listed, row.received), (2, 2));
+    assert_eq!(a.faults.len(), 1);
+    assert_eq!(a.uds_sources[0].fault_reply_count, 2);
+    assert_eq!(a.freeze_frames.len(), 2);
+    assert!(inspect_log(log.into(), true).snapshot_coverage.is_empty());
+    let pending = log.replace("(0.060)", "(0.055) hs0 18DAF110#037F1978\n(0.060)");
+    assert!(analyze(pending).snapshot_coverage[0].verified);
+    for changed in [
+        log.lines().take(13).collect::<Vec<_>>().join("\n"),
+        log.replace("(0.130)", "(0.080)"),
+        log.replace(
+            "(0.130) hs0 18DAF110#075902AF132B2209",
+            "(0.130) hs0 18DAF110#075902AF132B2208",
+        ),
+        log.replacen("#21132B2302", "#21132B2303", 1),
+        log.replace("#21132B2302", "#21132B2201"),
+        log.replace("#21132B2302", "#21132B23FF"),
+        log.replace("#21020105040078", "#21020205040078"),
+        log.replace("(0.130) hs0 18DAF110", "(0.130) hs0 18DAF118"),
+        format!("{log}(0.140) hs0 18DAF110#037F1978\n"),
+        format!("{log}broken\n"),
+        annotate_scan(
+            log.into(),
+            "Incomplete session · 14 received frames".into(),
+            "archive".into(),
+            2008,
+        ),
+        annotate_scan(
+            log.into(),
+            "14 received frames".into(),
+            "snapshot".into(),
+            2008,
+        ),
+    ] {
+        let b = analyze(changed.clone());
+        assert!(
+            !b.snapshot_coverage.is_empty() && b.snapshot_coverage.iter().all(|r| !r.verified),
+            "{changed}"
+        );
+        assert_eq!(compare_archives(&a, &b)["available"], false);
+    }
+    let partial = analyze(log.lines().take(6).collect::<Vec<_>>().join("\n"));
+    assert_eq!(
+        partial.snapshot_coverage[0].missing,
+        ["P132B-22 #01", "P132B-23 #02"]
+    );
+    let mismatch = analyze(log.replace("#210201", "#210301"));
+    assert_eq!(mismatch.snapshot_coverage[0].unlisted, ["P132B-23 #03"]);
+    let empty = analyze(
+        log.lines()
+            .take(3)
+            .chain([
+                "(0.030) hs0 18DAF110#035902AF",
+                "(0.040) hs0 18DAF110#025903",
+                "(0.050) hs0 18DAF110#025903",
+                "(0.060) hs0 18DAF110#035902AF",
+            ])
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    assert!(empty.snapshot_coverage[0].verified);
+    assert_eq!(
+        compare_archives(&a, &empty)["rows"][0]["state"],
+        "only_before"
+    );
+    assert_eq!(
+        compare_archives(&empty, &a)["rows"][1]["state"],
+        "only_after"
+    );
 }

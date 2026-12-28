@@ -582,7 +582,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Compare fault records and module part bytes from two response-only logs. Parts require matching VIN evidence at the same source. Differences are observations only. Check both scans covered the same systems.",
+        description = "Compare indexed snapshots, fault records and module part bytes from two response-only logs. Parts require matching VIN evidence at the same source. Differences are observations only. Check both scans covered the same systems.",
         annotations(read_only_hint = true)
     )]
     fn compare_scans(&self, Parameters(p): Parameters<Pair>) -> Result<String, String> {
@@ -602,7 +602,7 @@ impl Diagnostics {
         };
         let x = faults(&a);
         let y = faults(&b);
-        Ok(json!({"module_parts":compare_module_parts(&a,&b),"only_before":x.difference(&y).take(100).collect::<Vec<_>>(),"only_after":y.difference(&x).take(100).collect::<Vec<_>>(),"same_responders":a.responders==b.responders,"same_vin_observed":!a.vins.is_empty()&&a.vins==b.vins,"incomplete":a.skipped+a.damaged+b.skipped+b.damaged>0||a.truncated||b.truncated,"warning":"Absence does not prove a repair. Status is decimal. Each list capped at 100."}).to_string())
+        Ok(json!({"snapshot_comparison":compare_archives(&a,&b),"module_parts":compare_module_parts(&a,&b),"only_before":x.difference(&y).take(100).collect::<Vec<_>>(),"only_after":y.difference(&x).take(100).collect::<Vec<_>>(),"same_responders":a.responders==b.responders,"same_vin_observed":!a.vins.is_empty()&&a.vins==b.vins,"incomplete":a.skipped+a.damaged+b.skipped+b.damaged>0||a.truncated||b.truncated,"warning":"Absence does not prove a repair. Status is decimal. Each list capped at 100."}).to_string())
     }
 
     #[tool(

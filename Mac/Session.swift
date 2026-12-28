@@ -657,7 +657,7 @@ struct MeasurementReview {
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
-        + a.calendarLines + a.partLines
+        + a.calendarLines + a.partLines + a.coverageLines
         + a.events.filter { $0.contains("Marker ") || $0.contains("Clip end") }
         + a.markers.flatMap { m in m.differences.map { "Marker \(m.number) · " + $0 } }
         + a.udsSources.map { $0.source + "  " + $0.evidence }
@@ -749,11 +749,15 @@ extension Session {
     else { return nil }
     let details: String
     switch target {
-    case .parts(let source):
+    case .archive(let source), .parts(let source):
       guard page == .systems, focusSystem == source,
         sourceIndex.parts[source]?.contains(where: { $0.conflict }) != true
       else { return nil }
-      details = moduleReview(log: originalLog, source: source)
+      if case .archive = target {
+        details = archiveReview(log: originalLog, source: source)
+      } else {
+        details = moduleReview(log: originalLog, source: source)
+      }
     case .snapshot(let fault):
       guard page == .faults, fault.service == 0x59, capture?.faults.contains(fault) == true
       else { return nil }
@@ -802,6 +806,9 @@ extension Session {
         ]
         let result: VehicleCapture
         switch approved.target {
+        case .archive:
+          result = archiveCapture(
+            log: originalLog, source: source, serial: approved.serial, confirmed: true, control: control)
         case .parts:
           result = moduleCapture(
             log: originalLog, source: source, serial: approved.serial, confirmed: true, control: control)
@@ -822,6 +829,11 @@ extension Session {
       sessionJournal = report
       page = .systems
       switch approved.target {
+      case .archive:
+        focusSystem = source
+        if result.snapshotCoverage.first(where: { $0.source == source })?.verified != true {
+          notice = "Fault collection unconfirmed. Review the recorded replies and adapter output."
+        }
       case .parts:
         focusSystem = source
         if result.moduleParts.isEmpty {

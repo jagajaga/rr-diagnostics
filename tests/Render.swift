@@ -3,9 +3,11 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    let archiveLog = try String(contentsOfFile: "tests/fixtures/archive.log", encoding: .utf8)
+    try testArchive(archiveLog)
     let partLog = try String(contentsOfFile: "tests/fixtures/parts.log", encoding: .utf8)
     try testParts(partLog)
-    if CommandLine.arguments.contains("--parts") {
+    if CommandLine.arguments.contains("--parts") || CommandLine.arguments.contains("--archive") {
       try testSnapshots()
       return
     }
@@ -227,7 +229,7 @@ import SwiftUI
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
           .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
           .systems, .adapter, .adapter, .reader, .signals, .configuration, .configuration, .faults,
-          .reader, .systems,
+          .reader, .systems, .systems,
         ])
         .enumerated()
       {
@@ -309,6 +311,9 @@ import SwiftUI
         if idx >= 21 {
           s.discardCapture()
           s.vin = ""
+        }
+        if idx == 36 {
+          s.adopt(analyze(log: archiveLog), rawMode: false, synthetic: true, sourceText: archiveLog)
         }
         if idx == 35 {
           s.adopt(analyze(log: partLog), rawMode: false, synthetic: true, sourceText: partLog)
@@ -570,4 +575,76 @@ import SwiftUI
   precondition(s.sourceIndex.result(source) == "Conflict")
   precondition(s.diagnosticReport.contains("Conflicting responses"))
   print("UDS · parts, conflicts, report and approval isolation verified")
+}
+
+@MainActor private func testArchive(_ log: String) throws {
+  let s = Session(loadLibrary: false)
+  let source = "hs0 18DAF110"
+  let target = ModuleRead.archive(source)
+  let url = URL(fileURLWithPath: "tests/survey.log")
+  let survey = try String(contentsOf: url, encoding: .utf8)
+  let scan = analyze(log: survey)
+  s.adopt(scan, rawMode: false, url: url, sourceText: survey)
+  s.focusSystem = source
+  guard let approved = s.reviewRead(target) else { preconditionFailure("Missing archive review") }
+  precondition(approved.warning.contains(target.label) && s.stillCurrent(approved))
+  precondition(s.reviewRead(.parts(source))?.details != approved.details)
+  precondition(
+    archiveCapture(
+      log: survey, source: source, serial: false, confirmed: false, control: SurveyControl()
+    ).log.isEmpty)
+  s.focusSystem = "hs0 18DAF118"
+  precondition(!s.stillCurrent(approved) && s.reviewRead(.archive("hs0 18DAF118")) == nil)
+  s.focusSystem = source
+  s.page = .faults
+  precondition(!s.stillCurrent(approved))
+  s.page = .systems
+  s.transportSerial = true
+  precondition(!s.stillCurrent(approved))
+  s.transportSerial = false
+  s.example = true
+  precondition(!s.stillCurrent(approved))
+  s.example = false
+  s.raw = true
+  precondition(!s.stillCurrent(approved))
+  s.raw = false
+  s.unsavedLog = survey
+  precondition(!s.stillCurrent(approved))
+  s.unsavedLog = nil
+  s.sessionJournal = "Incomplete session"
+  precondition(!s.stillCurrent(approved))
+  s.sessionJournal = ""
+  s.captureURL = nil
+  precondition(!s.stillCurrent(approved))
+  s.adopt(scan, rawMode: false, url: url, sourceText: survey)
+  s.focusSystem = source
+  precondition(!s.stillCurrent(approved))
+
+  let archive = analyze(log: log)
+  s.adopt(archive, rawMode: false, synthetic: true, sourceText: log)
+  guard let row = archive.snapshotCoverage.first else { preconditionFailure("No coverage") }
+  precondition(row.verified && row.listed == 2 && row.received == 2 && row.source == source)
+  precondition(row.details.isEmpty && archive.faults.count == 1 && archive.freezeFrames.count == 2)
+  let report = s.diagnosticReport
+  for line in archive.coverageLines where !line.isEmpty { precondition(report.contains(line)) }
+  for frame in archive.freezeFrames {
+    precondition(report.contains(frame.code) && report.contains(frame.hex))
+  }
+
+  let partial = log.split(separator: "\n").prefix(6).joined(separator: "\n")
+  let incomplete = analyze(log: partial)
+  s.adopt(incomplete, rawMode: false, synthetic: true, sourceText: partial)
+  guard let gap = incomplete.snapshotCoverage.first else { preconditionFailure("No partial index") }
+  precondition(!gap.verified && gap.received == 0 && gap.listed == 2 && gap.missing.count == 2)
+  precondition(s.diagnosticReport.contains(gap.reason))
+  for record in gap.missing {
+    precondition(s.diagnosticReport.contains("Missing · " + record))
+  }
+  let unexpected = log.replacingOccurrences(of: "#21020105040078", with: "#21030105040078")
+  let other = analyze(log: unexpected)
+  s.adopt(other, rawMode: false, synthetic: true, sourceText: unexpected)
+  guard let mismatch = other.snapshotCoverage.first else { preconditionFailure("Missing index") }
+  precondition(!mismatch.verified && mismatch.unlisted.count == 1 && mismatch.missing.count == 1)
+  precondition(s.diagnosticReport.contains("Unlisted · " + mismatch.unlisted[0]))
+  print("UDS · archive, missing and unlisted snapshots, reports and approval isolation verified")
 }

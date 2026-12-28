@@ -23,7 +23,7 @@ Each identifier remains a separate observation. Different values for F112 and F1
 **No physical Mongoose or L322 has been validated.** Verify the cable, power, bus routing and intended module independently on an isolated bench. These reads can wake a module. Never connect an unverified adapter to a vehicle for this experiment.
 
 1. Save a complete response scan. Select the matching vehicle profile and module in **Systems**. The module must have supplied its own VIN on a [candidate route](../TECHNICAL.md#two-bus-survey) for 2007–12. Earlier models have no active parts plan.
-2. In **Part numbers**, select the USB transport and **Review read…**. Check the planned requests, addresses and VIN suffix. Only the operator can approve the read. The new recording replaces the view when frames are available.
+2. In the module read picker, choose **Part numbers**, then the USB transport and **Review read…**. Check the planned requests, addresses and VIN suffix. Only the operator can approve the read. The new recording replaces the view when frames are available.
 3. The app asks the selected module for its VIN again and compares all 17 bytes. On a match, it reads F111, F191, F112, F113, F188 and F124 individually in that order. **Read · Stop** cancels between requests. A pending transfer may take several seconds.
 4. Save the new log and the report. Check the journal for refusals, power loss, partial replies and cleanup. The log may contain a full VIN. A refusal leaves the corresponding value unknown.
 

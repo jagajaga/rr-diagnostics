@@ -70,7 +70,11 @@ With two response logs, `compare_scans` returns a separate `module_parts` compar
 
 ## Review stored fault conditions
 
-For an approved response log, `diagnose_session` includes `freeze_frame_count` and the first 20 [UDS snapshot records](docs/snapshots.md) under `freeze_frames`. Match by exact source and fault code, including the suffix. Each entry includes the receipt time, record number, status, identifier count and up to 192 payload bytes. Check `data_truncated` before using the payload. These are stored records, separate from current readings. With an explicitly shared library, eligible complete records can include `sdd_candidates`. Empty or missing fields are unknown. The helper has no command to initiate a snapshot read.
+For an approved response log, `diagnose_session` includes `freeze_frame_count` and the first 32 [UDS snapshot records](docs/snapshots.md) under `freeze_frames`. Match by exact source and fault code, including the suffix. Each entry includes the receipt time, record number, status, identifier count and up to 192 payload bytes. Check `data_truncated` before using the payload. These are stored records, separate from current readings. With an explicitly shared library, eligible complete records can include `sdd_candidates`. Empty or missing fields are unknown. The helper has no command to initiate a snapshot read.
+
+Check `snapshot_coverage` for the first 20 sources. Each shows how many unique listed records were received, with up to 32 missing and 32 unlisted keys. A single-fault read can intentionally omit other records. Only an ordered collection from one known route with a matching VIN response and identical opening and closing indexes and fault lists can return `verified: true`. This checks the recorded sequence only.
+
+For two such collections with the same VIN, source and status availability, `compare_scans` returns `snapshot_comparison`. Compare the full payload, identifier count and status by DTC including suffix and record number. A record seen on one side only may have expired or been overwritten. Even the same slot can hold a different event.
 
 ## Review a configuration summary
 
@@ -146,7 +150,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | read_events | offset to a page of interpreted records, potentially including VINs |
 | analyze_capture | log as inline UTF-8 response data up to 256 KiB |
-| compare_scans | before and after logs, with changed fault records, module part comparisons and responder coverage |
+| compare_scans | before and after logs, with changed fault records, indexed snapshot comparisons, module part comparisons and responder coverage |
 | lookup_code | year, engine as listed by coverage, and prefix |
 | list_configuration | Requires --ccf. Use query up to 256 UTF-8 bytes and zero-based offset. Optional filter of all, differences or unavailable. Search setting identifiers, labels, groups, scopes, values and active, differing or unavailable source names. |
 | list_services | With service_library enabled, use year, engine, query and numeric offset. Up to 50 references per page. Older imports require an update. No service execution. |

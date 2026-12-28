@@ -13,6 +13,8 @@ pub(crate) mod timeline;
 pub use timeline::EventMarker;
 pub(crate) mod parts;
 pub use parts::ModulePart;
+pub(crate) mod archive;
+pub use archive::SnapshotCoverage;
 mod uds;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 use std::collections::{BTreeSet, HashMap};
@@ -20,6 +22,7 @@ pub use uds::{FreezeFrame, UdsSource};
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub snapshot_coverage: Vec<SnapshotCoverage>,
     pub module_parts: Vec<ModulePart>,
     pub freeze_frames: Vec<FreezeFrame>,
     pub heater_faults: Vec<HeaterFault>,
@@ -376,11 +379,19 @@ impl ScanOutcome {
         let survey = self.operation == "survey";
         let uds = matches!(
             self.operation.as_str(),
-            "uds" | "measurement" | "snapshot" | "parts"
+            "uds" | "measurement" | "snapshot" | "parts" | "archive"
         );
         if !matches!(
             self.operation.as_str(),
-            "survey" | "uds" | "obd" | "scan" | "monitor" | "measurement" | "snapshot" | "parts"
+            "survey"
+                | "uds"
+                | "obd"
+                | "scan"
+                | "monitor"
+                | "measurement"
+                | "snapshot"
+                | "parts"
+                | "archive"
         ) || (!self.incomplete && !self.routes_not_reached.is_empty())
             || (self.operation != "uds" && self.discovery_fault_reads_skipped != 0)
             || (!survey && !uds && self.unanswered_windows != 0)
@@ -657,6 +668,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     if !raw {
         parts::mark_conflicts(&mut out);
         out.uds_sources = uds::summarize(&out);
+        archive::summarize(&mut out);
     } else {
         time_evidence::detect(&mut out);
         heater_can::detect(&log, &mut out);

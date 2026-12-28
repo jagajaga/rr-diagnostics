@@ -222,6 +222,7 @@ extension Session {
       }
     }
     lines += a.partLines
+    lines += a.coverageLines
     lines += snapshotLines(a.freezeFrames)
     if let p = index.identity {
       let missing = surveyRoutes(year: p.year).filter { index.uds[$0.source] == nil }
@@ -614,7 +615,7 @@ struct SystemsView: View {
         "Results apply to this recording only. An empty reply covers its request filter. No reply leaves the result unknown."
       ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if index.parts[id]?.contains(where: { $0.conflict }) != true {
-        ModuleReadRequest(s: s, target: .parts(id))
+        ModuleReadRequest(s: s, target: .archive(id))
       }
     }
   }

@@ -6,6 +6,9 @@ mod monitor;
 pub use measurement::MonitorOption;
 mod pin8;
 pub use monitor::MonitorControl;
+mod archive;
+mod targeted;
+pub use archive::{archive_capture, archive_review};
 mod parts;
 pub use parts::{module_capture, module_review};
 mod snapshot;
@@ -41,7 +44,8 @@ pub(crate) enum Mode {
     ),
     Listen(Bus),
     Discover(Bus),
-    Parts(parts::Request, std::sync::Arc<SurveyControl>),
+    Archive(targeted::Request, std::sync::Arc<SurveyControl>),
+    Parts(targeted::Request, std::sync::Arc<SurveyControl>),
     Snapshot(snapshot::Request, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
@@ -289,6 +293,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Timeline(r) => self.listen_both(r)?,
             Mode::Listen(bus) => self.open_raw(bus, true)?,
             Mode::Discover(bus) => self.open_raw(bus, false)?,
+            Mode::Archive(request, control) => self.read_archive(request, &control)?,
             Mode::Parts(request, control) => self.read_parts(request, &control)?,
             Mode::Snapshot(request, control) => self.snapshot(request, &control)?,
             Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,

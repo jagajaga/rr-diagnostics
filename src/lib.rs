@@ -9,6 +9,7 @@ pub use mongoose::{VehicleCapture, jlr_capture, jlr_targets, survey_capture};
 pub use mongoose::{collect_usb, mongoose_bench};
 use nusb::MaybeFuture;
 pub use wire::{CandidateRoute, SurveyControl, survey_routes};
+pub use wire::{archive_capture, archive_review};
 pub use wire::{module_capture, module_review};
 pub use wire::{snapshot_capture, snapshot_review};
 mod advice;

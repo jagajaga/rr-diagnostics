@@ -4,6 +4,16 @@ An ECU may store sensor values when it records a fault. To examine them, open a 
 
 The timestamp records receipt of the final packet. It cannot date the original fault. A snapshot can outlast the condition that caused it. These records never count as additional faults or live telemetry. Neither a missing record nor a refusal establishes a healthy ECU.
 
+## Collecting a module’s indexed records
+
+**Isolated bench only.** Save the source log. In **Systems**, select a module with its own matching VIN reply and choose **Faults & snapshots**. Review the transport, profile, addresses and VIN suffix in **Review read…**. Only **Read** approves this collection. Stop cancels between requests. Save the new log and check the adapter output for errors.
+
+After confirming the full VIN, the reader requests the fault list under status mask AF and the snapshot index. The index may include codes outside that filter. The reader validates the entire list before requesting any records. It rejects duplicate keys, a zero DTC, wildcard record FF or more than 32 entries. It asks for each explicit DTC and record in order, then reads the index and fault list again. A refusal, timeout, mismatch or cancellation can leave useful partial data.
+
+**Snapshot coverage** counts matching keys. The report lists missing and unexpected records. **Consistent** requires a clean recording on one candidate route with both rechecks matching byte for byte. The two identical fault lists count once in the fault view. The log retains both replies. This checks the recorded sequence only. It cannot authenticate an imported file, establish record meanings or detect changes that reversed between reads. Single-fault reads below intentionally omit the rechecks.
+
+The [synthetic archive](../tests/fixtures/archive.log) has one fault in the filtered list and two indexed records with different suffixes. The [independent decoder check](../tests/verify_snapshot.py) checks both. The [legacy 2006–09 tool guide, p. 17](https://www.fullfatrr.com/gallery/albums/userpics/10672/IIDToolV2.18.05-RR06.pdf#page=17) describes reviewing fault information before erasing it. A [published clear and readback](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/fixtures/captured/l319_my10_fault_code_pass_and_clear_2026-12-03.json) concerns a 2010 Discovery 4. We have no equivalent confirmation for this L322. Clearing remains disabled.
+
 ## Reading one fault on an isolated bench
 
 **No physical adapter, ECU or L322 has been validated.** The app requires a saved scan and operator confirmation. Hardware work must first establish the adapter revision, electrical behavior, route, ECU variant and permission to issue these requests.
@@ -13,7 +23,7 @@ The timestamp records receipt of the final packet. It cannot date the original f
 3. The app reads the VIN and faults again, then asks for the snapshot index. It can read up to four explicitly listed records for the selected fault. **Read · Stop** cancels between requests. A pending transfer can take several seconds to finish.
 4. Save the new log and review the session journal, including any rejection or incomplete cleanup. If there are no received frames the original session stays open. Logs may contain VINs.
 
-## Protocol and checks
+## Single-fault protocol and checks
 
 The request shapes follow [ReadDTCInformation in udsoncan](https://github.com/pylessard/python-udsoncan/blob/07d7be1fcfd17e41af9a30f1c5573774e45bcdbd/udsoncan/services/ReadDTCInformation.py) and the [UDS response definitions](https://docs.rs/uds_protocol/latest/uds_protocol/enum.ReadDTCInfoResponse.html). The [jlr-scanner implementation](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/crates/uds/src/dtc.rs) illustrates the need for externally supplied field lengths. Generic UDS support cannot establish which L322 module implements these services.
 

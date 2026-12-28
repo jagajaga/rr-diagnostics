@@ -1,17 +1,19 @@
 import SwiftUI
 
 enum ModuleRead {
+  case archive(String)
   case parts(String)
   case snapshot(Fault)
 
   var source: String {
     switch self {
-    case .parts(let id): return id
+    case .archive(let id), .parts(let id): return id
     case .snapshot(let fault): return fault.source
     }
   }
   var label: String {
     switch self {
+    case .archive: return "Faults & snapshots"
     case .parts: return "Part numbers"
     case .snapshot(let fault): return "Stored conditions · " + fault.code
     }
@@ -26,8 +28,53 @@ struct ReadApproval {
   let serial: Bool
   let details: String
   var warning: String {
-    (serial ? "USB serial" : "Direct USB") + " · \(year) · \(engine)\n\n"
+    target.label + " · " + (serial ? "USB serial" : "Direct USB") + " · \(year) · \(engine)\n\n"
       + details + "\n\nClose other adapter tools first. The new recording replaces the open session."
+  }
+}
+
+extension SnapshotCoverage {
+  var counts: String { "\(listed) listed · \(received) received" }
+  var status: String { verified ? "Consistent" : "Check log" }
+  var details: [String] {
+    missing.map { "Missing · " + $0 } + unlisted.map { "Unlisted · " + $0 }
+  }
+}
+
+extension Analysis {
+  var coverageLines: [String] {
+    guard !snapshotCoverage.isEmpty else { return [] }
+    var lines = ["", "Snapshot coverage · Consistency applies only to recorded replies."]
+    for row in snapshotCoverage {
+      lines.append("\(row.source) · \(row.counts) · \(row.status)")
+      lines.append(row.reason)
+      lines += row.details
+    }
+    return lines
+  }
+}
+
+private struct SnapshotCoverageCard: View {
+  let row: SnapshotCoverage
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("Snapshot coverage").font(.headline)
+        Spacer()
+        Text(row.status).tagText(row.verified ? mint : amber)
+      }
+      Text(row.counts).monospacedDigit()
+      Text(row.reason).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      let details = row.details
+      ForEach(details.prefix(6).indices, id: \.self) { i in
+        Text(details[i]).font(.callout.monospaced()).foregroundStyle(amber)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if details.count > 6 {
+        Text("See the report for \(details.count - 6) more entries.").foregroundStyle(.secondary)
+      }
+    }.textSelection(.enabled).card()
   }
 }
 
@@ -82,6 +129,9 @@ struct SnapshotRecords: View {
   let source: String
   var code: String?
   var body: some View {
+    if code == nil, let row = s.capture?.snapshotCoverage.first(where: { $0.source == source }) {
+      SnapshotCoverageCard(row: row)
+    }
     let frames = (s.capture?.freezeFrames ?? []).filter {
       $0.source == source && (code == nil || $0.code == code)
     }
@@ -128,13 +178,21 @@ struct SnapshotRecords: View {
 struct ModuleReadRequest: View {
   @ObservedObject var s: Session
   let target: ModuleRead
+  @State private var showParts = false
   @State private var review: ReadApproval?
   @State private var confirm = false
 
   var body: some View {
     if !s.example && s.cleanUDSSource(target.source) {
       VStack(alignment: .leading, spacing: 10) {
-        Text(target.label).font(.headline)
+        if case .archive(let source) = target {
+          Picker("Module read", selection: $showParts) {
+            Text(target.label).tag(false)
+            Text(ModuleRead.parts(source).label).tag(true)
+          }.labelsHidden().pickerStyle(.segmented)
+        } else {
+          Text(target.label).font(.headline)
+        }
         if s.unsavedLog != nil || s.captureURL == nil {
           Text("Save the current log first.").foregroundStyle(.secondary)
         } else {
@@ -143,8 +201,12 @@ struct ModuleReadRequest: View {
             Text("USB serial").tag(true)
           }.labelsHidden().pickerStyle(.segmented).fixedSize()
           Button("Review read…") {
-            if case .parts(let source) = target { s.focusSystem = source }
-            guard let checked = s.reviewRead(target) else {
+            var selection = target
+            if case .archive(let source) = target {
+              s.focusSystem = source
+              if showParts { selection = .parts(source) }
+            }
+            guard let checked = s.reviewRead(selection) else {
               s.notice = "No eligible request. Check the VIN, source and recorded responses."
               return
             }
