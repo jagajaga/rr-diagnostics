@@ -93,7 +93,7 @@ impl Diagnostics {
         let mut result = summary(a);
         if let Some(db) = &self.sdd {
             result["sdd_note"] = json!(
-                "Requires one recognized VIN. First 25 distinct codes, up to 8 candidates each. Confirm module and suffix. No cause proven."
+                "Requires one recognized VIN. First 25 distinct source and code pairs, up to 8 candidates each. Confirm module and suffix. No cause proven."
             );
             if let [vin] = a.vins.as_slice()
                 && let Some(profile) = identify(vin.clone())
@@ -105,7 +105,7 @@ impl Diagnostics {
                 let mut seen = BTreeSet::new();
                 let mut records = vec![];
                 for f in &a.faults {
-                    if !seen.insert(&f.code) {
+                    if !seen.insert((&f.source, &f.code)) {
                         continue;
                     }
                     let mut matches =
@@ -116,7 +116,7 @@ impl Diagnostics {
                                 .strip_prefix(&f.code)
                                 .is_some_and(|tail| tail.starts_with('-'))
                     });
-                    let mut record = json!({"code":f.code,"total":matches.len(),"candidates":matches.iter().take(8).collect::<Vec<_>>()});
+                    let mut record = json!({"source":f.source,"code":f.code,"total":matches.len(),"candidates":matches.iter().take(8).collect::<Vec<_>>()});
                     if db.has_guidance() {
                         let mut rows =
                             db.pinpoints(profile.year, profile.engine.clone(), f.code.clone());

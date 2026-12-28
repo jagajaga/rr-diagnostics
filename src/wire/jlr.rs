@@ -48,7 +48,7 @@ impl Bus {
             ],
         }
     }
-    fn filter(self, target: Option<Target>) -> Vec<u8> {
+    pub(super) fn filter(self, target: Option<Target>) -> Vec<u8> {
         let mut bytes = vec![0; 4];
         bytes.extend((self.flags() as u16).to_le_bytes());
         bytes.extend([1, 4]);
@@ -62,9 +62,9 @@ impl Bus {
     }
 }
 #[derive(Clone, Copy)]
-struct Target(u32, u32);
+pub(super) struct Target(pub(super) u32, pub(super) u32);
 impl Target {
-    const fn fixed(addr: u8) -> Self {
+    pub(super) const fn fixed(addr: u8) -> Self {
         Self(0x18da00f1 | ((addr as u32) << 8), 0x18daf100 | addr as u32)
     }
 }
@@ -74,7 +74,7 @@ pub(super) struct Inbox {
     pub(super) frames: VecDeque<Vec<u8>>,
 }
 #[derive(Clone, Copy)]
-enum Read {
+pub(super) enum Read {
     Vin,
     Faults,
 }
@@ -94,7 +94,7 @@ impl Read {
 }
 
 impl<T: Pipe> Link<'_, T> {
-    pub(super) fn open_raw(&mut self, bus: Bus, listen: bool) -> Result<(), String> {
+    pub(super) fn start_raw(&mut self, bus: Bus, listen: bool) -> Result<(), String> {
         let node = bus.channel();
         self.channel = Some(node);
         self.extended = bus.extended();
@@ -113,11 +113,16 @@ impl<T: Pipe> Link<'_, T> {
             pins[4], pins[8]
         )
         .unwrap();
+        self.discovering = !listen;
+        Ok(())
+    }
+    pub(super) fn open_raw(&mut self, bus: Bus, listen: bool) -> Result<(), String> {
+        self.start_raw(bus, listen)?;
+        let node = bus.channel();
         if listen {
             self.add_filter(node, &bus.filter(None))?;
             return self.collect(4000);
         }
-        self.discovering = true;
         let mut identity = None;
         for target in bus.targets() {
             self.power()?;
@@ -181,7 +186,7 @@ impl<T: Pipe> Link<'_, T> {
         }
         Ok(())
     }
-    fn read_module(
+    pub(super) fn read_module(
         &mut self,
         bus: Bus,
         target: Target,

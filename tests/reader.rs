@@ -295,3 +295,89 @@ fn legacy_profiles() {
     assert!(breakpoint_note(2006).contains("MY07"));
     assert!(breakpoint_note(2008).is_empty());
 }
+
+#[test]
+fn survey_years_and_confirmation() {
+    for year in 2002..=2013 {
+        let routes = survey_routes(year);
+        assert_eq!(
+            routes.len(),
+            match year {
+                2007..=2009 => 20,
+                2010..=2012 => 16,
+                _ => 0,
+            }
+        );
+        let engine = profiles()
+            .into_iter()
+            .find(|p| p.year == year)
+            .map(|p| p.engine)
+            .unwrap_or_default();
+        for serial in [false, true] {
+            let control = std::sync::Arc::new(SurveyControl::new());
+            let result = survey_capture(year, engine.clone(), serial, false, control.clone());
+            assert!(result.note.contains("confirmation") && result.log.is_empty());
+            if routes.is_empty() {
+                assert!(
+                    survey_capture(year, engine.clone(), serial, true, control)
+                        .note
+                        .contains("No CAN survey")
+                )
+            } else {
+                control.stop();
+                assert!(
+                    survey_capture(year, engine.clone(), serial, true, control)
+                        .note
+                        .contains("Stopped by operator")
+                )
+            }
+        }
+    }
+    for key in [
+        "survey-2006",
+        "survey-2013",
+        "survey-02008",
+        "survey-2008-7FF",
+        "cdc-survey-2008-7ff",
+    ] {
+        assert_eq!(jlr_capture(key.into(), true).note, "Unsupported operation");
+    }
+}
+#[test]
+fn survey_source_evidence() {
+    let log = include_str!("survey.log");
+    let a = analyze(log.into());
+    let row = |id: &str| a.uds_sources.iter().find(|r| r.source == id).unwrap();
+    assert_eq!(a.damaged, 0);
+    assert_eq!(a.uds_sources.len(), 4);
+    let pcm = row("hs0 18DAF110");
+    assert_eq!(pcm.module_candidate.as_deref(), Some("PCM"));
+    assert_eq!(pcm.last_record_count, Some(1));
+    let rlm = row("hs0 18DAF12B");
+    assert_eq!(rlm.module_candidate.as_deref(), Some("RLM"));
+    assert_eq!(rlm.last_record_count, Some(0));
+    assert_eq!(rlm.status_availability, Some(0x7f));
+    let acm = row("ms0 18DAF180");
+    assert_eq!(acm.last_record_count, None);
+    assert_eq!(acm.last_negative.as_deref(), Some("19 · NRC 31"));
+    assert_eq!(acm.module_candidate.as_deref(), Some("ACM"));
+    assert_eq!(row("hs0 18DAF118").module_candidate, None);
+    assert!(inspect_log(log.into(), true).uds_sources.is_empty());
+    assert!(
+        analyze(log.replace("hs0", "can0"))
+            .uds_sources
+            .iter()
+            .filter(|x| x.source.starts_with("can0"))
+            .all(|r| r.module_candidate.is_none())
+    );
+    let other = log.replacen("313233343536", "313233343537", 1);
+    let mixed = analyze(other);
+    assert_eq!(mixed.vins.len(), 2);
+    assert!(
+        mixed
+            .uds_sources
+            .iter()
+            .all(|r| r.module_candidate.is_none())
+    );
+    assert_eq!(summary(&mixed)["route_candidates"], serde_json::json!([]));
+}

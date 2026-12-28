@@ -9,19 +9,20 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, listen, uds, obd, scan
+  case bench, board, listen, uds, survey, obd, scan
   var label: String {
     switch self {
     case .bench: return "USB self-check"
     case .board: return "Read board identity"
     case .listen: return "Record CAN traffic"
     case .uds: return "Discover UDS responders"
+    case .survey: return "Scan both CAN buses"
     case .obd: return "Read OBD identity"
     case .scan: return "Scan OBD responses"
     }
   }
   var selectable: Bool { self == .listen || self == .uds }
-  var usesCAN: Bool { selectable || self == .obd || self == .scan }
+  var usesCAN: Bool { selectable || self == .survey || self == .obd || self == .scan }
   func operation(_ route: CanRoute) -> String {
     if self == .listen && route == .hs11 { return "listen" }
     return selectable ? rawValue + "-" + route.rawValue : rawValue
@@ -36,6 +37,9 @@ enum AdapterAction: String, CaseIterable {
     case .listen:
       return
         "Request listen-only mode for four seconds. No diagnostic requests. Electrical silence is unverified."
+    case .survey:
+      return
+        "Check VIN (22 F1 90) at each candidate address. Read faults (19 02 AF) only after a matching VIN. Includes ISO-TP flow control."
     case .uds:
       return
         "Read VIN (22 F1 90) at fixed JLR addresses. Request faults (19 02 AF) only after an L322 VIN matches the address width. Includes ISO-TP flow control."
@@ -54,7 +58,18 @@ enum AdapterAction: String, CaseIterable {
     }
     return detail
   }
-  func warning(_ route: CanRoute, serial: Bool = false) -> String {
+  func warning(_ route: CanRoute, serial: Bool = false, year: UInt16 = 0) -> String {
+    if self == .survey {
+      let candidates = surveyRoutes(year: year)
+      guard !candidates.isEmpty else { return "No two-bus scan for this model year." }
+      let addresses = ["hs0", "ms0"].map { bus in
+        let ids = candidates.filter { $0.source.hasPrefix(bus + " ") }.map(\.requestId)
+        return bus.uppercased() + "  " + ids.joined(separator: "  ")
+      }.joined(separator: "\n")
+      return (serial ? "USB serial" : "Direct USB") + " · \(year) L322. " + detail
+        + "\n\n" + addresses
+        + "\n\nIsolated test buses only. HS 500 kbit/s on 6/14, then MS 125 kbit/s on 3/11. This may start the firmware, wake modules and replace the open session. Close other tools. Hardware and routes are unverified."
+    }
     let path = selectable ? route : .hs11
     let addresses = self == .uds ? " " + jlrTargets(operation: operation(route)) + "." : ""
     return (serial && self != .bench ? "USB serial · " : "Direct USB · ") + details(serial)
@@ -116,6 +131,13 @@ struct Change: Identifiable {
   @Published var capture: Analysis?
   @Published var usb = "Scan to list USB hardware on this Mac."
   @Published var adapterActive = false
+  @Published var activeSurvey: SurveyControl?
+  @Published var surveyStep = 0
+  @Published var stopping = false
+  func stopSurvey() {
+    activeSurvey?.stop()
+    stopping = true
+  }
   @Published var unsavedLog: String?
   enum LibraryTab { case faults, pinpoints, measurements }
   @Published var libraryTab = LibraryTab.faults
@@ -221,6 +243,7 @@ struct Change: Identifiable {
     }
   }
   func tick() {
+    if let control = activeSurvey { surveyStep = Int(control.progress()) }
     let row = sim.step()
     if page == .signals || recording {
       points.append(row)
@@ -294,17 +317,29 @@ struct Change: Identifiable {
   func runAdapter(_ action: AdapterAction, route: CanRoute, serial: Bool) {
     guard !busy && (!action.usesCAN || unsavedLog == nil) else { return }
     busy = true
+    let year = profile.year
+    let engine = profile.engine
+    let survey = action == .survey ? SurveyControl() : nil
+    activeSurvey = survey
+    surveyStep = 0
+    stopping = false
     adapterActive = true
     usb = action.label + "…"
     Task {
       defer {
         busy = false
         adapterActive = false
+        activeSurvey = nil
       }
       let (report, log) = await Task.detached {
         let header = [action.label, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104")]
         if action == .bench {
           return ((header + [mongooseBench(confirmed: true)]).joined(separator: "\n"), "")
+        }
+        if let survey {
+          let result = surveyCapture(
+            year: year, engine: engine, serial: serial, confirmed: true, control: survey)
+          return ((header + [result.note]).joined(separator: "\n"), result.log)
         }
         let result = jlrCapture(
           operation: (serial ? "cdc-" : "") + action.operation(route), confirmed: true)
@@ -370,10 +405,28 @@ struct Change: Identifiable {
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
+        + a.udsSources.map { $0.source + "  " + $0.evidence }
         + a.packets.map { packet in
           let hex = packet.bytes.map { String(format: "%02X", $0) }.joined()
           return
             "\(packet.time)  \(packet.source)  \(hex)  \(packet.description ?? "Uninterpreted")"
         }).joined(separator: "\n"), "Decoded.txt")
+  }
+}
+
+extension UdsSource {
+  var evidence: String {
+    var parts = [String]()
+    if let moduleCandidate { parts.append(moduleCandidate + " candidate") }
+    if vinReply { parts.append("VIN reply") }
+    if let count = lastRecordCount, let mask = statusAvailability {
+      parts.append(
+        "Last fault reply · \(count) " + (count == 1 ? "record" : "records")
+          + String(format: " · status mask %02X", mask))
+    } else {
+      parts.append("No decoded fault reply")
+    }
+    if let lastNegative { parts.append("Last negative · " + lastNegative) }
+    return parts.joined(separator: "   /   ")
   }
 }

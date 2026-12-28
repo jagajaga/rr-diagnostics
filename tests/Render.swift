@@ -52,10 +52,20 @@ import SwiftUI
     s.selectedSource = "can0 7E8"
     s.usb = usbInventory()
     s.vin = "SALLMAM738A123456"
+    let survey = try String(contentsOfFile: "tests/survey.log", encoding: .utf8)
+    for year: UInt16 in [2008, 2012] {
+      let warning = AdapterAction.survey.warning(.hs11, serial: true, year: year)
+      precondition(
+        warning.contains("6/14") && warning.contains("3/11") && warning.contains("USB serial"))
+      for t in surveyRoutes(year: year) { precondition(warning.contains(t.requestId)) }
+    }
+    precondition(surveyRoutes(year: 2006).isEmpty)
+    precondition(AdapterAction.survey.usesCAN && !AdapterAction.survey.selectable)
     for w in [960, 1380] {
       for (idx, p)
         in (Page.allCases + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
+          .adapter, .reader, .adapter,
         ])
         .enumerated()
       {
@@ -115,9 +125,25 @@ import SwiftUI
           }
         }
         if p == .reader { s.query = "P132B" }
+        if idx == 18 {
+          s.adopt(analyze(log: survey), rawMode: false, log: survey, synthetic: true)
+          let rows = s.capture!.udsSources
+          precondition(rows.count == 4 && rows.contains { $0.evidence.contains("0 records") })
+          precondition(
+            rows.contains {
+              $0.evidence.contains("No decoded fault reply") && $0.evidence.contains("NRC 31")
+            })
+        }
+        if idx == 19 {
+          s.activeSurvey = SurveyControl()
+          s.surveyStep = 9
+          s.adapterActive = true
+          s.busy = true
+        }
         let host = NSHostingView(
           rootView: Desk(
-            s: s, action: idx >= 10 ? .uds : demo ? .scan : .bench,
+            s: s,
+            action: idx == 17 || idx == 19 ? .survey : idx >= 10 ? .uds : demo ? .scan : .bench,
             route: idx == 11 ? .ms11 : .hs29, serial: idx == 11
           ).frame(width: CGFloat(w), height: 720)
             .environment(
@@ -132,6 +158,11 @@ import SwiftUI
         host.layoutSubtreeIfNeeded()
         let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
         host.cacheDisplay(in: host.bounds, to: rep)
+        if idx == 19 {
+          s.activeSurvey = nil
+          s.adapterActive = false
+          s.busy = false
+        }
         print(w, idx, host.bounds, rep.pixelsWide)
         precondition(Int(host.bounds.width) == w)
         try rep.representation(using: .png, properties: [:])!.write(

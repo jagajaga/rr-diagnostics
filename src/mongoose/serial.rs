@@ -69,6 +69,11 @@ pub(super) fn run(mode: Mode) -> Result<(String, String), String> {
 }
 
 #[cfg(test)]
+pub(crate) fn serial_survey_test(port: TTYPort, mode: Mode) -> (String, String) {
+    exchange(&mut Cdc(port), mode)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn port(name: &str, pid: u16) -> SerialPortInfo {

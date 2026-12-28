@@ -1,10 +1,13 @@
 mod ds2;
+mod uds;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 use std::collections::{BTreeSet, HashMap};
+pub use uds::UdsSource;
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
     pub packets: Vec<Packet>,
+    pub uds_sources: Vec<UdsSource>,
     pub faults: Vec<Fault>,
     pub truncated: bool,
     pub responders: Vec<String>,
@@ -416,6 +419,9 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     }
     out.damaged += pending.len() as u32;
     out.responders = sources.into_iter().collect();
+    if !raw {
+        out.uds_sources = uds::summarize(&out);
+    }
     out
 }
 

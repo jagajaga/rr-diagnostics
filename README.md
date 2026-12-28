@@ -2,7 +2,7 @@
 
 Native macOS capture reader, experimental MongoosePro JLR driver, MCP server and diagnostic simulator. GPL-3.0-only. The app starts with an empty session. The default reference and simulation profile is a 2008 3.6 TDV8. Select a different year and engine from the sidebar.
 
-**No physical adapter or L322 has been validated.** The USB and OBD test paths are experimental and intended for an isolated bench. No live manufacturer scan or ECU write path is available. All six module cards, telemetry, clearing, service, configuration, compressor and offset controls are synthetic. Do not use any simulated value as a maintenance specification.
+**No physical adapter or L322 has been validated.** The USB and OBD test paths are experimental and intended for an isolated bench. No live manufacturer scan has been validated. ECU writes are unavailable. All six module cards, telemetry, clearing, service, configuration, compressor and offset controls are synthetic. Do not use any simulated value as a maintenance specification.
 
 [Download the Apple Silicon build](https://github.com/jagajaga/rr-diagnostics/releases/latest) · [Connect an AI client](MCP.md) · [System coverage and sources](COVERAGE.md)
 
@@ -55,8 +55,11 @@ Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V1
 
 1. With the vehicle disconnected, choose **Read board identity** over **USB serial** if a matching macOS callout is listed, or **Direct USB** for the raw nusb path. The separate **USB self-check** is direct only. Save each output. A successful handshake establishes only USB communication.
 2. For qualified bench testing, use an independently monitored, isolated bus. HS uses 500 kbit/s on pins 6/14 and MS uses 125 kbit/s on 3/11. The app checks board type 5 and firmware 1.1.16.0. **Record CAN traffic** requests listen mode for four seconds on the selected bus and width. Electrical silence is unverified. **Discover UDS responders** sends VIN requests to a limited list of candidate addresses. Only a recognized L322 VIN matching the address format permits a fault request to that responder. Review every destination before confirming.
-3. **Read OBD identity** requests supported PIDs and VIN. **Scan OBD responses** requests ECU names, stored, pending and permanent emissions codes, and single readings of coolant temperature, engine speed and vehicle speed. These operations transmit functional requests and enable automatic flow control. See [the exact requests and limits](TECHNICAL.md#bounded-can-sessions).
-4. **Save output** preserves adapter status and request results. If any frames were received, choose **View and save capture** and **Save CAN log**. Incomplete sessions may contain partial data. Check the output first. Save before quitting. Only a saved log can be shared through AI connection.
+3. **Scan both CAN buses** checks 20 candidate routes for 2007–09 or 16 for 2010–12. Select the matching year and engine first. Review the [address table and limitations](TECHNICAL.md#two-bus-survey). This checks HS first, then MS. Each fault request requires a matching VIN at that address. **Stop after request** preserves partial results. The model-year table excludes legacy and optical modules.
+4. **Read OBD identity** requests supported PIDs and VIN. **Scan OBD responses** requests ECU names, stored, pending and permanent emissions codes, and single readings of coolant temperature, engine speed and vehicle speed. These operations transmit functional requests and enable automatic flow control. See [the exact requests and limits](TECHNICAL.md#bounded-can-sessions).
+5. **Save output** preserves adapter status and request results. If any frames were received, choose **View and save capture** and **Save CAN log**. Incomplete sessions may contain partial data. Check the output first. Save before quitting. Only a saved log can be shared through AI connection.
+
+To inspect the expected display without a cable, open [the synthetic two-bus recording](tests/survey.log) in **Session → Open responses**. Each source shows available evidence, including the last valid UDS fault reply and last negative reply. A candidate module name is an address hint. Confirm identity independently.
 
 No reply is an unknown result. A zero count applies only to the responding address and service. These tests do not establish ECU compatibility or vehicle health.
 

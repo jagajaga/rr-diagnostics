@@ -111,7 +111,7 @@ struct Desk: View {
         }
       } label: {
         Text(s.title)
-      }.accessibilityLabel("Vehicle profile")
+      }.accessibilityLabel("Vehicle profile").disabled(s.adapterActive)
         .padding(.bottom, 17)
       ForEach(Page.allCases, id: \.self) { p in
         if p == .modules {
@@ -347,13 +347,16 @@ struct Desk: View {
         HStack {
           Text("Sources").font(.headline)
           Spacer()
-          TextField("Filter by interface or ID", text: $filter).frame(width: 210)
+          TextField("Interface, ID or module", text: $filter).frame(width: 210)
         }
+        let diagnostics = Dictionary(uniqueKeysWithValues: a.udsSources.map { ($0.source, $0) })
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
             ForEach(
               s.counts.keys.sorted().filter {
                 filter.isEmpty || $0.localizedCaseInsensitiveContains(filter)
+                  || diagnostics[$0]?.moduleCandidate?.localizedCaseInsensitiveContains(filter)
+                    == true
               }, id: \.self
             ) { id in
               Button {
@@ -361,7 +364,14 @@ struct Desk: View {
                 s.page = .explore
               } label: {
                 HStack {
-                  Text(id).font(.body.monospaced().bold())
+                  VStack(alignment: .leading, spacing: 5) {
+                    Text(id).font(.body.monospaced().bold())
+                    if let row = diagnostics[id] {
+                      Text(row.evidence).foregroundStyle(.secondary).font(.callout)
+                        .multilineTextAlignment(.leading).fixedSize(
+                          horizontal: false, vertical: true)
+                    }
+                  }
                   Spacer()
                   Text(s.counts[id] == 1 ? "1 packet" : "\(s.counts[id] ?? 0) packets")
                     .foregroundStyle(.secondary)
@@ -544,7 +554,8 @@ struct Desk: View {
     }
   }
   var adapter: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    let targets = action == .survey ? surveyRoutes(year: s.profile.year) : []
+    return VStack(alignment: .leading, spacing: 16) {
       HStack {
         Button("Scan USB") { s.scan() }
         TextField("Vendor:product ID", text: $device).frame(width: 145)
@@ -569,7 +580,8 @@ struct Desk: View {
             }.labelsHidden().pickerStyle(.segmented).frame(width: 198)
           }
           Button("Review and run…") { adapterConfirmation = true }
-            .disabled(action.usesCAN && s.unsavedLog != nil)
+            .disabled(
+              (action.usesCAN && s.unsavedLog != nil) || (action == .survey && targets.isEmpty))
           if s.adapterActive { ProgressView().controlSize(.small) }
         }.disabled(s.busy)
           .alert(action.label + "?", isPresented: $adapterConfirmation) {
@@ -578,7 +590,9 @@ struct Desk: View {
               s.runAdapter(action, route: route, serial: action != .bench && serial)
             }
           } message: {
-            Text(action.warning(route, serial: serial))
+            Text(
+              (action == .survey ? s.profile.engine + " · " : "")
+                + action.warning(route, serial: serial, year: s.profile.year))
           }
         if action.selectable {
           Picker("Network", selection: $route) {
@@ -587,7 +601,29 @@ struct Desk: View {
         }
         Text(action.details(serial)).foregroundStyle(.secondary).fixedSize(
           horizontal: false, vertical: true)
-        if action.usesCAN {
+        if action == .survey {
+          if targets.isEmpty {
+            Text("Two-bus scan available for 2007–12 only.").foregroundStyle(amber)
+          } else {
+            let hs = targets.filter { $0.source.hasPrefix("hs0 ") }.count
+            HStack {
+              Text(
+                String(s.profile.year) + "   ·   " + (s.profile.year < 2010 ? "29-bit" : "11-bit")
+              ).font(.headline)
+              Text("HS  \(hs)").tagText()
+              Text("MS  \(targets.count - hs)").tagText()
+              Spacer()
+              if s.activeSurvey != nil {
+                Text("\(s.surveyStep) of \(targets.count)").monospacedDigit()
+                Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }.disabled(
+                  s.stopping)
+              } else {
+                Text("Candidate addresses").foregroundStyle(.secondary)
+              }
+            }
+            Text("Isolated test buses only · HS on 6/14, then MS on 3/11").foregroundStyle(amber)
+          }
+        } else if action.usesCAN {
           Text("Isolated test bus only · " + (action.selectable ? route : .hs11).wiring)
             .foregroundStyle(amber)
         }

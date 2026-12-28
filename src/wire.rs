@@ -1,9 +1,11 @@
 //! MongoosePro JLR application framing. Evidence and limits in TECHNICAL.md.
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
 mod jlr;
+mod survey;
 pub(crate) use jlr::Bus;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
+pub use survey::{CandidateRoute, SurveyControl, survey_routes};
 
 const DEVICE: u16 = 1;
 const CAN: u16 = 0x0501;
@@ -18,11 +20,11 @@ pub(crate) trait Pipe {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
     fn receive(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String>;
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Identify,
     Listen(Bus),
     Discover(Bus),
+    Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
     Scan,
 }
@@ -89,8 +91,14 @@ impl<T: Pipe> Link<'_, T> {
             return Ok(());
         }
         match word(b, 4) {
-            10 if b.len() >= 20 && matches!(long(b, 12), 0x10b | 0x119) => {
-                return Err("Adapter reported data loss".into());
+            10 if b.len() >= 20
+                && matches!(long(b, 12), 0x101..=0x105 | 0x10b..=0x10d | 0x110..=0x115 | 0x118..=0x119 | 0x123 | 0x20a) =>
+            {
+                return Err(format!(
+                    "Adapter indicated failure {:04X} · sequence {}",
+                    long(b, 12),
+                    word(b, 6)
+                ));
             }
             10 if b.len() >= 20 && long(b, 12) == 0x106 && word(b, 6) == self.seq => {
                 self.tx_done = true
@@ -211,7 +219,7 @@ impl<T: Pipe> Link<'_, T> {
             (fw >> 8) & 255,
             fw & 255
         );
-        if mode == Mode::Identify {
+        if matches!(mode, Mode::Identify) {
             return Ok(format!("{info}. No CAN channel opened."));
         }
         if kind != 5 || fw != 0x01011000 || !matches!(state, 1 | 2) {
@@ -232,6 +240,7 @@ impl<T: Pipe> Link<'_, T> {
         match mode {
             Mode::Listen(bus) => self.open_raw(bus, true)?,
             Mode::Discover(bus) => self.open_raw(bus, false)?,
+            Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,
             Mode::Identify => unreachable!(),
             Mode::Obd | Mode::Scan => {
                 self.channel = Some(ISO);
@@ -243,7 +252,7 @@ impl<T: Pipe> Link<'_, T> {
                         2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe8, 0, 0, 0, 7, 0xe0, 0,
                     ],
                 )?;
-                if mode == Mode::Scan {
+                if matches!(mode, Mode::Scan) {
                     self.add_filter(
                         ISO,
                         &[
@@ -371,11 +380,12 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
         discovering: false,
         inbox: jlr::Inbox::default(),
     };
+    let identity_only = matches!(mode, Mode::Identify);
     let mut note = link
         .run(mode)
         .unwrap_or_else(|e| format!("Incomplete session · {e}"));
     let failures = link.close();
-    if mode != Mode::Identify {
+    if !identity_only {
         write!(note, " · {} received frames", link.count).unwrap();
     }
     if !failures.is_empty() {
@@ -419,13 +429,14 @@ mod tests {
         stage: u8,
         id: u32,
         vin: Vec<u8>,
+        stop_after_vin: Option<std::sync::Arc<SurveyControl>>,
     }
     impl Pipe for Fake {
         fn send(&mut self, b: &[u8]) -> Result<(), String> {
             let op = word(b, 8);
             self.ops.push(op);
             self.requests.push(b.to_vec());
-            if self.fail_at == op {
+            if self.fail_at == op || (op == 7 && self.fault == "hs close") {
                 return Err("offline".into());
             }
             let mut r = match op {
@@ -443,7 +454,7 @@ mod tests {
                 0x0c => {
                     let mut r =
                         hex("1c00fa51000001000c8006000000000000000000e80300000300000000000000");
-                    if !self.power_lost {
+                    if !self.power_lost && !(self.fault == "power loss" && self.reads.len() >= 2) {
                         r[28..32].copy_from_slice(&12000u32.to_le_bytes())
                     }
                     r
@@ -550,16 +561,20 @@ mod tests {
             let mut done = hex("1400f251000001060a000b0001000000060100001c0a5c00");
             done[6..8].copy_from_slice(&b[4..6]);
             done[10..12].copy_from_slice(&b[10..12]);
+            if self.fault == "status" {
+                done[16] = 5
+            }
             r.extend(done);
             let respond =
                 |r: &mut Vec<u8>, bytes: &[u8]| r.extend(Self::incoming(node, self.id, bytes));
             match &b[32..] {
                 [3, 0x22, 0xf1, 0x90, 0, 0, 0, 0] => {
-                    if self.fault == "negative" {
+                    if self.fault == "negative" || (self.fault == "mixed" && self.id == 0x18daf12a)
+                    {
                         respond(r, &[3, 0x7f, 0x22, 0x31]);
                         return;
                     }
-                    if self.fault == "silent" {
+                    if self.fault == "silent" || (self.fault == "mixed" && self.id == 0x18daf119) {
                         return;
                     }
                     if self.fault == "pending" {
@@ -577,7 +592,9 @@ mod tests {
                     if self.fault == "other" {
                         self.vin[0] = b'X'
                     }
-                    if self.fault == "changed" && self.reads.len() > 1 {
+                    if (self.fault == "changed" && self.reads.len() > 1)
+                        || (self.fault == "changed bus" && node == MS)
+                    {
                         self.vin[16] = b'7'
                     }
                     let mut frame = vec![0x10, 20, 0x62, 0xf1, 0x90];
@@ -593,8 +610,19 @@ mod tests {
                     part[1..].copy_from_slice(&self.vin[10..17]);
                     respond(r, &part);
                     self.stage = 2;
+                    if let Some(control) = &self.stop_after_vin {
+                        control.stop();
+                    }
                 }
                 [3, 0x19, 2, 0xaf, 0, 0, 0, 0] if self.stage == 2 => {
+                    if self.fault == "mixed" && self.id == 0x18daf12b {
+                        respond(r, &[3, 0x59, 2, 0xaf]);
+                        return;
+                    }
+                    if self.fault == "mixed" && self.id == 0x18daf180 {
+                        respond(r, &[3, 0x7f, 0x19, 0x31]);
+                        return;
+                    }
                     respond(r, &[0x10, 11, 0x59, 2, 0x7f, 0x9a, 0x85, 0x96]);
                     self.stage = 3;
                 }
@@ -712,6 +740,223 @@ mod tests {
                 f.ops.iter().filter(|o| **o == 14).count()
             );
         }
+    }
+    #[test]
+    fn survey_both_networks() {
+        for (year, hs, ms) in [
+            (
+                2008,
+                &[
+                    0x2a, 0x10, 0x18, 0x19, 0x1a, 0x1c, 0x20, 0x2b, 0x32, 0x58, 0x5a, 0x60, 0x70,
+                ][..],
+                &[0x80, 0x6d, 0x99, 0x9c, 0xba, 0xc0, 0xda][..],
+            ),
+            (
+                2010,
+                &[
+                    0x756, 0x7e0, 0x720, 0x737, 0x760, 0x761, 0x765, 0x792, 0x795, 0x7d3, 0x7e1,
+                ][..],
+                &[0x727, 0x705, 0x766, 0x776, 0x785][..],
+            ),
+        ] {
+            let mut f = Fake::default();
+            let (note, log) = exchange(
+                &mut f,
+                Mode::Survey(
+                    year,
+                    if year < 2010 { "3.6 TDV8" } else { "5.0 V8 SC" }.into(),
+                    Default::default(),
+                ),
+            );
+            let count = hs.len() + ms.len();
+            assert!(
+                note.contains(&format!("{count} VIN matches · {count} fault replies")),
+                "{note}"
+            );
+            assert!(note.ends_with("Other responses unknown.\n"));
+            let channels = f
+                .requests
+                .iter()
+                .filter(|r| matches!(word(r, 8), 6 | 7))
+                .map(|r| (word(r, 4), word(r, 8)))
+                .collect::<Vec<_>>();
+            assert_eq!(channels, [(CAN, 6), (CAN, 7), (MS, 6), (MS, 7)]);
+            assert_eq!(f.ops.last(), Some(&5));
+            let sent = f
+                .requests
+                .iter()
+                .filter(|r| word(r, 8) == 8)
+                .collect::<Vec<_>>();
+            assert_eq!(sent.len(), count * 4);
+            for (i, &id) in hs.iter().chain(ms).enumerate() {
+                let request = if year < 2010 {
+                    0x18da00f1u32 | (id << 8)
+                } else {
+                    id
+                };
+                for (j, &payload) in [
+                    "0322f19000000000",
+                    "3000000000000000",
+                    "031902af00000000",
+                    "3000000000000000",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let b = sent[4 * i + j];
+                    assert_eq!(word(b, 4), if i < hs.len() { CAN } else { MS });
+                    assert_eq!(b[28..32], request.to_be_bytes());
+                    assert_eq!(b[32..], hex(payload));
+                }
+            }
+            let a = crate::analyze(log);
+            assert_eq!(a.faults.len(), 2 * count);
+            assert_eq!(a.damaged, 0);
+            assert_eq!(a.responders.len(), count);
+        }
+    }
+
+    #[test]
+    fn survey_requires_identity_and_clean_channel_switch() {
+        for (fault, year, vin_requests, fault_requests, opened, why) in [
+            ("silent", 2008, 2, 0, 1, "Remaining routes skipped"),
+            ("negative", 2010, 2, 0, 1, "Remaining routes skipped"),
+            ("other", 2008, 1, 0, 1, "Unknown VIN"),
+            ("", 2007, 1, 0, 1, "wrong model year"),
+            ("changed", 2008, 2, 1, 1, "Conflicting VIN"),
+            ("changed bus", 2008, 14, 13, 2, "Conflicting VIN"),
+            ("power loss", 2008, 1, 0, 1, "Missing vehicle power"),
+            ("status", 2008, 1, 0, 1, "0105"),
+            ("hs close", 2010, 11, 11, 1, "MS skipped"),
+            ("sequence", 2008, 1, 0, 1, "Unexpected ISO-TP sequence"),
+        ] {
+            let mut f = Fake {
+                fault,
+                ..Default::default()
+            };
+            let (note, _) = exchange(
+                &mut f,
+                Mode::Survey(
+                    year,
+                    if year < 2010 { "3.6 TDV8" } else { "5.0 V8 SC" }.into(),
+                    Default::default(),
+                ),
+            );
+            assert!(
+                note.contains("Incomplete") && note.contains(why),
+                "{fault} {note}"
+            );
+            assert_eq!(
+                f.reads.iter().filter(|q| q[1] == 0x22).count(),
+                vin_requests,
+                "{fault}"
+            );
+            assert_eq!(
+                f.reads.iter().filter(|q| q[1] == 0x19).count(),
+                fault_requests,
+                "{fault}"
+            );
+            assert_eq!(f.ops.iter().filter(|o| **o == 6).count(), opened);
+            assert_eq!(f.ops.last(), Some(&5));
+            assert_eq!(
+                f.ops.iter().filter(|o| **o == 13).count(),
+                f.ops.iter().filter(|o| **o == 14).count()
+            );
+        }
+    }
+    #[test]
+    fn survey_stop_before_next_request() {
+        let control = std::sync::Arc::new(SurveyControl::default());
+        let mut f = Fake {
+            stop_after_vin: Some(control.clone()),
+            ..Default::default()
+        };
+        let (note, log) = exchange(
+            &mut f,
+            Mode::Survey(2008, "3.6 TDV8".into(), control.clone()),
+        );
+        assert!(note.contains("Stopped by operator"));
+        assert_eq!(f.reads.len(), 2);
+        assert!(f.ops.ends_with(&[14, 7, 5]));
+        assert_eq!(crate::analyze(log).vins.len(), 1);
+        assert_eq!(control.progress(), 1);
+    }
+    #[test]
+    fn survey_wrong_engine() {
+        let mut f = Fake::default();
+        let (note, _) = exchange(
+            &mut f,
+            Mode::Survey(2008, "4.4 V8 AJ".into(), Default::default()),
+        );
+        assert!(note.contains("engine mismatch"));
+        assert_eq!(f.reads.len(), 2);
+        assert!(f.ops.ends_with(&[14, 7, 5]));
+    }
+    #[test]
+    fn survey_serial_stream() {
+        use serialport::{SerialPort, TTYPort};
+        use std::io::{Read, Write};
+        let (mut peer, host) = TTYPort::pair().unwrap();
+        peer.set_timeout(Duration::from_secs(3)).unwrap();
+        let other = std::thread::spawn(move || {
+            let mut f = Fake::default();
+            for _ in 0..300 {
+                let mut header = [0; 4];
+                peer.read_exact(&mut header).unwrap();
+                let n = word(&header, 0);
+                assert!((12..=48).contains(&n));
+                assert_eq!(word(&header, 2), n ^ 0x51e6);
+                let mut b = header.to_vec();
+                b.resize(4 + usize::from(n), 0);
+                peer.read_exact(&mut b[4..]).unwrap();
+                f.send(&b).unwrap();
+                for chunk in f.queue.drain(..) {
+                    peer.write_all(&chunk).unwrap()
+                }
+                if word(&b, 8) == 5 {
+                    break;
+                }
+            }
+            assert_eq!(f.ops[0], 0x109);
+            assert_eq!(f.ops.last(), Some(&5));
+            assert_eq!(f.reads.len(), 80);
+            peer
+        });
+        let (note, log) = crate::mongoose::serial_survey_test(
+            host,
+            Mode::Survey(2008, "3.6 TDV8".into(), Default::default()),
+        );
+        drop(other.join().unwrap());
+        assert!(note.contains("20 VIN matches · 20 fault replies"), "{note}");
+        let a = crate::analyze(log);
+        assert_eq!(a.uds_sources.len(), 20);
+        assert!(
+            a.uds_sources
+                .iter()
+                .all(|r| r.last_record_count == Some(2) && r.module_candidate.is_some())
+        );
+    }
+    #[test]
+    fn survey_mixed_results() {
+        let mut f = Fake {
+            fault: "mixed",
+            ..Default::default()
+        };
+        let (note, log) = exchange(
+            &mut f,
+            Mode::Survey(2008, "3.6 TDV8".into(), Default::default()),
+        );
+        assert!(
+            note.contains("20 candidates · 18 VIN matches · 17 fault replies · 32 records"),
+            "{note}"
+        );
+        assert!(note.contains("No response in window"));
+        assert!(note.contains("Negative response 31"));
+        assert!(note.contains("0 UDS records"));
+        let a = crate::analyze(log);
+        assert_eq!(a.faults.len(), 32);
+        assert_eq!(a.responders.len(), 19);
+        assert_eq!(a.damaged, 0);
     }
     #[test]
     fn reference_bytes() {

@@ -101,10 +101,55 @@ try:
     assert 'control performance' in call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B')
     assert json.loads(call('diagnose_session'))['responder_count']==3
     assert json.loads(call('diagnose_session'))['obd_last_reported_counts']=={'can0 7E8':{'stored':1}}
+    scan = Path('tests/survey.log').read_text()
+    report = json.loads(call('analyze_capture',log=scan))
+    replies = {r['source']:r for r in report['uds_sources']}
+    assert report['uds_source_count']==4 and len(report['route_candidates'])==20
+    assert replies['hs0 18DAF110']['module_candidate']=='PCM'
+    assert replies['hs0 18DAF12B']['last_record_count']==0
+    assert replies['ms0 18DAF180']['last_record_count'] is None
+    assert replies['ms0 18DAF180']['last_negative']=='19 · NRC 31'
+    assert replies['hs0 18DAF118']['module_candidate'] is None
+    mixed = json.loads(call('analyze_capture',log=scan+fixture.read_text()))
+    assert not mixed['route_candidates'] and all(r['module_candidate'] is None for r in mixed['uds_sources'])
+    if index:
+        both = json.loads(call('analyze_capture',log=scan+'(0.13) hs0 18DAF12B#075902AF132B2209'))
+        assert [x['source'] for x in both['sdd_candidates']]==['hs0 18DAF110','hs0 18DAF12B']
+    print("UDS uncertainty, route selection and per-source results passed")
     assert 'C1A20' in call('read_events',offset=0)
     assert 'P0401' in call('analyze_capture',log=fixture.read_text())
     legacy=json.loads(call('analyze_capture',log='(0.5) ds2 4304A0E7'))
     assert legacy['candidate_ids']==['DS2 43'] and legacy['fault_count']==0 and not legacy['obd_last_reported_counts']
+    if os.getenv('RR_D4_SESSION'):
+        # Public Discovery 4 read replies only. CAN segmentation and timing are synthetic.
+        external = json.loads(Path(os.environ['RR_D4_SESSION']).read_text())
+        assert external['metadata']['vehicle_program']=='L319'
+        checked = empty = records = 0
+        for e in external['exchanges']:
+            if e['kind']!='read_fault_codes' or not e['response']:
+                continue
+            assert e['request']=='19 02 AF' and e['response'].startswith('59 02 ')
+            data = bytes.fromhex(e['response'])
+            if len(data)<=7:
+                frames = [bytes([len(data)])+data]
+            else:
+                frames = [(0x1000+len(data)).to_bytes(2,'big')+data[:6]]
+                for i in range(6,len(data),7):
+                    frames.append(bytes([0x20+len(frames)%16])+data[i:i+7])
+            source = {'hs-can':'hs0','ms-can':'ms0'}[e['route']] + ' ' + e['response_id'][2:]
+            log = ''.join(f'({i/100:.3f}) {source}#{b.hex()}\n' for i,b in enumerate(frames))
+            decoded = json.loads(call('analyze_capture',log=log))
+            assert decoded['malformed']==0 and decoded['route_candidates']==[]
+            row, = decoded['uds_sources']
+            assert row['source']==source and row['module_candidate'] is None
+            assert row['status_availability']==data[2] and row['last_record_count']==len(e['fault_codes'])
+            assert [(f['code'],f['status']) for f in decoded['faults']]==[
+                (c['code']+'-'+c['failure_type'],int(c['status'],16)) for c in e['fault_codes']]
+            checked += 1
+            empty += int(not e['fault_codes'])
+            records += len(e['fault_codes'])
+        assert (checked,empty,records)==(30,23,10)
+        print('Discovery 4 response payloads passed, including 23 explicit empty results')
     if os.getenv('RR_DS2_FIXTURES'):
         for name, count in [('ident',1),('dtc',2)]:
             data=(Path(os.environ['RR_DS2_FIXTURES']) / f'car-koeo-{name}.jsonl').read_text()

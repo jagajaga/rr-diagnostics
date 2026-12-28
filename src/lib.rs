@@ -3,8 +3,9 @@ pub use sdd::*;
 mod mongoose;
 mod wire;
 pub use mongoose::mongoose_bench;
-pub use mongoose::{VehicleCapture, jlr_capture, jlr_targets};
+pub use mongoose::{VehicleCapture, jlr_capture, jlr_targets, survey_capture};
 use nusb::MaybeFuture;
+pub use wire::{CandidateRoute, SurveyControl, survey_routes};
 mod advice;
 pub use advice::*;
 mod capture;
@@ -123,7 +124,7 @@ pub fn profiles() -> Vec<Profile> {
                 2005 => "Transition year · verify CAN and legacy modules by VIN",
                 2006 => "MY06 or MY07 · confirm module routing by VIN and build",
                 2007..=2009 => "Mixed networks · 500 and 125 kbit/s CAN · legacy modules possible",
-                _ => "Late architecture · CAN capture only · verify equipment by VIN",
+                _ => "Late architecture · 11-bit CAN diagnostics · verify equipment by VIN",
             };
             list.push(Profile {
                 year,

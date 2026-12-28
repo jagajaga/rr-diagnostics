@@ -55,6 +55,20 @@ import SwiftUI
       else { exit(1) }
       print("SDD · packaged pinpoint references verified")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_SURVEY_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let scan = analyze(log: log)
+      guard scan.udsSources.count == 4,
+        scan.udsSources.contains(where: { $0.moduleCandidate == "RLM" && $0.lastRecordCount == 0 }),
+        surveyRoutes(year: 2008).count == 20,
+        surveyCapture(
+          year: 2008, engine: "3.6 TDV8", serial: true, confirmed: false, control: SurveyControl()
+        ).log.isEmpty
+      else { exit(1) }
+      session.adopt(scan, rawMode: false, log: log, synthetic: true)
+      session.page = .reader
+      print("UDS · packaged two-bus example verified")
+    }
     for width in [960, 1380] {
       let host = NSHostingView(rootView: Desk(s: session).frame(width: CGFloat(width), height: 720))
       let window = NSWindow(

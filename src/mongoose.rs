@@ -1,6 +1,8 @@
 //! MongoosePro JLR USB transport.
 //! Reference: wheelerlaw/mongoosepro-arm64 dtmonpro.c at 8eddee5.
 mod serial;
+#[cfg(test)]
+pub(crate) use serial::serial_survey_test;
 pub(crate) fn serial_status() -> String {
     serial::path()
         .map(|name| format!("USB serial available · {name}"))
@@ -258,10 +260,44 @@ pub fn jlr_capture(operation: String, confirmed: bool) -> VehicleCapture {
     let Some(mode) = operation_mode(serial.unwrap_or(&operation)) else {
         return reject("Unsupported operation");
     };
+    capture(mode, serial.is_some())
+}
+#[uniffi::export]
+pub fn survey_capture(
+    year: u16,
+    engine: String,
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    let reject = |message: &str| VehicleCapture {
+        note: message.to_owned(),
+        log: String::new(),
+    };
+    if !confirmed {
+        return reject("Explicit operator confirmation required");
+    }
+    if !(2007..=2012).contains(&year)
+        || !crate::profiles()
+            .iter()
+            .any(|p| p.year == year && p.engine == engine)
+    {
+        return reject("No CAN survey for this model year");
+    }
+    if control.check().is_err() {
+        return reject("Stopped by operator");
+    }
+    capture(Mode::Survey(year, engine, control), serial)
+}
+fn capture(mode: Mode, serial: bool) -> VehicleCapture {
+    let reject = |message: &str| VehicleCapture {
+        note: message.to_owned(),
+        log: String::new(),
+    };
     let Ok(_lock) = ACTIVE.try_lock() else {
         return reject("Another session is active");
     };
-    match if serial.is_some() {
+    match if serial {
         serial::run(mode)
     } else {
         probe(Some(mode))
