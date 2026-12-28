@@ -200,7 +200,7 @@ struct ConnectionView: View {
                 : "No capture will be attached to this setup."
             ).foregroundStyle(.secondary)
           } else {
-            Text("Optional · Open a capture in Session before connecting to include it.")
+            Text("Open a file or save a CAN log in Session before sharing it.")
               .foregroundStyle(.secondary)
           }
           HStack {

@@ -4,7 +4,7 @@
 
 [IDS/SDD training](https://www.jlridssddmongoose.com/index.php?attachment_id=28&dispatch=attachments.getfile) describes a vehicle communications interface, J2534 pass-through, diagnostic sessions, vehicle identity, DTC collection, symptoms and guided applications. [Working with SDD](https://www.jlridssddmongoose.com/index.php?attachment_id=48&dispatch=attachments.getfile) covers the session workflow. A J2534 API contract does not define the USB wire protocol or the OEM data behind applications. Clearing memory can destroy evidence used by a guided diagnostic session. Preserve a baseline first.
 
-RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records and a mutex-protected simulator object. The imported-data parser has no reference to simulator actions. Nothing in the application sends diagnostic requests. USB calls read device metadata. There is no SDD application runtime, guided diagnosis, programming, security access, CCF writer, real-time transport or verified OEM command database.
+RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records and a mutex-protected simulator object. The imported-data parser has no reference to simulator actions. USB inventory and descriptor inspection read metadata. The separate USB view can run a confirmed operation, including fixed OBD requests. MCP has no adapter operation. There is no SDD application runtime, guided diagnosis, programming, security access, CCF writer or verified OEM command database.
 
 ## Vehicle selection
 
@@ -36,9 +36,9 @@ Use UTF-8 logs up to 8 MiB. The reader processes at most 100,000 lines. In respo
 (0.070) kwp 85F1105801C14008E8
 ```
 
-Classic CAN uses 3 or 8 hex ID digits, normal addressing and at most eight bytes. Each interface and identifier has separate ISO-TP reassembly with sequence rollover, a one-second gap limit and a 256-stream cap. No flow control is generated. The input must already contain the responses. Extended addressing and CAN FD are unsupported. K-line input uses a physical-address ISO 14230 header, optional explicit length and additive checksum.
+Classic CAN uses 3 or 8 hex ID digits, normal addressing and at most eight bytes. Each interface and identifier has separate ISO-TP reassembly with sequence rollover, a one-second gap limit and a 256-stream cap. The file reader generates no flow control. The input must already contain the responses. Extended addressing and CAN FD are unsupported. K-line input uses a physical-address ISO 14230 header, optional explicit length and additive checksum.
 
-Recognized candidates include OBD VIN and UDS F190, OBD PIDs 05/0B/0C/0D/10/42, count-prefixed OBD stored/pending/permanent DTCs, KWP 58 count and three-byte records, UDS 59 02 status mask and four-byte records, and negative responses. SAE-style decoding assumes a compatible DTC format. Status bytes appear in brackets. No request matching, format negotiation or VIN authenticity checks occur. Unknown records, partial messages and disconnected streams cannot prove an ECU is healthy.
+Recognized candidates include OBD VIN, ECU name and UDS F190, OBD PIDs 00/05/0B/0C/0D/10/42, count-prefixed OBD stored/pending/permanent DTCs, KWP 58 count and three-byte records, UDS 59 02 status mask and four-byte records, and negative responses. SAE-style decoding assumes a compatible DTC format. Status bytes appear in brackets. No request matching, format negotiation or VIN authenticity checks occur. Unknown records, partial messages and disconnected streams cannot prove an ECU is healthy.
 
 ## Component review
 
@@ -47,6 +47,28 @@ Recognized candidates include OBD VIN and UDS F190, OBD PIDs 05/0B/0C/0D/10/42, 
 - [GenericDiagnosticTool](https://github.com/jakka351/GenericDiagnosticTool) describes a general J2534 tool. The requested repository returned 404 during clone and API retrieval. No code from it was used.
 - [nusb](https://github.com/kevinmehall/nusb) 0.2.11 provides macOS enumeration and descriptor access. Opening a selected device to inspect configurations does not claim an interface or change its configuration.
 - [libj2534_mongoose](https://github.com/roffe/libj2534_mongoose/tree/7900d3a9b6b5b5a5423e72507a1850512f52fdd3) targets MongoosePro GM II 18e1:0107 using USB CDC-ACM. bench/gm contains the C driver, header and fake-port test. On the build Mac a second PTY open succeeded despite TIOCEXCL. The Darwin patch adds flock and tests contention between cooperating clients. Other clients can still ignore it. The bench tests cover virtual CAN paths, ISO-TP and disconnect handling. This is no evidence for JLR firmware or physical bus routing.
+
+## MongoosePro JLR transport evidence
+
+The [independent ARM64 driver](https://github.com/wheelerlaw/mongoosepro-arm64/blob/8eddee59786183654def80b04ded1bcbe4daf3a5/dtmonpro.c) and [device definition](https://github.com/wheelerlaw/mongoosepro-arm64/blob/8eddee59786183654def80b04ded1bcbe4daf3a5/dtmonpro.inf) describe 18E1:0104. They rely on a separate vendor library for pass-through commands. The [older JLR listing](https://www.drivermax.com/Mongoose-JLR-SAE-J2534-USB-OBD-II-Interface-Drew-Technologies-Inc_USB-VID-18E1-PID-0022-01_02_12-2010-09-15-3286020-driver.htm) associates 18E1:0022 with a different generation. These IDs are identification clues, not firmware attestations.
+
+The native Rust test in src/mongoose.rs requires exactly one 18E1:0104 device and one bulk endpoint per direction plus an interrupt input. It claims the relevant interfaces without detaching kernel drivers, sends vendor request DB with value 1, tries a bounded interrupt read and attempts closure with value 0 even after an open error. The interrupt byte remains uninterpreted. The test does not send bulk data, select a vehicle network or issue diagnostic commands. The MCP server cannot start this operation. Fake-device tests cover unexpected descriptors, missing confirmation, failed opening, interrupt timeout and failed close. The real device remains untested.
+
+## Bounded CAN sessions
+
+The independent Rust transport in src/wire.rs uses field layouts and observations from dgcarr’s [MongoosePro JLR Linux project](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver), including its [protocol notes](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/PROTOCOL.md), [validation report](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/docs/VALIDATION.md) and [capture collection](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/tree/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures). The E1 and E2 USBPcap records are from a 2017 Volvo XC60, not a Range Rover. The project is LGPL-2.1-or-later. No vendor library or firmware is included. The test replays selected packet bytes, including an upstream-redacted E2 payload, through a simulated USB peer. Its control replies, packet splitting, fault data and timings are simulated. The redacted identifier contains an invalid VIN character and must remain undecoded.
+
+The active layout must expose bulk OUT 01 and IN 82 on the same interface plus interrupt IN 83. The application uses nusb and does not detach a kernel driver. macOS may refuse a claim. Board identification sends echo and board-info requests. The CAN operations require a type 5 board reporting firmware 1.1.16.0. In bootloader state the app requests a jump to installed firmware. It opens the device, rereads identity and checks for a nonzero connector power indication. This is not a voltage safety assessment. It then requests 500 kbit/s on pins 6 and 14. All operations are operator initiated. No imported bytes can be transmitted.
+
+| Operation | Requested traffic | Capture |
+| --- | --- | --- |
+| Record HS-CAN | Channel 0501 and wildcard pass filter. No host CAN data request. Bus ACK possible. | Four seconds, at most 50,000 classic 11-bit data frames |
+| Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
+| Scan OBD responses | Same channel and destination, 09 0A, 03, 07, 0A, 01 05, 01 0C, 01 0D | 7E8 and 7E9, flow control on 7E0 and 7E1 |
+
+See the [H3 read log](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-script-h3-20260919T081902Z-per-id-fix.txt) for the name and fault requests. The validation report covers the three live PIDs in a separate raw CAN test. The combined sequence here has only run against software. Request transmission requires a matching 0106 indication. Queue acceptance alone is insufficient. The journal counts a decoded matching service and PID in the 1.3 second window as an answer. Delayed or unrelated replies can still be misattributed. No physical ECU identity follows from a CAN ID. The app checks connector power between requests, attempts to remove installed filters and close the channel and device on error, and preserves partial results. A failed cleanup leaves state uncertain. Stop testing and isolate the adapter.
+
+The CAN log uses device timestamps in microseconds and omits USB metadata, sent requests and adapter indications. Preserve the separate output alongside the log. Device timer rollover, unsupported responses and incomplete multi-frame records limit interpretation. The log does not attest to its source. MS-CAN, K-line electrical initialization and manufacturer procedures are unvalidated and unavailable through this driver.
 
 ## Hardware evidence needed
 

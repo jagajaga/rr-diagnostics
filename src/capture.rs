@@ -86,6 +86,20 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
             }
             Some(format!("VIN {v}"))
         }
+        [0x49, 10, 1, name @ ..]
+            if name.len() == 20
+                && name
+                    .iter()
+                    .all(|c| *c == 0 || c.is_ascii_graphic() || *c == 32) =>
+        {
+            let label = std::str::from_utf8(name)
+                .ok()?
+                .trim_end_matches(['\0', ' ']);
+            (!label.is_empty() && !label.contains('\0')).then(|| format!("OBD ECU name · {label}"))
+        }
+        [0x41, 0, a, b, c, d] => Some(format!(
+            "OBD PID 01–20 support mask {a:02X}{b:02X}{c:02X}{d:02X}"
+        )),
         [0x41, data @ ..] => {
             let (signal, value) = pid(data)?;
             out.samples.push(Reading {

@@ -45,6 +45,7 @@ try:
     assert json.loads(call('identify_vehicle',vin='SALLMAM738A123456'))['candidate']['year']==2008
     assert 'control performance' in call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B')
     assert json.loads(call('diagnose_session'))['responder_count']==3
+    assert json.loads(call('diagnose_session'))['obd_last_reported_counts']=={'can0 7E8':{'stored':1}}
     assert 'C1A20' in call('read_events',offset=0)
     assert 'P0401' in call('analyze_capture',log=fixture.read_text())
     assert 'P0401' in call('compare_scans',before=fixture.read_text(),after='(1) can0 7E8#024300')

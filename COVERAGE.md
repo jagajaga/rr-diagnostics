@@ -7,9 +7,9 @@ The target vehicle is a 2008 Range Rover L322 3.6 TDV8. There is no physical ECU
 | System | Working today | Missing for a real diagnosis or change |
 | --- | --- | --- |
 | Identity | Two catalogue VIN layouts, 2002–12 model-year profiles | Actual build sheet, market variations, verified VIN request |
-| Mongoose | USB inventory, endpoint descriptors, offline comparison with GM II framing | Target hardware revision, firmware, USB transport, wiring and independently verified read-only traffic |
-| HS/MS CAN | Separate named interfaces in logs and virtual GM II bench checks | JLR channel selection, passive electrical validation and active ECU addressing |
-| ECM | Generic response parsing, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, freeze frames, live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
+| Mongoose | USB inventory, endpoint descriptors, experimental 18E1:0104 handshake and board check, USB message replay in tests | Target hardware revision, firmware, USB transport, wiring and independently verified read-only traffic |
+| HS/MS CAN | Separate log interfaces, experimental JLR 500 kbit/s capture on 6/14, virtual GM II tests | Physical verification, MS-CAN routing and manufacturer addressing |
+| ECM | Experimental two-address OBD reads on an isolated bench, generic response parsing, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, freeze frames, verified live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
 | Twin turbos | Related-model references, generic signal comparisons on supplied samples | Native actuator feedback, sweep, calibration, boost control, ECU tuning |
 | Suspension | Five bulletin references, simulated offsets and compressor | Real sensor values, operating conditions, calibration and rollback |
 | ABS/DSC, transmission, transfer case, gateway | Example cards and generic log analysis | Module discovery, actual-status interpretation, service routines and adaptations |

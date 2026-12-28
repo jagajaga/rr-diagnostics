@@ -1,3 +1,7 @@
+mod mongoose;
+mod wire;
+pub use mongoose::mongoose_bench;
+pub use mongoose::{VehicleCapture, jlr_capture};
 use nusb::MaybeFuture;
 mod advice;
 pub use advice::*;
@@ -17,13 +21,14 @@ pub fn usb_inventory() -> String {
     let mut lines = Vec::new();
     for d in devices {
         lines.push(format!(
-            "{:04X}:{:04X}   revision {:04X}   class {:02X}   {} {}",
+            "{:04X}:{:04X}   revision {:04X}   class {:02X}   {} {}{}",
             d.vendor_id(),
             d.product_id(),
             d.device_version(),
             d.class(),
             d.manufacturer_string().unwrap_or(""),
-            d.product_string().unwrap_or("")
+            d.product_string().unwrap_or(""),
+            mongoose::identity(d.vendor_id(), d.product_id())
         ));
         for i in d.interfaces() {
             lines.push(format!(

@@ -1,5 +1,43 @@
 import SwiftUI
 
+enum AdapterAction: String, CaseIterable {
+  case bench, board, listen, obd, scan
+  var label: String {
+    switch self {
+    case .bench: return "USB self-check"
+    case .board: return "Read board identity"
+    case .listen: return "Record HS-CAN"
+    case .obd: return "Read OBD identity"
+    case .scan: return "Scan OBD responses"
+    }
+  }
+  var usesCAN: Bool { self == .listen || self == .obd || self == .scan }
+  var detail: String {
+    switch self {
+    case .bench:
+      return
+        "Disconnect from the vehicle. Open the USB interface, check for an interrupt and close."
+    case .board:
+      return "Disconnect from the vehicle. Request an echo and board information over USB."
+    case .listen:
+      return
+        "Record 11-bit frames for four seconds. The adapter may acknowledge frames. It sends no diagnostic requests."
+    case .scan:
+      return
+        "Request ECU names, stored, pending and permanent codes, coolant, RPM and speed. Send 09 0A, 03, 07, 0A, 01 05, 01 0C and 01 0D to 7DF. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
+    case .obd:
+      return
+        "Send 01 00 and 09 02 to 7DF for supported PIDs and VIN. The adapter can send flow control on 7E0 for replies on 7E8."
+    }
+  }
+  var warning: String {
+    detail
+      + (usesCAN
+        ? " Only use an isolated, verified 500 kbit/s test bus on pins 6 and 14. This may start the adapter firmware and affect the bus. The capture will replace the open session."
+        : "") + " Close other adapter tools first. Hardware support is unverified."
+  }
+}
+
 enum Page: String, CaseIterable {
   case reader = "Session"
   case explore = "Signal explorer"
@@ -50,6 +88,8 @@ struct Change: Identifiable {
   @Published var captureURL: URL?
   @Published var capture: Analysis?
   @Published var usb = "Scan to list USB hardware on this Mac."
+  @Published var adapterActive = false
+  @Published var unsavedLog: String?
   @Published var query = ""
   @Published var busy = false
   private var sim: Simulator
@@ -126,14 +166,24 @@ struct Change: Identifiable {
       ] + summary + ["Corner offsets mm: \(live.corners)", "Service days: \(live.service)"]
       + live.history).joined(separator: "\n")
   }
-  func save(_ value: String, _ file: String) {
+  @discardableResult func save(_ value: String, _ file: String) -> URL? {
     let panel = NSSavePanel()
     panel.nameFieldStringValue = file
     if panel.runModal() == .OK, let url = panel.url {
-      do { try value.write(to: url, atomically: true, encoding: .utf8) } catch {
+      do {
+        try value.write(to: url, atomically: true, encoding: .utf8)
+        return url
+      } catch {
         notice = error.localizedDescription
       }
     }
+    return nil
+  }
+  func saveLog() {
+    guard let log = unsavedLog, let url = save(log, raw ? "HS-CAN.log" : "OBD.log") else { return }
+    input = url.lastPathComponent
+    captureURL = url
+    unsavedLog = nil
   }
   func exportCSV() {
     save(
@@ -155,6 +205,45 @@ struct Change: Identifiable {
       } catch { notice = error.localizedDescription }
     }
   }
+  func runAdapter(_ action: AdapterAction) {
+    guard !busy && (!action.usesCAN || unsavedLog == nil) else { return }
+    busy = true
+    adapterActive = true
+    usb = action.label + "…"
+    Task {
+      defer {
+        busy = false
+        adapterActive = false
+      }
+      let (report, log) = await Task.detached {
+        let header = [action.label, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104")]
+        if action == .bench {
+          return ((header + [mongooseBench(confirmed: true)]).joined(separator: "\n"), "")
+        }
+        let result = jlrCapture(operation: action.rawValue, confirmed: true)
+        return ((header + [result.note]).joined(separator: "\n"), result.log)
+      }.value
+      usb = report
+      if !log.isEmpty {
+        let result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
+        adopt(result, rawMode: action == .listen, log: log)
+      } else if action.usesCAN {
+        usb += "\nNo data captured. The open session is unchanged."
+      }
+    }
+  }
+  func adopt(
+    _ result: Analysis, rawMode: Bool, url: URL? = nil, log: String? = nil, synthetic: Bool = false
+  ) {
+    raw = rawMode
+    example = synthetic
+    counts = result.packets.reduce(into: [:]) { $0[$1.source, default: 0] += 1 }
+    selectedSource = counts.keys.sorted().first ?? ""
+    captureURL = url
+    unsavedLog = log
+    input = url?.lastPathComponent ?? (rawMode ? "HS-CAN · unsaved" : "OBD · unsaved")
+    capture = result
+  }
   func scan() {
     busy = true
     Task {
@@ -163,6 +252,7 @@ struct Change: Identifiable {
     }
   }
   func read(_ url: URL, rawMode: Bool = false, synthetic: Bool = false) {
+    guard !busy && unsavedLog == nil else { return }
     busy = true
     Task {
       defer { busy = false }
@@ -175,13 +265,7 @@ struct Change: Identifiable {
           return
         }
         let result = await Task.detached { inspectLog(log: str, raw: rawMode) }.value
-        raw = rawMode
-        example = synthetic
-        counts = result.packets.reduce(into: [:]) { $0[$1.source, default: 0] += 1 }
-        selectedSource = counts.keys.sorted().first ?? ""
-        captureURL = url
-        input = url.lastPathComponent
-        capture = result
+        adopt(result, rawMode: rawMode, url: url, synthetic: synthetic)
       } catch { notice = error.localizedDescription }
     }
   }

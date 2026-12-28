@@ -1,0 +1,306 @@
+//! MongoosePro JLR USB transport.
+//! Reference: wheelerlaw/mongoosepro-arm64 dtmonpro.c at 8eddee5.
+use crate::wire::{Mode, Pipe, exchange};
+use nusb::{
+    Device, MaybeFuture,
+    descriptors::TransferType,
+    transfer::{
+        Buffer, Bulk, ControlOut, ControlType, In, Interrupt, Out, Recipient, TransferError,
+    },
+};
+use std::time::Duration;
+
+pub fn identity(vid: u16, pid: u16) -> &'static str {
+    match (vid, pid) {
+        (0x18e1, 0x0104) => " · MongoosePro JLR candidate · experimental USB support",
+        (0x18e1, 0x0022) => " · legacy JLR candidate · descriptors only",
+        (0x18e1, 0x0107) => " · GM II identifier · descriptors only",
+        _ => "",
+    }
+}
+
+#[derive(Default)]
+struct Layout {
+    bulk_in: usize,
+    bulk_out: usize,
+    interrupt_in: Vec<(u8, u8, usize)>,
+}
+impl Layout {
+    fn validate(&self) -> Result<(u8, u8, usize), String> {
+        match self.interrupt_in.as_slice() {
+            [entry]
+                if self.bulk_in == 1
+                    && self.bulk_out == 1
+                    && entry.1 == 0x83
+                    && (1..=1024).contains(&entry.2) =>
+            {
+                Ok(*entry)
+            }
+            _ => Err("Unexpected interface layout. No control request sent.".into()),
+        }
+    }
+}
+
+trait Bench {
+    fn session(&mut self, open: bool) -> Result<(), String>;
+    fn report(&mut self) -> Result<Vec<u8>, String>;
+}
+
+struct Usb<'a> {
+    device: &'a Device,
+    status: nusb::Endpoint<Interrupt, In>,
+    length: usize,
+}
+impl Bench for Usb<'_> {
+    fn session(&mut self, open: bool) -> Result<(), String> {
+        self.device
+            .control_out(
+                ControlOut {
+                    control_type: ControlType::Vendor,
+                    recipient: Recipient::Device,
+                    request: 0xdb,
+                    value: u16::from(open),
+                    index: 0,
+                    data: &[],
+                },
+                Duration::from_secs(1),
+            )
+            .wait()
+            .map_err(|e| e.to_string())
+    }
+    fn report(&mut self) -> Result<Vec<u8>, String> {
+        self.status
+            .transfer_blocking(Buffer::new(self.length), Duration::from_millis(750))
+            .into_result()
+            .map(|b| b.to_vec())
+            .map_err(|e| e.to_string())
+    }
+}
+fn run(io: &mut impl Bench) -> Result<String, String> {
+    // A timeout on open leaves device state uncertain. Always attempt close.
+    let opened = io.session(true);
+    let status = opened.as_ref().ok().map(|_| io.report());
+    let closed = io.session(false);
+    if let Err(e) = closed {
+        return Err(format!(
+            "Close failed ({e}). Session state unknown. Disconnect the bench adapter."
+        ));
+    }
+    opened.map_err(|e| format!("Open failed ({e}). Close acknowledged."))?;
+    let note = match status {
+        Some(Ok(b)) if b.len() == 1 => format!("Interrupt byte {:02X} (uninterpreted).", b[0]),
+        Some(Ok(b)) => format!("Unexpected interrupt report length {}.", b.len()),
+        Some(Err(e)) => format!("No interrupt report ({e})."),
+        None => unreachable!(),
+    };
+    Ok(format!(
+        "USB open and close acknowledged. {note} No vehicle traffic requested. CAN support remains unverified."
+    ))
+}
+
+struct Pipes {
+    input: nusb::Endpoint<Bulk, In>,
+    output: nusb::Endpoint<Bulk, Out>,
+}
+impl Pipe for Pipes {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let done = self
+            .output
+            .transfer_blocking(bytes.to_vec().into(), Duration::from_secs(1));
+        done.status.map_err(|e| e.to_string())?;
+        if done.actual_len != bytes.len() {
+            return Err("Short USB write".into());
+        }
+        Ok(())
+    }
+    fn receive(&mut self, wait: Duration) -> Result<Option<Vec<u8>>, String> {
+        let c = self.input.transfer_blocking(Buffer::new(8192), wait);
+        match c.status {
+            Ok(()) => Ok(Some(c.buffer.to_vec())),
+            Err(TransferError::Cancelled) if c.actual_len == 0 => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
+    let mut matching = nusb::list_devices()
+        .wait()
+        .map_err(|e| e.to_string())?
+        .filter(|d| d.vendor_id() == 0x18e1 && d.product_id() == 0x0104);
+    let info = matching
+        .next()
+        .ok_or("No 18E1:0104 device found. No control request sent.")?;
+    if matching.next().is_some() {
+        return Err("Multiple matching adapters. Connect only one.".into());
+    }
+    let device = info.open().wait().map_err(|e| e.to_string())?;
+    let config = device.active_configuration().map_err(|e| e.to_string())?;
+    let mut layout = Layout::default();
+    let mut bulk = None;
+    let mut numbers = std::collections::BTreeSet::new();
+    for intf in config
+        .interface_alt_settings()
+        .filter(|i| i.alternate_setting() == 0)
+    {
+        for ep in intf.endpoints() {
+            let addr = ep.address();
+            if ep.transfer_type() == TransferType::Bulk {
+                if !matches!(addr, 0x82 | 0x01)
+                    || bulk.is_some_and(|n| n != intf.interface_number())
+                {
+                    return Err("Bulk layout differs from the JLR reference".into());
+                }
+                bulk = Some(intf.interface_number());
+            }
+            match (ep.transfer_type(), addr & 0x80 != 0) {
+                (TransferType::Bulk, true) => layout.bulk_in += 1,
+                (TransferType::Bulk, false) => layout.bulk_out += 1,
+                (TransferType::Interrupt, true) => {
+                    layout
+                        .interrupt_in
+                        .push((intf.interface_number(), addr, ep.max_packet_size()))
+                }
+                _ => continue,
+            }
+            numbers.insert(intf.interface_number());
+        }
+    }
+    let (number, address, length) = layout.validate()?;
+    // No kernel-driver detach or configuration change. Require all relevant interfaces.
+    let mut claims = vec![];
+    for n in numbers {
+        claims.push(
+            device.claim_interface(n).wait().map_err(|e| {
+                format!("Cannot claim interface {n}: {e}. No control request sent.")
+            })?,
+        )
+    }
+    let intf = claims
+        .iter()
+        .find(|i| i.interface_number() == number)
+        .ok_or("Missing interrupt interface")?;
+    let status = intf
+        .endpoint::<Interrupt, In>(address)
+        .map_err(|e| e.to_string())?;
+    let mut usb = Usb {
+        device: &device,
+        status,
+        length,
+    };
+    let Some(mode) = mode else {
+        return run(&mut usb).map(|note| (note, String::new()));
+    };
+    let bulk = claims
+        .iter()
+        .find(|i| Some(i.interface_number()) == bulk)
+        .ok_or("Missing JLR bulk interface")?;
+    let mut pipe = Pipes {
+        input: bulk.endpoint::<Bulk, In>(0x82).map_err(|e| e.to_string())?,
+        output: bulk.endpoint::<Bulk, Out>(1).map_err(|e| e.to_string())?,
+    };
+    let (mut note, log) = match usb.session(true) {
+        Ok(()) => exchange(&mut pipe, mode),
+        Err(e) => (format!("USB open failed · {e}"), String::new()),
+    };
+    if let Err(e) = usb.session(false) {
+        note.push_str(&format!(" USB close failed · {e}"))
+    }
+    Ok((note, log))
+}
+
+#[derive(uniffi::Record)]
+pub struct VehicleCapture {
+    pub note: String,
+    pub log: String,
+}
+#[uniffi::export]
+pub fn jlr_capture(operation: String, confirmed: bool) -> VehicleCapture {
+    let reject = |message: &str| VehicleCapture {
+        note: message.to_string(),
+        log: String::new(),
+    };
+    if !confirmed {
+        return reject("Explicit operator confirmation required");
+    }
+    let mode = match operation.as_str() {
+        "board" => Mode::Identify,
+        "listen" => Mode::Listen,
+        "obd" => Mode::Obd,
+        "scan" => Mode::Scan,
+        _ => return reject("Unsupported operation"),
+    };
+    match probe(Some(mode)) {
+        Ok((note, log)) => VehicleCapture { note, log },
+        Err(e) => reject(&e),
+    }
+}
+
+#[uniffi::export]
+pub fn mongoose_bench(confirmed: bool) -> String {
+    if !confirmed {
+        return "Bench confirmation required. No USB request sent.".into();
+    }
+    probe(None).map(|(note, _)| note).unwrap_or_else(|e| e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Default)]
+    struct Fake {
+        events: Vec<&'static str>,
+        fail: &'static str,
+    }
+    impl Bench for Fake {
+        fn session(&mut self, open: bool) -> Result<(), String> {
+            let action = if open { "open" } else { "close" };
+            self.events.push(action);
+            if self.fail == action {
+                Err("error".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn report(&mut self) -> Result<Vec<u8>, String> {
+            self.events.push("read");
+            if self.fail == "read" {
+                Err("timeout".into())
+            } else {
+                Ok(vec![7])
+            }
+        }
+    }
+    #[test]
+    fn cleanup_and_faults() {
+        for fail in ["", "open", "read", "close"] {
+            let mut fake = Fake {
+                fail,
+                ..Default::default()
+            };
+            let result = run(&mut fake);
+            assert_eq!(fake.events.last(), Some(&"close"));
+            assert_eq!(fake.events.len(), if fail == "open" { 2 } else { 3 });
+            assert_eq!(result.is_err(), matches!(fail, "open" | "close"));
+            if fail == "read" {
+                assert!(result.unwrap().contains("No interrupt report"))
+            }
+        }
+    }
+    #[test]
+    fn guard() {
+        assert!(mongoose_bench(false).contains("confirmation"));
+        assert!(Layout::default().validate().is_err());
+        let mut l = Layout {
+            bulk_in: 1,
+            bulk_out: 1,
+            interrupt_in: vec![(0, 129, 16)],
+        };
+        assert!(l.validate().is_err());
+        l.interrupt_in[0].1 = 0x83;
+        assert!(l.validate().is_ok());
+        l.bulk_out = 2;
+        assert!(l.validate().is_err());
+        assert_ne!(identity(0x18e1, 0x0107), identity(0x18e1, 0x0104))
+    }
+}

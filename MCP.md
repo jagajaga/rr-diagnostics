@@ -5,6 +5,8 @@
 3. Choose **Set up** and confirm. Restart the client. Ask it to call `coverage`, then `diagnose_session` if you shared a file.
 4. To stop sharing, run setup again with sharing off or choose **Remove**. Restart the client. The toggle controls the next setup, not existing installations.
 
+For a USB capture, first select **View and save capture** and **Save CAN log**. The server sees received data only. It cannot initiate a USB operation. In `diagnose_session`, `obd_last_reported_counts` includes only categories with decoded replies. An absent category is unknown. A zero is an explicit reported count.
+
 **Test server** checks the bundled helper with an actual MCP initialization and tool listing. It does not confirm that an external client is running. Codex setup uses the [Codex CLI](https://developers.openai.com/codex/mcp/). For the other clients, setup updates only the named server entry in the standard user JSON file. Settings with comments or symbolic links require manual setup. Close the client before updating its settings.
 
 ![Client setup](docs/connection.png)

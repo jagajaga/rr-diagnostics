@@ -13,20 +13,39 @@ import SwiftUI
     s.recording = false
     precondition(s.report.contains("P132B"))
     precondition(s.count == 1)
-    s.capture = analyze(log: try String(contentsOfFile: "tests/sample.log", encoding: .utf8))
+    let fixture = try String(contentsOfFile: "tests/sample.log", encoding: .utf8)
+    s.adopt(inspectLog(log: fixture, raw: true), rawMode: true, log: fixture)
+    precondition(s.raw && s.unsavedLog == fixture && s.captureURL == nil)
+    precondition(s.counts["can0 7E8"] == 7 && s.capture?.faults.isEmpty == true)
+    precondition(jlrCapture(operation: "obd", confirmed: false).log.isEmpty)
+    precondition(AdapterAction.obd.warning.contains("7DF"))
+    precondition(!AdapterAction.board.usesCAN && AdapterAction.listen.usesCAN)
+    s.adopt(
+      analyze(log: fixture), rawMode: false, url: URL(fileURLWithPath: "tests/sample.log"),
+      synthetic: true)
+    precondition(!s.raw && s.unsavedLog == nil && s.captureURL != nil)
     precondition(s.capture?.responders.count == 3)
-    s.example = true
-    s.counts = s.capture!.packets.reduce(into: [:]) { $0[$1.source, default: 0] += 1 }
     s.selectedSource = "can0 7E8"
     s.usb = usbInventory()
     s.vin = "SALLMAM738A123456"
     for w in [960, 1380] {
-      for (idx, p) in Page.allCases.enumerated() {
+      for (idx, p) in (Page.allCases + [.adapter, .reader]).enumerated() {
+        let demo = idx >= Page.allCases.count
+        if demo {
+          s.adopt(analyze(log: fixture), rawMode: false, log: fixture, synthetic: true)
+          s.usb = "Synthetic scan · 7DF [03] · 7E8 no decoded reply · 7E9 answered"
+        } else if idx == 0 {
+          s.adopt(
+            analyze(log: fixture), rawMode: false, url: URL(fileURLWithPath: "tests/sample.log"),
+            synthetic: true)
+          s.usb = usbInventory()
+        }
         s.page = p
         if p == .reader { s.query = "P132B" }
         let host = NSHostingView(
-          rootView: Desk(s: s).frame(width: CGFloat(w), height: 720).environment(
-            \.colorScheme, .dark))
+          rootView: Desk(s: s, action: demo ? .scan : .bench).frame(width: CGFloat(w), height: 720)
+            .environment(
+              \.colorScheme, .dark))
         let window = NSWindow(
           contentRect: NSRect(x: 0, y: 0, width: w, height: 720), styleMask: [.borderless],
           backing: .buffered, defer: false)

@@ -1,8 +1,8 @@
 # RR Diagnostics for Range Rover L322
 
-Native macOS capture reader, USB inspector, MCP server and diagnostic simulator. GPL-3.0-only. The app starts with an empty session. The default reference and simulation profile is a 2008 3.6 TDV8. Select a different year and engine from the sidebar.
+Native macOS capture reader, experimental MongoosePro JLR driver, MCP server and diagnostic simulator. GPL-3.0-only. The app starts with an empty session. The default reference and simulation profile is a 2008 3.6 TDV8. Select a different year and engine from the sidebar.
 
-**No vehicle connection is implemented in this release.** There is no validated JLR USB transport, live ECU scan or vehicle write path. All six module cards, telemetry, clearing, service, configuration, compressor and offset controls are synthetic. Do not use any simulated value as a maintenance specification.
+**No physical adapter or L322 has been validated.** The USB and OBD test paths are experimental and intended for an isolated bench. No live manufacturer scan or ECU write path is available. All six module cards, telemetry, clearing, service, configuration, compressor and offset controls are synthetic. Do not use any simulated value as a maintenance specification.
 
 [Download the Apple Silicon build](https://github.com/jagajaga/rr-diagnostics/releases/latest) · [Connect an AI client](MCP.md) · [System coverage and sources](COVERAGE.md)
 
@@ -31,6 +31,17 @@ On Apple Silicon with macOS 14 or newer, expand RRDiagnostics-arm64.zip and drag
 
 See [technical notes and evidence](TECHNICAL.md) for VIN coverage, file formats, protocol assumptions, sources and validation gaps.
 
+## Experimental adapter tests
+
+Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V168 does not identify a USB revision. Only a single matching 18E1:0104 device can run these tests. Each operation requires confirmation. Close other diagnostic software first.
+
+1. With the vehicle disconnected, run **USB self-check** and **Read board identity**. Save each output. A successful handshake establishes only USB communication.
+2. For qualified bench testing, use an independently monitored, isolated 500 kbit/s bus on pins 6 and 14. The app checks board type 5 and firmware 1.1.16.0. **Record HS-CAN** collects 11-bit frames for four seconds. The adapter may acknowledge frames.
+3. **Read OBD identity** requests supported PIDs and VIN. **Scan OBD responses** requests ECU names, stored, pending and permanent emissions codes, and single readings of coolant temperature, engine speed and vehicle speed. These operations transmit functional requests and enable automatic flow control. See [the exact requests and limits](TECHNICAL.md#bounded-can-sessions).
+4. **Save output** preserves adapter status and request results. If any frames were received, choose **View and save capture** and **Save CAN log**. Incomplete sessions may contain partial data. Check the output first. Save before quitting. Only a saved log can be shared through AI connection.
+
+No reply is an unknown result. A zero count applies only to the responding address and service. These tests do not establish ECU compatibility or vehicle health.
+
 ## Build and verification
 
 On an Apple Silicon Mac with Xcode, a recent stable Rust toolchain supporting edition 2024, and Cargo on PATH, from the repository root run
@@ -38,6 +49,8 @@ On an Apple Silicon Mac with Xcode, a recent stable Rust toolchain supporting ed
 ```sh
 ./build.sh
 cargo test --locked --test reader
+cargo test --locked --lib mongoose::tests
+cargo test --locked --lib wire::tests
 ./check-ui.sh
 ./verify.sh
 /usr/bin/python3 tests/mcp.py

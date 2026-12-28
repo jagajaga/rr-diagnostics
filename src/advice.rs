@@ -27,7 +27,18 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         );
     }
     let mut by_source = BTreeMap::<String, usize>::new();
+    let mut replies = BTreeMap::<&str, BTreeMap<&str, u8>>::new();
     for pkt in &a.packets {
+        if let [sid @ (0x43 | 0x47 | 0x4a), n, ..] = pkt.bytes.as_slice()
+            && pkt.description.is_some()
+        {
+            let category = match sid {
+                0x43 => "stored",
+                0x47 => "pending",
+                _ => "permanent",
+            };
+            replies.entry(&pkt.source).or_default().insert(category, *n);
+        }
         *by_source.entry(pkt.source.clone()).or_default() += 1;
     }
     if a.faults.is_empty() {
@@ -35,7 +46,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     } else {
         next.insert("Confirm the responding ECU, fault format, status and freeze frame before clearing any memory.".into());
     }
-    json!({"scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),
+    json!({"obd_last_reported_counts":replies.into_iter().take(100).collect::<BTreeMap<_,_>>(),"obd_limits":"Missing categories or sources are unknown. Counts reflect the last decoded reply in capture order.","scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),
  "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
  "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100})
 }

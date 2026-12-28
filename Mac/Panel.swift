@@ -42,7 +42,9 @@ struct Trace: View {
 }
 struct Desk: View {
   @ObservedObject var s: Session
-  @State private var stream = ""
+  @State private var adapterConfirmation = false
+  @State private var discardConfirmation = false
+  @State var action = AdapterAction.bench
   @State private var filter = ""
   @State private var device = ""
   var body: some View {
@@ -55,6 +57,8 @@ struct Desk: View {
           Spacer()
           if [.modules, .signals, .workshop].contains(s.page) {
             Text("SIMULATION ONLY").tagText(amber)
+          } else if s.page == .adapter {
+            Text("EXPERIMENTAL").tagText(amber)
           } else {
             Text("READ ONLY").tagText()
           }
@@ -129,8 +133,9 @@ struct Desk: View {
       if s.recording {
         Button("Stop recording · \(s.count)") { s.recording = false }.foregroundStyle(amber)
       }
-      Label("Vehicle offline", systemImage: "circle.slash").fontWeight(.medium)
-      Text("No adapter driver verified").foregroundStyle(.secondary).font(.callout)
+      Label(s.adapterActive ? "USB in use" : "Adapter idle", systemImage: "cable.connector")
+        .fontWeight(.medium)
+      Text("Hardware unverified").foregroundStyle(.secondary).font(.callout)
     }.padding(19).frame(width: 218).background(Color(red: 0.092, green: 0.114, blue: 0.124))
   }
   var modules: some View {
@@ -281,8 +286,22 @@ struct Desk: View {
   var reader: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Button("Open responses…") { s.open() }.disabled(s.busy)
-        Button("Open raw CAN…") { s.open(rawMode: true) }.disabled(s.busy)
+        if s.unsavedLog != nil {
+          Button("Save CAN log…") { s.saveLog() }
+          Button("Discard…") { discardConfirmation = true }
+            .alert("Discard the unsaved capture?", isPresented: $discardConfirmation) {
+              Button("Cancel", role: .cancel) {}
+              Button("Discard", role: .destructive) {
+                s.unsavedLog = nil
+                s.capture = nil
+                s.selectedSource = ""
+                s.counts = [:]
+              }
+            }
+        } else {
+          Button("Open responses…") { s.open() }.disabled(s.busy)
+          Button("Open raw CAN…") { s.open(rawMode: true) }.disabled(s.busy)
+        }
         Spacer()
         if let a = s.capture { Button("Export session") { s.exportTrace(a) } }
       }
@@ -333,7 +352,8 @@ struct Desk: View {
                 HStack {
                   Text(id).font(.body.monospaced().bold())
                   Spacer()
-                  Text("\(s.counts[id] ?? 0) packets").foregroundStyle(.secondary)
+                  Text(s.counts[id] == 1 ? "1 packet" : "\(s.counts[id] ?? 0) packets")
+                    .foregroundStyle(.secondary)
                   Image(systemName: "chevron.right").foregroundStyle(mint)
                 }.card().contentShape(Rectangle())
               }.buttonStyle(.plain)
@@ -349,7 +369,13 @@ struct Desk: View {
                   Text(f.code).tagText(amber)
                   Text(f.source)
                   Spacer()
-                  Text(f.status.map { String(format: "Status %02X", $0) } ?? "No status byte")
+                  switch f.service {
+                  case 0x43: Text("Stored")
+                  case 0x47: Text("Pending")
+                  case 0x4A: Text("Permanent")
+                  default:
+                    Text(f.status.map { String(format: "Status %02X", $0) } ?? "No status byte")
+                  }
                   Button("Look up") {
                     s.query = f.code
                     s.page = .library
@@ -364,11 +390,12 @@ struct Desk: View {
         VStack(spacing: 18) {
           Image(systemName: "waveform.path.ecg.rectangle").font(.system(size: 44)).foregroundStyle(
             mint)
-          Text("Open a vehicle capture").font(.title2.bold())
+          Text("Start a session").font(.title2.bold())
           Text(
             "Use responses for ISO-TP or K-line diagnostics. Choose raw CAN for unfiltered traffic and unknown signals."
           ).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
             .fixedSize(horizontal: false, vertical: true)
+          Button("Inspect a USB adapter") { s.page = .adapter }
           Button("Explore a synthetic session") {
             if let url = Bundle.main.url(forResource: "sample", withExtension: "log") {
               s.read(url, synthetic: true)
@@ -376,7 +403,7 @@ struct Desk: View {
           }.disabled(s.busy)
         }.frame(maxWidth: .infinity)
         Spacer()
-        Text("UTF-8 · 8 MiB maximum · 100,000 lines · no live connection").foregroundStyle(
+        Text("UTF-8 · 8 MiB maximum · 100,000 lines").foregroundStyle(
           .secondary)
       }
     }
@@ -419,27 +446,54 @@ struct Desk: View {
   }
   var adapter: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text("Mongoose JLR  /  revision unknown").font(.title3.bold())
-      Text(
-        "Compare scans with the cable unplugged and plugged in. This reads USB inventory only. A matching name or vendor ID cannot establish compatibility."
-      ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       HStack {
-        Button("Scan USB") { s.scan() }.disabled(s.busy)
-        Button("Compare binary stream…") { s.compare() }.disabled(s.busy)
-        Button("Save output") { s.save(s.usb, "USB.txt") }
-      }
+        Button("Scan USB") { s.scan() }
+        TextField("Vendor:product ID", text: $device).frame(width: 145)
+        Button("Read descriptors") { s.usb = usbDescriptors(id: device) }.disabled(device.isEmpty)
+        Spacer()
+        Button("Save output…") { s.save(s.usb, "USB.txt") }
+      }.disabled(s.busy)
+      VStack(alignment: .leading, spacing: 12) {
+        HStack {
+          Text("MongoosePro JLR").font(.title3.bold())
+          Spacer()
+          Text("18E1:0104").tagText()
+        }
+        HStack {
+          Picker("Operation", selection: $action) {
+            ForEach(AdapterAction.allCases, id: \.self) { item in Text(item.label).tag(item) }
+          }.labelsHidden().fixedSize()
+          Button("Review and run…") { adapterConfirmation = true }
+            .disabled(action.usesCAN && s.unsavedLog != nil)
+          if s.adapterActive { ProgressView().controlSize(.small) }
+        }.disabled(s.busy)
+          .alert(action.label + "?", isPresented: $adapterConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button(action.usesCAN ? "Run on test bus" : "Vehicle disconnected · Run") {
+              s.runAdapter(action)
+            }
+          } message: {
+            Text(action.warning)
+          }
+        Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if action.usesCAN {
+          Text("Isolated test bus only · 500 kbit/s · pins 6 and 14").foregroundStyle(amber)
+        }
+        if s.unsavedLog != nil {
+          Button("View and save capture") { s.page = .reader }
+        }
+      }.card()
       HStack {
-        TextField("Vendor:product ID", text: $device).frame(width: 180)
-        Button("Read endpoint descriptors") { s.usb = usbDescriptors(id: device) }.disabled(
-          s.busy || device.isEmpty)
+        Text("Output").font(.headline)
+        Spacer()
+        Button("Compare GM II stream…") { s.compare() }.disabled(s.busy)
       }
-      Text("Compare a single captured endpoint payload with GM II framing. No bytes are replayed.")
-        .foregroundStyle(.secondary)
       ScrollView {
         Text(s.usb).font(.body.monospaced()).textSelection(.enabled).frame(
           maxWidth: .infinity, alignment: .leading)
       }.card()
-      Text("Inventory includes other USB devices. Review before sharing.").foregroundStyle(amber)
+      Text("Review device details and VINs before sharing. Save captures before quitting.")
+        .foregroundStyle(amber)
     }
   }
 }

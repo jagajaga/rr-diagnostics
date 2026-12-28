@@ -20,6 +20,8 @@ for key, value in [("CFBundleShortVersionString", version), ("CFBundleVersion", 
 
 for command in [
     ["cargo", "test", "--locked", "--test", "reader"],
+    ["cargo", "test", "--locked", "--lib", "mongoose::tests"],
+    ["cargo", "test", "--locked", "--lib", "wire::tests"],
     ["./build.sh"], ["./check-ui.sh"], ["./verify.sh"],
     ["/usr/bin/python3", "tests/mcp.py"], ["./bench/test.sh"],
 ]:

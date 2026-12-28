@@ -158,3 +158,18 @@ fn unknown_payloads_are_investigable() {
     f.signed = false;
     assert_eq!(f.series(&raw.packets).unwrap(), [(2., 175.)]);
 }
+
+#[test]
+fn obd_coverage() {
+    let a=analyze("(0) hs0 7E8#1017490A0145434D\n(0.1) hs0 7E8#212D456E67696E65\n(0.2) hs0 7E8#22436F6E74726F6C\n(0.3) hs0 7E8#2300000000000000\n(1) hs0 7E8#024300\n(2) hs0 7E9#0447010401\n(3) hs0 7E8#024A01".into());
+    assert!(a.events[0].contains("ECM-EngineControl"));
+    assert_eq!(a.skipped, 1);
+    assert_eq!(
+        summary(&a)["obd_last_reported_counts"],
+        serde_json::json!({"hs0 7E8":{"stored":0},"hs0 7E9":{"pending":1}})
+    );
+    assert_eq!(
+        summary(&inspect_log("(1) hs0 7E8#4300".into(), true))["obd_last_reported_counts"],
+        serde_json::json!({})
+    );
+}
