@@ -1,0 +1,32 @@
+name: Apple Silicon release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: rr-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'jagajaga/rr-diagnostics'
+    runs-on: [self-hosted, macOS, ARM64, rr-release]
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: /opt/rr-ci/build-cache
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build and verify on hq-mac
+        run: |
+          set -eu
+          test "$RUNNER_NAME" = hq-mac-rr
+          test "$(uname -m)" = arm64
+          mkdir -p "$CARGO_TARGET_DIR"
+          ln -s "$CARGO_TARGET_DIR" target
+          /usr/bin/python3 ci/build.py
+      - name: Publish verified archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 ci/publish.py

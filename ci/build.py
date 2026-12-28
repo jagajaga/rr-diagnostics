@@ -1,0 +1,38 @@
+"""Run only on the dedicated release account. Limit total build RSS on Darwin."""
+from pathlib import Path
+import os
+import signal
+import subprocess
+import time
+
+number = int(os.environ["GITHUB_RUN_NUMBER"])
+version = f"0.3.{number}"
+for name, prefix in [("Cargo.toml", 'version = "'), ("Cargo.lock", 'name = "rrdiagnostics"\nversion = "')]:
+    path = Path(name)
+    text = path.read_text()
+    old = prefix + '0.3.0"'
+    if old not in text:
+        raise ValueError(f"Unexpected version in {name}")
+    path.write_text(text.replace(old, prefix + version + '"', 1))
+
+for key, value in [("CFBundleShortVersionString", version), ("CFBundleVersion", str(number+2))]:
+    subprocess.run(["plutil", "-replace", key, "-string", value, "Mac/Info.plist"], check=True)
+
+for command in [
+    ["cargo", "test", "--locked", "--test", "reader"],
+    ["./build.sh"], ["./check-ui.sh"], ["./verify.sh"],
+    ["/usr/bin/python3", "tests/mcp.py"], ["./bench/test.sh"],
+]:
+    print("Running", *command, flush=True)
+    job = subprocess.Popen(command, start_new_session=True)
+    while job.poll() is None:
+        rss = subprocess.check_output(["/bin/ps", "-U", "rr-ci", "-o", "rss="], text=True)
+        if sum(map(int, rss.split())) > 4 * 1024 * 1024:
+            os.killpg(job.pid, signal.SIGKILL)
+            job.wait()
+            raise MemoryError("4 GiB runner limit reached")
+        time.sleep(1)
+    if job.returncode:
+        raise SystemExit(job.returncode)
+
+Path("out/version").write_text(version)

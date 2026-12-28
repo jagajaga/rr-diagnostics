@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>io.github.jagajaga.rr-ci</string>
+<key>UserName</key><string>rr-ci</string>
+<key>GroupName</key><string>rr-ci</string>
+<key>WorkingDirectory</key><string>/opt/rr-ci/runner</string>
+<key>ProgramArguments</key><array><string>/opt/rr-ci/runner/run.sh</string></array>
+<key>EnvironmentVariables</key><dict>
+<key>HOME</key><string>/opt/rr-ci</string>
+<key>PATH</key><string>/opt/rr-ci/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+<key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key><string>/Library/RRDiagnostics/release-guard.sh</string>
+<key>CARGO_BUILD_JOBS</key><string>2</string>
+</dict>
+<key>StandardOutPath</key><string>/opt/rr-ci/runner.log</string>
+<key>StandardErrorPath</key><string>/opt/rr-ci/error.log</string>
+<key>SoftResourceLimits</key><dict><key>ResidentSetSize</key><integer>4294967296</integer></dict>
+<key>HardResourceLimits</key><dict><key>ResidentSetSize</key><integer>4294967296</integer></dict>
+<key>KeepAlive</key><true/>
+<key>ThrottleInterval</key><integer>30</integer>
+</dict></plist>
