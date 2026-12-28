@@ -56,9 +56,12 @@ import SwiftUI
       try testRelay(calibrationOnly: true)
       return
     }
-    try testUSBCAN()
+    for ext in ["pcap", "pcapng"] {
+      precondition(USBRecording.contentTypes.contains { $0.preferredFilenameExtension == ext })
+      try testUSBCAN(ext)
+    }
     if CommandLine.arguments.contains("--usb-can") { return }
-    try testUSBRecording()
+    for ext in ["pcap", "pcapng"] { try testUSBRecording(ext) }
     if CommandLine.arguments.contains("--usb-trace") { return }
     try testBodyMemory()
     if CommandLine.arguments.contains("--body") { return }
@@ -1142,8 +1145,8 @@ import SwiftUI
   print("DS2 · body module approval, capture, labels, empty reply and report passed")
 }
 
-@MainActor private func testUSBRecording() throws {
-  let path = URL(fileURLWithPath: "tests/fixtures/body-usb.pcap")
+@MainActor private func testUSBRecording(_ ext: String) throws {
+  let path = URL(fileURLWithPath: "tests/fixtures/body-usb.\(ext)")
   let s = Session(loadLibrary: false)
   let original = s.captureRevision
   let vin = "SALLMAM738A123456"
@@ -1215,8 +1218,8 @@ import SwiftUI
   print("USBPcap · labels, stale approvals, bounded import and private reference export passed")
 }
 
-@MainActor private func testUSBCAN() throws {
-  let path = URL(fileURLWithPath: "tests/fixtures/can-usb.pcap")
+@MainActor private func testUSBCAN(_ ext: String) throws {
+  let path = URL(fileURLWithPath: "tests/fixtures/can-usb.\(ext)")
   let s = Session(loadLibrary: false)
   let original = s.captureRevision
   s.page = .adapter

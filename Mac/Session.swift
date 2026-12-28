@@ -218,6 +218,7 @@ struct AdapterReview: Identifiable, Equatable {
 
 // USB recordings stay separate from the open diagnostic session and its MCP grants.
 struct USBRecording {
+  static let contentTypes = ["pcap", "pcapng"].map { UTType(filenameExtension: $0) ?? .data }
   static let modules = ["BPM", "HVAC", "LCM", "RAIN", "SCLM", "PAM", "AHCM"]
   static let limit = 32 * 1024 * 1024
 
@@ -804,9 +805,9 @@ struct TimelineShare: Identifiable {
   func openUSBRecording() {
     guard !busy, page == .adapter else { return }
     let panel = NSOpenPanel()
-    panel.title = "Open a classic USBPcap recording"
-    panel.message = "Select a .pcap file up to 32 MiB. Analysis stays on this Mac."
-    panel.allowedContentTypes = [UTType(filenameExtension: "pcap") ?? .data]
+    panel.title = "Open a USBPcap recording"
+    panel.message = "Select a .pcap or .pcapng file up to 32 MiB. Analysis stays on this Mac."
+    panel.allowedContentTypes = USBRecording.contentTypes
     guard panel.runModal() == .OK, let url = panel.url else { return }
     usbRecording = nil
     busy = true

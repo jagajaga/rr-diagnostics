@@ -1,5 +1,6 @@
 //! Offline USBPcap file reader. Never opens a device or passes a USB command
 //! through to the driver. See docs/usb-traces.md for the accepted subset.
+mod records;
 use crate::gateway::hex;
 use crate::wire::{ds2_order_valid, reference_board};
 use std::collections::BTreeMap;
@@ -16,7 +17,7 @@ pub struct UsbTraceReview {
 }
 
 type Checked<T> = Result<T, &'static str>;
-const FILE: &str = "Expected a complete classic USBPcap file, up to 32 MiB.";
+const FILE: &str = "Expected a complete USBPcap .pcap or .pcapng file, up to 32 MiB.";
 const USB: &str = "Incomplete, ambiguous or unsuccessful USB transfer.";
 const FRAME: &str = "Invalid or incomplete Mongoose message.";
 const ORDER: &str = "Mongoose request, reply or channel order does not match.";
@@ -36,43 +37,15 @@ fn long(x: &[u8], i: usize) -> u32 {
 
 // Pair submit and completion by IRP, including the empty side. Time on
 // OUT is the submit time. Time on IN is the host completion time.
-fn decode(mut file: &[u8]) -> Checked<Trace> {
-    if !(24..=MAX_FILE).contains(&file.len())
-        || file[..8] != [0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0]
-        || long(file, 20) != 249
-    {
-        return Err(FILE);
-    }
-    let snap = long(file, 16) as usize;
-    file = &file[24..];
+fn decode(file: &[u8]) -> Checked<Trace> {
+    let mut records = records::Records::open(file)?;
     let mut trace = Trace::default();
-    let mut clock = 0;
     let mut outstanding = BTreeMap::new();
     let mut pending = Vec::new();
     let mut direction = 0;
     let mut start = 0;
     let mut terminal = false;
-    let mut records = 0;
-    while !file.is_empty() {
-        records += 1;
-        if records > 500_000 || file.len() < 16 {
-            return Err(FILE);
-        }
-        let size = long(file, 8) as usize;
-        let us = long(file, 4);
-        let t = u64::from(long(file, 0)) * 1_000_000 + u64::from(us);
-        if us >= 1_000_000
-            || t < clock
-            || size != long(file, 12) as usize
-            || size > snap
-            || size < 27
-            || size > file.len() - 16
-        {
-            return Err(FILE);
-        }
-        clock = t;
-        let r = &file[16..16 + size];
-        file = &file[16 + size..];
+    while let Some((t, r)) = records.next()? {
         let h = usize::from(word(r, 0));
         if h < 27 || h > r.len() || long(r, 23) as usize != r.len() - h {
             return Err(USB);
@@ -148,7 +121,11 @@ fn decode(mut file: &[u8]) -> Checked<Trace> {
             }
         }
     }
-    if !outstanding.is_empty() || !pending.is_empty() || trace.request.is_some() || !trace.closed {
+    if !outstanding.is_empty()
+        || !pending.is_empty()
+        || trace.request.is_some()
+        || !(trace.closed || trace.board_only())
+    {
         return Err("Missing USB completion, adapter reply or device close.");
     }
     Ok(trace)
@@ -271,6 +248,12 @@ struct Trace {
 }
 
 impl Trace {
+    // Identification with or without a preceding echo can be the entire
+    // recorded exchange. This never satisfies the closed-session export gate.
+    fn board_only(&self) -> bool {
+        self.board.is_some() && self.commands <= 2 && !self.opened
+    }
+
     fn message(&mut self, ep: u8, b: &[u8], start: u64, end: u64) -> Checked<()> {
         if self.closed {
             return Err(ORDER);
@@ -290,10 +273,10 @@ impl Trace {
             self.seq = seq;
             self.commands += 1;
             let node = word(b, 0);
-            if self.commands == 1 && (node, op) != (DEVICE, 0x100) {
-                return Err("Missing initial Mongoose echo.");
+            if self.commands == 1 && !matches!((node, op), (DEVICE, 0x100 | 0x109)) {
+                return Err("Missing initial Mongoose echo or board query.");
             }
-            if self.commands == 2 && (node, op) != (DEVICE, 0x109) {
+            if self.commands == 2 && (self.board.is_some() || (node, op) != (DEVICE, 0x109)) {
                 return Err("Missing initial board information.");
             }
             self.request = Some(Command {
@@ -442,11 +425,11 @@ impl Trace {
         Ok(())
     }
 
-    fn row(rows: &mut String, micros: u64, dir: &str, bytes: &[u8]) -> Checked<()> {
+    fn row(rows: &mut String, nanos: u64, dir: &str, bytes: &[u8]) -> Checked<()> {
         writeln!(
             rows,
             "{}",
-            serde_json::json!({"t":micros as f64/1e6,"dir":dir,"data":hex(bytes)})
+            serde_json::json!({"t":nanos as f64/1e9,"dir":dir,"data":hex(bytes)})
         )
         .unwrap();
         if rows.len() > 65536 {
@@ -464,7 +447,7 @@ impl Trace {
             return self.can.as_mut().ok_or(ORDER)?.receive(node, b);
         }
         let read = self.serial.as_mut().ok_or(SERIAL)?;
-        if t - read.time > 5_000_000 {
+        if t - read.time > 5_000_000_000 {
             return Err(SERIAL);
         }
         match word(b, 4) {
@@ -509,13 +492,22 @@ impl Trace {
         let (bus, device) = self.device.ok_or(FILE)?;
         let (kind, state, fw) = self.board.ok_or(ORDER)?;
         let [a, b, c, d] = fw.to_be_bytes();
-        let matched = reference_board(kind, state, fw) && state == 1;
+        let matched = self.closed && reference_board(kind, state, fw) && state == 1;
         let ds2 = matched && self.reads > 0;
         let mut summary = format!(
-            "USB bus {bus} · device {device} · {} commands with replies\nBoard {kind} · status {state} · firmware {a}.{b}.{c}.{d}\n",
-            self.commands
+            "USB bus {bus} · device {device} · {} {}\nBoard {kind} · status {state} · firmware {a}.{b}.{c}.{d}\n",
+            self.commands,
+            if self.commands == 1 {
+                "command with reply"
+            } else {
+                "commands with replies"
+            }
         );
-        if !matched {
+        if self.board_only() {
+            summary.push_str(
+                "Board query only. No device session or vehicle traffic verified. No export.",
+            );
+        } else if !matched {
             summary.push_str("Board differs from the active firmware reference. No export.");
         } else if ds2 {
             let plural = if self.reads == 1 { "" } else { "s" };

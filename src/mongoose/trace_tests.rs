@@ -376,6 +376,15 @@ fn trace_original_board_and_can_captures() {
             digest
         );
         let r = inspect_usb_trace(bytes, "BPM".into(), VIN.into());
+        if std::env::var_os("RR_CHECK_PCAPNG").is_some() {
+            let ng = std::fs::read(root.join(name).join("wire.pcapng")).unwrap();
+            assert!(ng.starts_with(&[10, 13, 13, 10]));
+            let other = inspect_usb_trace(ng, "BPM".into(), VIN.into());
+            assert_eq!(other.summary, r.summary);
+            assert_eq!(other.can_log, r.can_log);
+            assert_eq!(other.responses, r.responses);
+            assert!(!other.ds2 && other.reference.is_none() && other.review.is_none());
+        }
         println!("{name} · {}", r.summary);
         assert!(r.summary.contains("Board 5 · status 1 · firmware 1.1.16.0"));
         assert!(r.summary.contains(&format!("· {commands} commands")));
@@ -491,4 +500,194 @@ fn trace_can_rejects_bad_frames_pins_or_time() {
         let r = inspect_usb_trace(capture(&t), String::new(), String::new());
         assert!(r.can_log.is_none(), "{idx} {offset}");
     }
+}
+
+#[test]
+fn disconnected_board_queries_are_informational_only() {
+    for echo in [false, true] {
+        let mut t = vec![];
+        if echo {
+            command(&mut t, 1, 0x100, &[]);
+        }
+        command(&mut t, 1, 0x109, &[]);
+        let r = inspect_usb_trace(capture(&t), "BPM".into(), VIN.into());
+        assert!(r.summary.contains("Board query only"), "{}", r.summary);
+        assert!(r.summary.contains("Board 5 · status 1 · firmware 1.1.16.0"));
+        assert!(!r.ds2 && r.reference.is_none() && r.can_log.is_none());
+        command(&mut t, 1, 3, &[]);
+        bad_capture(capture(&t));
+    }
+}
+
+fn bad_capture(bytes: Vec<u8>) {
+    let r = inspect_usb_trace(bytes, "BPM".into(), VIN.into());
+    assert!(r.summary.starts_with("Cannot use"), "{}", r.summary);
+    assert!(!r.ds2 && r.reference.is_none() && r.review.is_none() && r.can_log.is_none());
+}
+
+const BODY_NG: &[u8] = include_bytes!("../../tests/fixtures/body-usb.pcapng");
+const CAN_NG: &[u8] = include_bytes!("../../tests/fixtures/can-usb.pcapng");
+
+#[test]
+fn wireshark_conversions_match_both_classic_exports() {
+    check_body(BODY_NG.to_vec());
+    for (classic, ng) in [
+        (FIXTURE, BODY_NG),
+        (
+            include_bytes!("../../tests/fixtures/can-usb.pcap").as_slice(),
+            CAN_NG,
+        ),
+    ] {
+        let read = |file: &[u8]| inspect_usb_trace(file.to_vec(), "BPM".into(), VIN.into());
+        let a = read(classic);
+        let b = read(ng);
+        assert!(a.reference.is_some() || a.can_log.is_some());
+        assert_eq!(a.summary, b.summary);
+        assert_eq!(a.reference, b.reference);
+        assert_eq!(a.can_log, b.can_log);
+        assert_eq!(a.review, b.review);
+    }
+}
+
+// Construct packet containers independently of the reader. These fixtures
+// use optional blocks and nanosecond precision absent in the editcap files.
+fn block(kind: u32, mut body: Vec<u8>) -> Vec<u8> {
+    body.resize(body.len().next_multiple_of(4), 0);
+    let len = body.len() as u32 + 12;
+    let mut b = words(&[kind, len]);
+    b.extend(body);
+    b.extend(len.to_le_bytes());
+    b
+}
+
+fn ng_packets(classic: &[u8], resolution: u8) -> Vec<Vec<u8>> {
+    let mut out = vec![
+        block(0x0a0d0d0a, words(&[0x1a2b3c4d, 1, u32::MAX, u32::MAX])),
+        block(1, words(&[249, 0, 0x10009, u32::from(resolution), 0])),
+    ];
+    let mut input = &classic[24..];
+    while !input.is_empty() {
+        let field = |i| u32::from_le_bytes(input[i..i + 4].try_into().unwrap());
+        let us = u64::from(field(0)) * 1_000_000 + u64::from(field(4));
+        let ticks = us * if resolution == 9 { 1000 } else { 1 };
+        let size = field(8);
+        let mut b = words(&[0, (ticks >> 32) as u32, ticks as u32, size, size]);
+        b.extend(&input[16..16 + size as usize]);
+        b.resize(b.len().next_multiple_of(4), 0);
+        b.extend(words(&[0x80004, 0, 0, 0]));
+        out.push(block(6, b));
+        input = &input[16 + size as usize..];
+    }
+    out.push(block(5, words(&[0, 0, 0, 0x80005, 0, 0, 0x80007, 0, 0, 0])));
+    out
+}
+
+#[test]
+fn pcapng_integrity_guards() {
+    for orig in [
+        FIXTURE,
+        include_bytes!("../../tests/fixtures/can-usb.pcap").as_slice(),
+    ] {
+        let parts = ng_packets(orig, 6);
+        let stats = parts.len() - 1;
+        let r = inspect_usb_trace(parts.concat(), "BPM".into(), VIN.into());
+        assert!(
+            r.reference.is_some() || r.can_log.is_some(),
+            "{}",
+            r.summary
+        );
+        for (index, offset) in [
+            (0, 4),
+            (0, 8),
+            (0, 12),
+            (0, 16),
+            (0, 24), // size, endian, version, section length, trailer
+            (1, 8),
+            (1, 12),
+            (1, 20),
+            (1, 26), // link type, snap length, resolution, end marker
+            (2, 0),
+            (2, 8),
+            (2, 20),
+            (2, 24),
+            (2, 71), // kind, ID, both lengths, padding
+            (2, 76),
+            (stats, 8),
+            (stats, 24),
+            (stats, 36), // packet loss, stats ID, interface and OS loss
+        ] {
+            let mut bad = parts.clone();
+            bad[index][offset] ^= 1;
+            bad_capture(bad.concat());
+        }
+        let mut bad = parts.clone();
+        bad[1] = block(1, words(&[249, 0, 0x10009, 6, 0x10009, 9, 0]));
+        bad_capture(bad.concat());
+        let mut extra = parts.clone();
+        extra.insert(3, parts[1].clone());
+        bad_capture(extra.concat());
+        let mut junk = parts.concat();
+        junk.extend(&parts[0]);
+        bad_capture(junk);
+        let mut damaged = parts.clone();
+        let n = damaged[2].len();
+        // An empty comment fills the spare word before the end marker.
+        // Check the clean form first to isolate the packet error flag.
+        damaged[2][n - 20..n - 4].copy_from_slice(&words(&[0x40002, 1, 1, 0]));
+        let clean = inspect_usb_trace(damaged.concat(), "BPM".into(), VIN.into());
+        assert_eq!(clean.summary, r.summary);
+        damaged[2][n - 13] |= 0x80;
+        bad_capture(damaged.concat());
+        for len in [0, 8, 11, 13, 16, u32::MAX] {
+            let mut bad = parts.clone();
+            bad[2][4..8].copy_from_slice(&len.to_le_bytes());
+            bad_capture(bad.concat());
+        }
+    }
+}
+
+#[test]
+fn pcapng_preserves_submicrosecond_order_and_ds2_deadline() {
+    let mut parts = ng_packets(FIXTURE, 9);
+    check_body(parts.concat());
+    let set_time =
+        |p: &mut [u8], t: u64| p[12..20].copy_from_slice(&words(&[(t >> 32) as u32, t as u32]));
+    let mut bad = parts.clone();
+    set_time(&mut bad[2], 100_001_000_002);
+    set_time(&mut bad[3], 100_001_000_001);
+    bad_capture(bad.concat());
+    // First DS2 request is OUT transfer 15. IN transfer 16 contains its completion and reply.
+    let tx = 100_015_000_000;
+    for (i, p) in parts[33..].iter_mut().enumerate() {
+        if p[0] == 6 {
+            set_time(p, tx + 5_000_000_000 + i as u64 * 1000);
+        }
+    }
+    check_body(parts.concat());
+    for (i, p) in parts[33..].iter_mut().enumerate() {
+        if p[0] == 6 {
+            set_time(p, tx + 5_000_000_001 + i as u64 * 1000);
+        }
+    }
+    bad_capture(parts.concat());
+    let mut overflow = ng_packets(FIXTURE, 6);
+    set_time(&mut overflow[2], u64::MAX);
+    bad_capture(overflow.concat());
+}
+
+#[test]
+fn classic_nanoseconds_match_microseconds() {
+    let mut b = FIXTURE.to_vec();
+    b[..4].copy_from_slice(&0xa1b23c4du32.to_le_bytes());
+    let mut i = 24;
+    while i < b.len() {
+        let us = u32::from_le_bytes(b[i + 4..i + 8].try_into().unwrap());
+        b[i + 4..i + 8].copy_from_slice(&(us * 1000).to_le_bytes());
+        i += 16 + u32::from_le_bytes(b[i + 8..i + 12].try_into().unwrap()) as usize;
+    }
+    let a = inspect_usb_trace(FIXTURE.to_vec(), "BPM".into(), VIN.into());
+    let other = inspect_usb_trace(b.clone(), "BPM".into(), VIN.into());
+    assert_eq!(a.reference, other.reference);
+    b[28..32].copy_from_slice(&1_000_000_000u32.to_le_bytes());
+    bad_capture(b);
 }

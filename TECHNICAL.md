@@ -456,7 +456,7 @@ With `--app --usb`, a separate call to `collect_usb` can enumerate the Mac even 
 
 ## USBPcap recordings
 
-The [offline importer](docs/usb-traces.md) checks a single USB session, compares board replies and extracts supported CAN or DS2 recordings. Four original public USB files and two generated fixtures exercise the Mac reader. The serial driver and importer reject DS2 responses that begin before matching transmit confirmation, while allowing a split local echo.
+The [offline importer](docs/usb-traces.md) checks a single USB session, compares board replies and extracts supported CAN or DS2 recordings. Four original public USB files and two generated fixtures exercise the Mac reader in both classic pcap and Wireshark pcapng. A [published serial reply](docs/serial-board.md) also exercises both disconnected identification paths over a virtual Mac serial port. The serial driver and importer reject DS2 responses that begin before matching transmit confirmation, while allowing a split local echo.
 
 ## Disconnected board check
 

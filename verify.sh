@@ -45,8 +45,10 @@ RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics"
 for screen in Session Systems "Fault codes"; do
   RR_SCREEN="$screen" RR_BODY_FIXTURE="$PWD/tests/fixtures/body.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
-RR_USB_CAN="$PWD/tests/fixtures/can-usb.pcap" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-RR_USB_TRACE="$PWD/tests/fixtures/body-usb.pcap" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+for ext in pcap pcapng; do
+  RR_USB_CAN="$PWD/tests/fixtures/can-usb.$ext" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+  RR_USB_TRACE="$PWD/tests/fixtures/body-usb.$ext" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+done
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package

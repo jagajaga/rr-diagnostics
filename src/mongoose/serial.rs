@@ -105,12 +105,15 @@ mod tests {
                 .contains("confirmation")
         );
     }
-    #[test]
-    fn serial_board_identification() {
-        check_board(false);
-        check_board(true);
+    fn synthetic_reply() -> [u8; 184] {
+        let mut reply = [0; 184];
+        reply[..12].copy_from_slice(&[180, 0, 82, 81, 0, 0, 1, 0, 9, 129, 1, 0]);
+        reply[24..26].copy_from_slice(&[5, 2]);
+        reply[40..44].copy_from_slice(&[0, 16, 1, 1]);
+        reply
     }
-    fn check_board(typed: bool) {
+
+    fn one_request(reply: [u8; 184], check: impl FnOnce(&mut Cdc)) {
         let (mut peer, host) = TTYPort::pair().unwrap();
         peer.set_timeout(Duration::from_secs(2)).unwrap();
         let other = std::thread::spawn(move || {
@@ -120,33 +123,63 @@ mod tests {
                 request,
                 [12, 0, 234, 81, 1, 0, 0, 0, 9, 1, 1, 0, 0, 0, 0, 0]
             );
-            let mut reply = [0; 184];
-            reply[..12].copy_from_slice(&[180, 0, 82, 81, 0, 0, 1, 0, 9, 129, 1, 0]);
-            reply[24..26].copy_from_slice(&[5, 2]);
-            reply[40..44].copy_from_slice(&[0, 16, 1, 1]);
             peer.write_all(&reply[..3]).unwrap();
             std::thread::sleep(Duration::from_millis(12));
             peer.write_all(&reply[3..]).unwrap();
             peer
         });
         let mut cdc = Cdc(host);
-        if typed {
-            assert_eq!(
-                crate::wire::board_only(&mut cdc).unwrap(),
-                (5, 2, 0x01011000)
-            );
-        } else {
-            let (note, log) = exchange(&mut cdc, Mode::Identify);
-            assert!(
-                note.contains("Board 5 · status 2 · firmware 1.1.16.0"),
-                "{note}"
-            );
-            assert!(log.is_empty());
-        }
-        let peer = other.join().unwrap();
-        assert_eq!(peer.bytes_to_read().unwrap(), 0);
+        check(&mut cdc);
+        let mut peer = other.join().unwrap();
+        // On Darwin a write can return before bytes_to_read sees it.
+        // Keep both ends open and wait for any extra request or retry.
+        peer.set_timeout(Duration::from_millis(50)).unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap_err().kind(), ErrorKind::TimedOut);
         assert!(cdc.receive(Duration::from_millis(25)).unwrap().is_none());
         drop(peer);
         assert!(cdc.receive(Duration::from_millis(250)).is_err());
+    }
+
+    fn check_board(reply: [u8; 184]) {
+        one_request(reply, |cdc| {
+            assert_eq!(crate::wire::board_only(cdc).unwrap(), (5, 2, 0x01011000));
+        });
+        one_request(reply, |cdc| {
+            let (note, log) = exchange(cdc, Mode::Identify);
+            assert!(note == "Board 5 · status 2 · firmware 1.1.16.0. No CAN channel opened.");
+            assert!(log.is_empty());
+        });
+    }
+
+    #[test]
+    fn serial_board_identification() {
+        check_board(synthetic_reply());
+    }
+
+    #[test]
+    fn serial_board_rejects_mismatched_replies_without_retry() {
+        // Verifier, both routing words, opcode, response flag, both sequence bytes and status.
+        for offset in [2, 4, 6, 8, 9, 10, 11, 16] {
+            let mut reply = synthetic_reply();
+            reply[offset] ^= if offset == 9 { 0x80 } else { 1 };
+            one_request(reply, |cdc| {
+                assert!(crate::wire::board_only(cdc).is_err(), "offset {offset}");
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "Optional original USB serial reply, see docs/serial-board.md"]
+    fn serial_board_replays_published_reply() {
+        use sha2::{Digest, Sha256};
+        let hex = std::fs::read_to_string(std::env::var("RR_SERIAL_BOARD_HEX").unwrap()).unwrap();
+        assert_eq!(
+            crate::gateway::hex(&Sha256::digest(hex.as_bytes())).to_lowercase(),
+            "c43a691c12d15327632fca542eba0dc3da07413134b5d79654324142c99839f6"
+        );
+        let mut bytes = hex.split_ascii_whitespace();
+        let reply = std::array::from_fn(|_| u8::from_str_radix(bytes.next().unwrap(), 16).unwrap());
+        assert!(bytes.next().is_none());
+        check_board(reply);
     }
 }

@@ -126,7 +126,7 @@ For the **2008 3.6 TDV8**, the [wiring and service evidence](reports/L322%20I%20
 
 ## Review USB recordings
 
-Use **USB devices → Open USBPcap…** for [existing Mongoose captures](docs/usb-traces.md). Check the recorded board and firmware, extract received CAN frames or review an eligible DS2 fault read for private reference export. This works offline and leaves the active session untouched. Original USB files can contain unrelated private traffic. Keep them out of AI chats.
+Use **USB devices → Open USBPcap…** for [existing Mongoose captures](docs/usb-traces.md) in `.pcap` or `.pcapng` format. Check the recorded board and firmware, extract received CAN frames or review an eligible DS2 fault read for private reference export. This works offline and leaves the active session untouched. Original USB files can contain unrelated private traffic. Keep them out of AI chats.
 
 ## Experimental adapter tests
 
