@@ -120,12 +120,14 @@ enum Page: String, CaseIterable {
   case systems = "Systems"
   case faults = "Fault codes"
   case signals = "Telemetry"
+  case configuration = "Configuration"
 
   var icon: String {
     switch self {
     case .systems: return "square.grid.2x2"
     case .faults: return "exclamationmark.triangle"
     case .signals: return "waveform.path.ecg"
+    case .configuration: return "slider.horizontal.3"
 
     case .explore: return "chart.xyaxis.line"
     case .reader: return "doc.text.magnifyingglass"
@@ -153,7 +155,14 @@ struct MeasurementReview {
 
 @MainActor final class Session: ObservableObject {
   let options = profiles()
-  @Published var profile: Profile
+  @Published var configuration = ConfigurationReview()
+  @Published var profile: Profile {
+    didSet {
+      if oldValue.year != profile.year || oldValue.engine != profile.engine {
+        configuration = ConfigurationReview()
+      }
+    }
+  }
   @Published var page = Page.systems
   @Published var raw = false
   @Published var selectedSource = ""

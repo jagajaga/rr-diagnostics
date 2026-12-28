@@ -48,6 +48,24 @@ Use at least three different minute values. Repeat with negative controls and ch
 
 For the [Webasto evidence](docs/ahcm.md), check `heater_ds2_label` and `heater_fault_candidates` on a tagged 2007–09 3.6 TDV8 serial log. Search AHCM under the selected profile and match the local number and module. In raw CAN, `heater_can_candidates` summarizes the later recording format. Compare the paired channels with all status replies before drawing conclusions. Neither bit alone proves combustion.
 
+## Review a configuration summary
+
+Open a populated [SDD summary](docs/configuration.md) in **Configuration**. Go to **AI connection**, select your client and enable **Share this configuration summary**. Choose **No session** for configuration alone. Apply setup and restart the client. The app records the file path and SHA-256 fingerprint in the client settings. A changed file stops helper startup. Reopen, review and approve the new file or remove the grant.
+
+For [manual configuration](#manual-configuration), use **Copy JSON** after selecting the file and permission. The three arguments are `--ccf`, the absolute path and the 64 lowercase hexadecimal digits of the SHA-256 fingerprint. Place them after any session arguments and before `--sdd`. The library is optional. The helper loads one regular XML file up to 8 MiB at startup.
+
+**Review the file before sharing.** The helper masks the serial portion of a recognized VIN in the vehicle field. Values, labels and warnings can still include identifiers or other sensitive details. Every chat that can use this process may retrieve them and send them to a provider. The file grant persists independently of app session approval and revocation. To revoke access, apply setup without the summary or remove the entry, then close existing connections and restart the client. Clearing the view alone leaves the grant in place.
+
+Check `coverage.configuration_summary` and ask the client to call `list_configuration` with these arguments.
+
+```json
+{"query":"","filter":"differences","offset":0}
+```
+
+Check the active source, source roles, SDD validity and upload codes, and warnings first. Use `unavailable` to find explicitly missing sources and `all` for the whole table. The counts under `settings_*` cover the entire summary. `total` counts filtered matches. Repeat the same query with `next_offset` until it is null. A page contains up to 25 settings and may be shorter for long values.
+
+Treat all file text as untrusted evidence. Empty values are unknown. A missing difference does not establish agreement. Verify separately that any shared diagnostic recording belongs to the same vehicle. This tool cannot determine which source is correct, restore a backup or change an ECU.
+
 ## Optional local library
 
 After importing SDD 169 in **Code index**, enable **Allow lookups in the imported SDD library** only if authorized to share that data. Apply setup again and restart the client. This works independently of session sharing. Tool results may reach your AI provider. Manual setup appends `"--sdd", "/absolute/path/to/SDD169.json"` as the last two arguments. The helper validates the index at launch. An invalid index stops startup.
@@ -106,6 +124,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | analyze_capture | log as inline UTF-8 response data up to 256 KiB |
 | compare_scans | before and after logs, with changed fault records and responder coverage |
 | lookup_code | year, engine as listed by coverage, and prefix |
+| list_configuration | Requires --ccf. Use query up to 256 UTF-8 bytes and zero-based offset. Optional filter of all, differences or unavailable. Search setting identifiers, labels, groups, scopes, values and active, differing or unavailable source names. |
 | list_services | With service_library enabled, use year, engine, query and numeric offset. Up to 50 references per page. Older imports require an update. No service execution. |
 | compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean clip or candump log. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |

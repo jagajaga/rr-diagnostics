@@ -96,6 +96,7 @@ struct Desk: View {
           case .reader: reader
           case .explore: Explorer(s: s)
           case .library: library
+          case .configuration: ConfigurationView(s: s)
           case .assistant:
             ConnectionView(s: s, initialClient: initialClient, initialUSB: initialUSB)
           case .adapter: adapter
@@ -133,7 +134,7 @@ struct Desk: View {
       }.accessibilityLabel("Vehicle profile").disabled(s.adapterActive)
         .padding(.bottom, 17)
       ForEach(
-        [Page.systems, .faults, .signals, .explore, .library, .reader, .adapter, .assistant],
+        [Page.systems, .faults, .signals, .explore, .configuration, .library, .reader, .adapter, .assistant],
         id: \.self
       ) { p in
         if p == .reader {

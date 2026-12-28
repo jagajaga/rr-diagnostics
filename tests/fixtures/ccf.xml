@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic SDD summary. No vehicle observations or actual parameter identifiers. -->
+<ccf_summary>
+  <vehiclemodel><full_vin>SALLMAM738A123456</full_vin></vehiclemodel>
+  <ccf_session><session_initial>IPC_SYSTEM</session_initial><session_active>IPC_SYSTEM</session_active></ccf_session>
+  <ccf_source>
+    <source name="IPC_SYSTEM" role="master" type="module" validity="1" upload="1"/>
+    <source name="PCM_SYSTEM" role="backup" type="module" validity="1" upload="1"/>
+    <source name="AS_BUILT" role="as_built" type="file" validity="2" upload="2"/>
+  </ccf_source>
+  <ccf_data>
+    <parameter name="TEST_AUDIO" scope="personalisation">
+      <group_name><text><tm>Audio</tm></text></group_name>
+      <param_name><text><tm>Synthetic listening profile</tm></text></param_name>
+      <parameter_active><source name="IPC_SYSTEM"><value><text><tm>Studio</tm></text></value></source></parameter_active>
+      <parameter_mismatch><source name="PCM_SYSTEM"><value><text><tm>Concert</tm></text></value></source></parameter_mismatch>
+      <parameter_not_available><source name="AS_BUILT"/></parameter_not_available>
+    </parameter>
+    <parameter name="TEST_COUNT" scope="base">
+      <group_name><text><tm>Equipment</tm></text></group_name>
+      <param_name><text><tm>Sample channel count</tm></text></param_name>
+      <parameter_active><source><value><data type="BIN" formatted="4">04</data></value></source></parameter_active>
+    </parameter>
+    <parameter name="TEST_REGION" scope="market">
+      <group_name><text><tm>General</tm></text></group_name>
+      <param_name><text><tm>Example region</tm></text></param_name>
+      <parameter_active><source><value><text><tm>Test region</tm></text></value></source></parameter_active>
+    </parameter>
+  </ccf_data>
+  <validity_check><module name="AS_BUILT" type="Sample"> <text>Factory record unavailable in this example.</text></module></validity_check>
+</ccf_summary>

@@ -5,6 +5,49 @@ import SwiftUI
     _ = NSApplication.shared
     try testConnection()
     try testRelay()
+    let ccf = readConfiguration(path: "tests/fixtures/ccf.xml")
+    precondition(ccf.error.isEmpty && ccf.year == 2008 && ccf.active == "IPC_SYSTEM")
+    precondition(ccf.sources.count == 3 && !ccf.warnings.isEmpty)
+    let review = Session(loadLibrary: false)
+    let file = URL(fileURLWithPath: "tests/fixtures/ccf.xml")
+    review.configuration = ConfigurationReview(report: ccf, synthetic: true, url: file)
+    let approval = review.configuration.id
+    precondition(review.configuration.sharingArguments(approved: nil).isEmpty)
+    let args = review.configuration.sharingArguments(approved: approval)
+    precondition(args == ["--ccf", file.path, ccf.fingerprint])
+    let another = ConfigurationReview(report: ccf, synthetic: true, url: file)
+    precondition(another.sharingArguments(approved: approval).isEmpty)
+    let helper = ProcessInfo.processInfo.environment["RR_HELPER"]
+      ?? "out/RRDiagnostics.app/Contents/Helpers/rr-mcp"
+    let config = Connection(client: .persist, helper: helper, args: args)
+    let toolCount = try config.check()
+    precondition(toolCount >= 21 && config.persistPrompt.contains("list_configuration"))
+    precondition(review.configuration.visible.count == 3)
+    precondition(!review.configuration.yearMismatch(2008) && review.configuration.yearMismatch(2010))
+    review.page = .configuration
+    review.configuration.filter = .differences
+    let differences = review.configuration.visible
+    precondition(differences.count == 1 && differences[0].key == "TEST_AUDIO")
+    precondition(differences[0].unavailable == ["AS_BUILT"])
+    review.configuration.query = "test_count"
+    precondition(review.configuration.visible.isEmpty)
+    review.configuration.filter = .missing
+    precondition(review.configuration.visible.map(\.key) == ["TEST_COUNT"])
+    review.configuration.query = "AS_BUILT"
+    precondition(review.configuration.visible.count == 3)
+    review.configuration.filter = .all
+    review.configuration.query = "test_count"
+    precondition(review.configuration.visible.map(\.key) == ["TEST_COUNT"])
+    for query in ["  conCert ", "pcm_system", "Studio", "listening"] {
+      review.configuration.query = query
+      precondition(review.configuration.visible.map(\.key) == ["TEST_AUDIO"])
+    }
+    review.page = .systems
+    review.page = .configuration
+    precondition(review.configuration.query == "listening" && review.capture == nil)
+    review.choose(review.options.first { $0.year == 2008 && $0.engine != "3.6 TDV8" }!)
+    precondition(review.configuration.report == nil && review.configuration.query.isEmpty)
+    print("SDD · summary comparison, missing source, filters and profile change verified")
     let s = Session(loadLibrary: false)
     let monitor = Session(loadLibrary: false)
     monitor.useSddMonitor = true
@@ -162,16 +205,21 @@ import SwiftUI
     let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: home) }
+    // Keep the numeric fixture indices stable when adding pages.
+    let standardPages: [Page] = [
+      .reader, .explore, .library, .adapter, .assistant, .systems, .faults, .signals,
+    ]
+    precondition(Set(standardPages + [.configuration]) == Set(Page.allCases))
     for w in [960, 1380] {
       for (idx, p)
-        in (Page.allCases + [
+        in (standardPages + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
           .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
-          .systems, .adapter, .adapter, .reader, .signals,
+          .systems, .adapter, .adapter, .reader, .signals, .configuration, .configuration,
         ])
         .enumerated()
       {
-        let demo = idx >= Page.allCases.count
+        let demo = idx >= standardPages.count
         if demo {
           s.adopt(analyze(log: fixture), rawMode: false, log: fixture, synthetic: true)
           s.usb = "Synthetic scan · 7DF [03] · 7E8 no decoded reply · 7E9 answered"
@@ -182,6 +230,10 @@ import SwiftUI
           s.usb = usbInventory()
         }
         s.page = p
+        if p == .configuration {
+          s.configuration = idx == 31
+            ? ConfigurationReview() : ConfigurationReview(report: ccf, synthetic: true)
+        }
         if idx >= 10 {
           s.unsavedLog = nil
           s.usb = "No USB devices reported."

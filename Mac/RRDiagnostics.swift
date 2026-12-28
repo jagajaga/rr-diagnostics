@@ -148,6 +148,13 @@ import SwiftUI
       session.page = .signals
       print("SDD · packaged synthetic recording reopened")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_CCF_FIXTURE"] {
+      let report = readConfiguration(path: path)
+      guard report.error.isEmpty, !report.settings.isEmpty else { exit(1) }
+      session.configuration = ConfigurationReview(report: report, synthetic: true, url: URL(fileURLWithPath: path))
+      session.page = .configuration
+      print("SDD · packaged synthetic configuration summary opened")
+    }
     if let screen = ProcessInfo.processInfo.environment["RR_SCREEN"],
       let page = Page(rawValue: screen)
     {

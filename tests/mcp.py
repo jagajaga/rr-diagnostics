@@ -1,8 +1,10 @@
 """Exercise the actual packaged stdio executable without a network or vehicle."""
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 helper = sys.argv[1] if len(sys.argv)>1 else 'out/RRDiagnostics.app/Contents/Helpers/rr-mcp'
@@ -43,8 +45,10 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==20 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
+    assert len(tools)==21 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
+    assert not json.loads(call('coverage'))['configuration_summary']
+    rejected('list_configuration', query='', offset=0)
     rejected('request_session',action='current')
     rejected('collect_usb',wait_seconds=0)
     assert not json.loads(call('coverage'))['usb_identification']
@@ -340,3 +344,68 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/measurement.log'] + 
     else:
         assert 'monitor' not in result
     print('Synthetic manufacturer log checked with library sharing',bool(index))
+
+
+# An explicit process-level grant is independent of capture and library permissions.
+ccf = Path('tests/fixtures/ccf.xml')
+with tempfile.TemporaryDirectory() as folder:
+    shared = Path(folder) / 'summary.xml'
+    shared.write_bytes(ccf.read_bytes())
+    digest = hashlib.sha256(shared.read_bytes()).hexdigest()
+    args = [helper, '--ccf', str(shared), digest]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+        rpc('notifications/initialized',{},True)
+        scope = json.loads(call('coverage'))
+        assert scope['configuration_summary'] and not scope['operator_capture'] and not scope['sdd169']
+        shared.unlink()  # Subsequent requests must only access the startup snapshot.
+        def settings(query='', offset=0, **filters):
+            return json.loads(call('list_configuration', query=query, offset=offset, **filters))
+        full = settings()
+        assert full['active']=='IPC_SYSTEM' and full['year']==2008
+        assert 'SALLMAM738A123456' not in json.dumps(full) and str(shared) not in json.dumps(full) and digest not in json.dumps(full)
+        assert full['settings_count']==full['total']==len(full['entries'])==3
+        assert full['warnings'] and full['settings_with_differences']==1
+        assert {s['role'] for s in full['sources']}=={'master','backup','as_built'}
+        assert full['settings_with_unavailable']==3 and settings(filter='unavailable')['total']==3
+        assert settings('ipc_system')['total']==settings('as_built')['total']==3
+        row, = settings(filter='differences')['entries']
+        assert row['key']=='TEST_AUDIO' and row['value']=='Studio'
+        assert row['differences']==[dict(source='PCM_SYSTEM', value='Concert')]
+        assert row['unavailable']==['AS_BUILT']
+        assert settings('audio', filter='unavailable')['entries']==[row]
+        for term in ('test_audiO', 'Listening', 'STUDIO', ' concert ', 'pcm_system', 'AS_BUILT'):
+            assert row in settings(term)['entries']
+        assert settings('test_count', filter='differences')['total']==0
+        assert settings(offset=1, filter='all')['entries']==full['entries'][1:]
+        assert settings(offset=3)['entries']==[] and full['next_offset'] is None
+        rejected('list_configuration', query='', offset=0, path=str(ccf))
+        rejected('list_configuration', query='', offset=0, execute=True)
+        rejected('list_configuration', query='', offset=0, filter='write')
+        rejected('list_configuration', query='a'*257, offset=0)
+        rejected('list_configuration', query='', offset=-1)
+
+    shared.write_bytes(ccf.read_bytes().replace(b'Studio', b'Office'))
+    assert len(shared.read_bytes()) == len(ccf.read_bytes())
+    for bad in ([str(shared), digest], [str(ccf)], [str(fixture), digest], [str(ccf), digest, '--ccf', str(ccf), digest], []):
+        result = subprocess.run([helper, '--ccf', *bad], capture_output=True, input=b'', timeout=5)
+        assert result.returncode != 0 and not result.stdout
+    print('Configuration summary opt-in, source mismatches, search and snapshot isolation passed')
+
+    # Page past the row limit with distinct synthetic fields in a large summary.
+    xml = ccf.read_text()
+    region = xml[xml.index('<parameter name="TEST_REGION"'):xml.index('</ccf_data>')]
+    shared.write_text(xml.replace(region, ''.join(region.replace('TEST_REGION', 'FIELD_'+str(i)) for i in range(29))))
+    args = [helper, '--capture', str(fixture), '--ccf', str(shared), hashlib.sha256(shared.read_bytes()).hexdigest()] + (['--sdd', index] if index else [])
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+        rpc('notifications/initialized',{},True)
+        scope = json.loads(call('coverage'))
+        assert scope['configuration_summary'] and scope['operator_capture'] and scope['sdd169']==bool(index)
+        assert 'TEST_AUDIO' not in call('diagnose_session')
+        page = settings('field_')
+        assert page['total']==29 and page['next_offset']==len(page['entries'])==25
+        tail = settings('field_', offset=page['next_offset'])
+        assert tail['next_offset'] is None and len(tail['entries'])==4
+        assert len({r['key'] for r in page['entries']+tail['entries']})==29
+        print('Configuration summary paging and independent capture access passed')
