@@ -105,6 +105,10 @@ For a shared timeline, saved raw CAN clip or candump log, record which text you 
 
 The helper checks raw frames and a second hypothesis using complete normal-addressed classic CAN ISO-TP messages up to 64 bytes within each window. It checks declared lengths, consecutive frame sequence and gaps of at most one second within each message. It does not infer a flow-control partner. Offsets start at zero in the frame or assembled payload. The first 50 matches can include overlapping interpretations of the same traffic. Scrolling, other encodings, sparse traffic and built-in messages may give no match. A match cannot identify a sender or prove how to control the display. Never replay a candidate.
 
+### Use evidence from USB captures
+
+Use the Mac [USBPcap reviewer](docs/usb-traces.md) locally. The MCP helper cannot open the original USB file or export a reference. Review a saved CAN or DS2 log, open it in **Session** with the correct mode, then grant access to that session separately. The log may include VINs. Preserve the observed bus and source. A received-frame export cannot establish which requests were sent or whether other controllers were silent.
+
 ### Review DS2 body module records
 
 Use `diagnose_session` on a shared recording or `analyze_capture` with the complete [DS2 body module JSONL](docs/body-ds2.md). The helper cannot start a DS2 read. For 2007–09 recordings labelled BPM, HVAC, LCM, RAIN or SCLM, inspect `body_memory` and `body_memory_limits`. A null result means no complete supported exchange. An empty `body_memory.faults` array requires an explicit empty reply under the selected layout. Neither result proves the vehicle is fault-free.

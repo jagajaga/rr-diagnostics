@@ -70,8 +70,6 @@ impl Pipe for Peer {
             (2, "duplicate ack") => ack.extend(&done),
             _ => {}
         }
-        ack.extend(done);
-
         let count = self.count;
         let mut r = match (i, fault) {
             (0, "changed id") => frame(vec![NODE, 7, 0xa0, 0x33, 0x22, 0x11]),
@@ -89,14 +87,37 @@ impl Pipe for Peer {
         match (i, fault) {
             (1, "checksum") => r[4] ^= 1,
             (2, "duplicate reply") => r.extend_from_within(..),
-            (2, "double echo") => {
+            (2, "double echo" | "early double echo") => {
                 r.splice(..0, q.iter().copied());
             }
             _ => {}
         }
-        if fault != "no echo" {
+        // Move the confirmation across the same intact byte stream. A stale
+        // reply may start with the node and length of this request.
+        let early = match (i, fault) {
+            (0, "early identity") => r.len(),
+            (1, "early count") => r.len(),
+            (1, "split count") => 2,
+            (2, "split record") => 1,
+            _ => 0,
+        };
+        if early != 0 {
+            ack.extend(indication(&r[..early]));
+            r.drain(..early);
+        } else if fault != "no echo" {
             r.splice(..0, q.iter().copied());
+            let prefix = match (i, fault) {
+                (_, "early echo" | "early double echo") => q.len(),
+                (_, "split echo") => q.len() - 1,
+                (1, "echo and early count") => q.len() + 1,
+                _ => 0,
+            };
+            for chunk in r[..prefix].chunks(2) {
+                ack.extend(indication(chunk));
+            }
+            r.drain(..prefix);
         }
+        ack.extend(done);
         for chunk in r.chunks(4) {
             ack.extend(indication(chunk));
         }
@@ -134,7 +155,7 @@ fn run(fault: &'static str, max_records: u8, count: u8) -> (String, String, Fake
 #[test]
 fn reads_only_the_current_count_up_to_the_demonstrated_limit() {
     for (limit, count) in [(0, 0), (2, 0), (2, 1), (2, 2), (8, 8)] {
-        for fault in ["", "no echo"] {
+        for fault in ["", "no echo", "early echo", "split echo"] {
             let (note, log, peer) = run(fault, limit, count);
             assert!(!note.contains("Incomplete"), "{note}");
             assert!(peer.ops.ends_with(&[7, 5]));
@@ -149,6 +170,24 @@ fn reads_only_the_current_count_up_to_the_demonstrated_limit() {
                 assert_eq!(a.heater_faults[0].occurrences, 1);
             }
         }
+    }
+}
+
+#[test]
+fn ds2_rejects_replies_started_before_transmit_confirmation() {
+    for (fault, expected) in [
+        ("early identity", 1),
+        ("early count", 2),
+        ("split count", 2),
+        ("split record", 3),
+        ("echo and early count", 2),
+    ] {
+        let (note, log, peer) = run(fault, 2, 2);
+        assert!(note.contains("Incomplete"), "{fault} {note}");
+        assert_eq!(peer.reads.len(), expected, "{fault} {note}");
+        assert!(peer.ops.ends_with(&[7, 5]), "{fault} {note}");
+        assert!(log.contains("incomplete"));
+        assert!(crate::analyze(log).heater_faults.is_empty(), "{fault}");
     }
 }
 
@@ -169,6 +208,7 @@ fn no_retries_or_partial_diagnoses() {
         ("short", 3),
         ("duplicate reply", 3),
         ("double echo", 3),
+        ("early double echo", 3),
         ("stale", 3),
         ("failure", 3),
         ("missing", 3),

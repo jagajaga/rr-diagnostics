@@ -4,6 +4,7 @@ pub mod bridge;
 mod sdd;
 pub use sdd::*;
 mod mongoose;
+pub use mongoose::{UsbTraceReview, inspect_usb_trace};
 mod wire;
 pub use wire::freeze::freeze_capture;
 

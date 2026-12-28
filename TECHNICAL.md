@@ -407,6 +407,10 @@ One socket gets one request, a monotonic local ID and at most one approved resul
 
 With `--app --usb`, a separate call to `collect_usb` can enumerate the Mac even when the listener is off. The baseline uses transient nusb device IDs. A match is a DrewTech vendor ID, a local manufacturer or product hint, or a change since the baseline. Two consecutive samples are preferred. A zero-second check or deadline may return a single sample. The 18E1:0104 layout check shares the direct driver's validation function. The metadata tool sends no firmware or ECU commands. No hardware provenance is inferred from this report.
 
+## USBPcap recordings
+
+The [offline importer](docs/usb-traces.md) checks a single USB session, compares board replies and extracts supported CAN or DS2 recordings. Four original public USB files and two generated fixtures exercise the Mac reader. The serial driver and importer reject DS2 responses that begin before matching transmit confirmation, while allowing a split local echo.
+
 ## Disconnected board check
 
 The [operator workflow](MCP.md#optional-board-check-with-any-supported-client) is separate from the metadata watch. The helper sends a board request (B and the four code bytes) to the app. A request alone starts no adapter action. Only a local operator can select the transport. Review enumerates the candidates again and requires one matching 18E1:0104 device and the reference endpoint layout. The single-use approval is bound to the local request, device ID, USB release, active configuration bytes and any selected serial port. A fresh check occurs before sending and after a successful exchange. These observations cannot authenticate hardware or detect every physical swap.

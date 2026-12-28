@@ -46,6 +46,10 @@ import SwiftUI
       try testRelay(telemetryOnly: true)
       return
     }
+    try testUSBCAN()
+    if CommandLine.arguments.contains("--usb-can") { return }
+    try testUSBRecording()
+    if CommandLine.arguments.contains("--usb-trace") { return }
     try testBodyMemory()
     if CommandLine.arguments.contains("--body") { return }
     try testExtendedRecords()
@@ -1073,4 +1077,116 @@ import SwiftUI
   precondition(s.unsavedLog == saved && s.capture?.bodyMemory?.origin == "recording")
   precondition(s.serialReview(action) == nil)
   print("DS2 · body module approval, capture, labels, empty reply and report passed")
+}
+
+@MainActor private func testUSBRecording() throws {
+  let path = URL(fileURLWithPath: "tests/fixtures/body-usb.pcap")
+  let s = Session(loadLibrary: false)
+  let original = s.captureRevision
+  let vin = "SALLMAM738A123456"
+  s.page = .adapter
+  s.usbRecording = try USBRecording(url: path)
+  precondition(s.usbRecording!.initial.ds2 && !s.usbRecording!.canCheck)
+  precondition(!s.usbRecording!.canExportFrames)
+  precondition(s.usbRecording!.initial.reference == nil && s.usbRecording!.approval == nil)
+  s.usbRecording?.vin = vin
+  precondition(!s.usbRecording!.canCheck)
+  s.usbRecording?.module = "BPM"
+  precondition(s.usbRecording!.canCheck)
+  func finish() {
+    let deadline = Date().addingTimeInterval(5)
+    while s.busy && Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    precondition(!s.busy)
+  }
+  s.checkUSBLabels()
+  s.usbRecording?.module = "RAIN"
+  finish()
+  precondition(s.usbRecording!.result == nil)
+  s.usbRecording?.module = "BPM"
+  s.checkUSBLabels()
+  finish()
+  let approved = s.usbRecording!.approval!
+  let log = s.usbRecording!.reference(for: approved)!
+  precondition(bodyReview(log: log, year: 2008, engine: "3.6 TDV8") == s.usbRecording!.result!.review)
+  precondition(s.captureRevision == original && s.capture == nil && s.captureURL == nil && s.unsavedLog == nil)
+  precondition(!s.canShare && s.serialReview(.body) == nil && !s.adapterActive)
+  s.usbRecording?.vin = "SALLMAM738A123457"
+  precondition(s.usbRecording!.approval == nil && s.usbRecording!.reference(for: approved) == nil)
+  s.usbRecording?.vin = vin
+  s.usbRecording?.checkLabels()
+  precondition(s.usbRecording!.approval != nil && s.usbRecording!.reference(for: approved) == nil)
+  s.usbRecording?.module = "HVAC"
+  s.usbRecording?.checkLabels()
+  precondition(s.usbRecording!.approval == nil)
+  s.usbRecording?.module = "BPM"
+  s.usbRecording?.vin = "INVALID"
+  precondition(!s.usbRecording!.canCheck)
+  s.page = .reader
+  precondition(s.usbRecording == nil)
+
+  let fm = FileManager.default
+  let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+  defer { try? fm.removeItem(at: dir) }
+  let output = dir.appendingPathComponent("reference.jsonl")
+  try USBRecording.write(log, to: output)
+  let mode = try fm.attributesOfItem(atPath: output.path)[.posixPermissions] as? NSNumber
+  precondition(mode?.intValue == 0o600)
+  do {
+    try USBRecording.write("overwrite", to: output)
+    preconditionFailure("Replaced an existing reference")
+  } catch {}
+  let copy = try String(contentsOf: output, encoding: .utf8)
+  precondition(copy == log)
+  let oversized = dir.appendingPathComponent("oversized.pcap")
+  precondition(fm.createFile(atPath: oversized.path, contents: nil))
+  let file = try FileHandle(forWritingTo: oversized)
+  try file.truncate(atOffset: UInt64(USBRecording.limit + 1))
+  try file.close()
+  do {
+    _ = try USBRecording(url: oversized)
+    preconditionFailure("Accepted an oversized USB recording")
+  } catch {}
+  print("USBPcap · labels, stale approvals, bounded import and private reference export passed")
+}
+
+@MainActor private func testUSBCAN() throws {
+  let path = URL(fileURLWithPath: "tests/fixtures/can-usb.pcap")
+  let s = Session(loadLibrary: false)
+  let original = s.captureRevision
+  s.page = .adapter
+  let doc = try USBRecording(url: path)
+  s.usbRecording = doc
+  precondition(doc.canExportFrames && !doc.initial.responses && !doc.initial.ds2)
+  precondition(doc.openFrames == "Session → Open raw CAN")
+  precondition(!doc.canCheck && doc.approval == nil && doc.initial.reference == nil)
+  let fm = FileManager.default
+  let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+  defer { try? fm.removeItem(at: dir) }
+  let output = dir.appendingPathComponent("received.log")
+  let wrong = dir.appendingPathComponent("wrong.jsonl")
+  for (url, revision) in [(wrong, doc.revision), (output, UUID())] {
+    do {
+      try doc.writeFrames(to: url, accepted: revision)
+      preconditionFailure("Accepted a wrong extension or stale USB review")
+    } catch {}
+    precondition(!fm.fileExists(atPath: url.path))
+  }
+  try doc.writeFrames(to: output, accepted: doc.revision)
+  let mode = try fm.attributesOfItem(atPath: output.path)[.posixPermissions] as? NSNumber
+  precondition(mode?.intValue == 0o600)
+  do {
+    try doc.writeFrames(to: output, accepted: doc.revision)
+    preconditionFailure("Replaced a CAN export")
+  } catch {}
+  let copy = try Session.captureText(output)
+  precondition(copy == doc.initial.canLog)
+  let raw = inspectLog(log: copy, raw: true)
+  precondition(!raw.packets.isEmpty && raw.damaged == 0)
+  precondition(s.captureRevision == original && s.capture == nil && s.captureURL == nil)
+  precondition(!s.canShare && s.unsavedLog == nil && !s.adapterActive)
+  print("USBPcap · private CAN export, raw import and session isolation passed")
 }

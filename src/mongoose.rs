@@ -1,6 +1,10 @@
 //! MongoosePro JLR USB transport.
 //! Reference: wheelerlaw/mongoosepro-arm64 dtmonpro.c at 8eddee5.
 mod board;
+mod trace;
+#[cfg(test)]
+mod trace_tests;
+pub use trace::{UsbTraceReview, inspect_usb_trace};
 mod collection;
 pub use board::{BoardCheck, BoardReport, review_board};
 mod serial;

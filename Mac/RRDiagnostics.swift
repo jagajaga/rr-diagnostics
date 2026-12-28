@@ -446,6 +446,28 @@ import SwiftUI
                    : search ? "VIN · pending identification without a capture grant"
                    : "USB · pending board review without a capture grant")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_USB_TRACE"] {
+      var doc = try USBRecording(url: URL(fileURLWithPath: path), synthetic: true)
+      guard doc.initial.ds2, doc.initial.reference == nil, !doc.canCheck else { exit(1) }
+      doc.module = "BPM"
+      doc.vin = "SALLMAM738A123456"
+      doc.checkLabels()
+      guard let approval = doc.approval, let log = doc.reference(for: approval),
+        bodyReview(log: log, year: 2008, engine: "3.6 TDV8") == doc.result?.review,
+        session.capture == nil, !session.canShare, !session.adapterActive else { exit(1) }
+      session.page = .adapter
+      session.usbRecording = doc
+      print("USBPcap · synthetic DS2 recording reviewed separately from the active session")
+    }
+    if let path = ProcessInfo.processInfo.environment["RR_USB_CAN"] {
+      let doc = try USBRecording(url: URL(fileURLWithPath: path), synthetic: true)
+      guard doc.canExportFrames, !doc.initial.responses, !doc.initial.ds2,
+        !doc.canCheck, doc.approval == nil, session.capture == nil,
+        !session.canShare, !session.adapterActive else { exit(1) }
+      session.page = .adapter
+      session.usbRecording = doc
+      print("USBPcap · synthetic CAN capture ready for local export")
+    }
     for width in [960, 1380] {
       let host = NSHostingView(
         rootView: ZStack {

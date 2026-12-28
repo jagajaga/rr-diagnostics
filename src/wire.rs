@@ -6,6 +6,7 @@ mod measurement;
 pub(crate) mod monitor;
 pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
 mod pin8;
+pub(crate) use pin8::ds2_order_valid;
 mod power;
 pub use monitor::MonitorControl;
 mod address;

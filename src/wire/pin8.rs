@@ -9,7 +9,16 @@ pub(super) const LINE: u16 = 0x0301;
 pub(super) struct Line {
     pub start: Option<Instant>,
     bytes: Vec<u8>,
+    early_len: usize,
 }
+
+// Before a matching 0106 only a local echo can be attributed to this read.
+// Check the whole stream: an early address byte alone could be the start of
+// either an echo or a stale reply. The module parser checks the reply itself.
+pub(crate) fn ds2_order_valid(request: &[u8], received: &[u8], early_len: usize) -> bool {
+    early_len == 0 || (early_len <= request.len() && received.starts_with(request))
+}
+
 impl<T: Pipe> Link<'_, T> {
     pub(super) fn receive_line(&mut self, b: &[u8]) -> Result<(), String> {
         let start = self
@@ -24,6 +33,9 @@ impl<T: Pipe> Link<'_, T> {
             return Err("Unrecognized serial record or receive status".into());
         }
         self.line.bytes.extend(&b[24..]);
+        if self.tx != Transmission::Confirmed {
+            self.line.early_len = self.line.bytes.len();
+        }
         self.count += 1;
         writeln!(
             self.log,
@@ -65,7 +77,7 @@ impl<T: Pipe> Link<'_, T> {
         payload.extend(req);
         self.line = Line {
             start: Some(start),
-            bytes: vec![],
+            ..Line::default()
         };
         let issued = start.elapsed().as_secs_f64();
         writeln!(self.journal, "DS2 request attempted · {}", hex(req)).unwrap();
@@ -82,6 +94,9 @@ impl<T: Pipe> Link<'_, T> {
         result?;
         if self.tx != Transmission::Confirmed || !self.rx.is_empty() {
             return Err("Unconfirmed DS2 transmission or incomplete envelope".into());
+        }
+        if !ds2_order_valid(req, &self.line.bytes, self.line.early_len) {
+            return Err("DS2 reply started before transmission confirmation.".into());
         }
         Ok(())
     }

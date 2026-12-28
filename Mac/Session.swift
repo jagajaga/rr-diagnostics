@@ -1,4 +1,6 @@
 import SwiftUI
+import Darwin
+import UniformTypeIdentifiers
 
 enum CanRoute: String, CaseIterable {
   case hs29, ms29, hs11, ms11
@@ -205,6 +207,116 @@ struct AdapterReview: Identifiable, Equatable {
   var id: String { action.rawValue }
 }
 
+// USB recordings stay separate from the open diagnostic session and its MCP grants.
+struct USBRecording {
+  static let modules = ["BPM", "HVAC", "LCM", "RAIN", "SCLM", "PAM", "AHCM"]
+  static let limit = 32 * 1024 * 1024
+
+  private struct InvalidFile: LocalizedError {
+    var errorDescription: String? { "Choose a regular USBPcap file up to 32 MiB." }
+  }
+
+  let name: String
+  let synthetic: Bool
+  private let bytes: Data
+  let initial: UsbTraceReview
+  private(set) var result: UsbTraceReview?
+  private(set) var revision = UUID()
+  var module = "" { didSet { invalidate() } }
+  var vin = "" { didSet { invalidate() } }
+
+  init(url: URL, synthetic: Bool = false) throws {
+    self.synthetic = synthetic
+    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+    guard values.isRegularFile == true, let size = values.fileSize, (1...Self.limit).contains(size)
+    else { throw InvalidFile() }
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    var data = Data()
+    while let chunk = try file.read(upToCount: min(1_048_576, size + 1 - data.count)),
+          !chunk.isEmpty {
+      data.append(chunk)
+      guard data.count <= size else { throw InvalidFile() }
+    }
+    guard data.count == size else { throw InvalidFile() }
+    name = url.lastPathComponent
+    bytes = data
+    initial = inspectUsbTrace(bytes: data, module: "", vin: "")
+  }
+
+  private mutating func invalidate() {
+    revision = UUID()
+    result = nil
+  }
+
+  var canCheck: Bool {
+    initial.ds2 && Self.modules.contains(module) && vin.utf8.count == 17
+      && vin.utf8.allSatisfy { $0 < 128 }
+  }
+
+  mutating func checkLabels() {
+    invalidate()
+    guard canCheck else { return }
+    result = inspectUsbTrace(bytes: bytes, module: module, vin: vin.uppercased())
+  }
+
+  struct Approval: Identifiable {
+    let id: UUID
+    let module: String
+    let vin: String
+  }
+
+  var approval: Approval? {
+    guard let result, result.ds2, result.reference?.isEmpty == false, result.review?.isEmpty == false
+    else { return nil }
+    return Approval(id: revision, module: module, vin: vin.uppercased())
+  }
+
+  func reference(for accepted: Approval) -> String? {
+    guard approval?.id == accepted.id else { return nil }
+    return result?.reference
+  }
+
+  var canExportFrames: Bool {
+    !initial.ds2 && initial.canLog?.isEmpty == false
+  }
+
+  var openFrames: String {
+    initial.responses ? "Session → Open responses" : "Session → Open raw CAN"
+  }
+
+  func writeFrames(to url: URL, accepted: UUID) throws {
+    guard revision == accepted, canExportFrames, let log = initial.canLog else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    try Self.writePrivate(log, to: url, suffix: "log")
+  }
+
+  static func write(_ reference: String, to url: URL) throws {
+    try writePrivate(reference, to: url, suffix: "jsonl")
+  }
+
+  // Never replace the original recording or an existing export. Files can
+  // contain full VINs, so restrict them to their owner from creation.
+  private static func writePrivate(_ text: String, to url: URL, suffix: String) throws {
+    guard url.pathExtension.lowercased() == suffix else {
+      throw CocoaError(.fileWriteInvalidFileName)
+    }
+    let descriptor = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+    guard descriptor >= 0 else {
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    do {
+      try file.write(contentsOf: Data(text.utf8))
+      try file.close()
+    } catch {
+      try? FileManager.default.removeItem(at: url)
+      throw error
+    }
+  }
+}
+
 enum Page: String, CaseIterable {
   case reader = "Session"
   case explore = "Signal explorer"
@@ -306,7 +418,10 @@ struct TimelineShare: Identifiable {
       }
     }
   }
-  @Published var page = Page.systems
+  @Published var page = Page.systems {
+    didSet { if page != .adapter { usbRecording = nil } }
+  }
+  @Published var usbRecording: USBRecording?
   @Published var raw = false
   @Published var selectedSource = ""
   @Published var counts = [String: Int]()
@@ -675,6 +790,80 @@ struct TimelineShare: Identifiable {
     captureURL = url
     unsavedLog = nil
   }
+  func openUSBRecording() {
+    guard !busy, page == .adapter else { return }
+    let panel = NSOpenPanel()
+    panel.title = "Open a classic USBPcap recording"
+    panel.message = "Select a .pcap file up to 32 MiB. Analysis stays on this Mac."
+    panel.allowedContentTypes = [UTType(filenameExtension: "pcap") ?? .data]
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    usbRecording = nil
+    busy = true
+    Task {
+      defer { busy = false }
+      do {
+        let doc = try await Task.detached(priority: .userInitiated) { try USBRecording(url: url) }.value
+        if page == .adapter { usbRecording = doc }
+      } catch { notice = error.localizedDescription }
+    }
+  }
+
+  func checkUSBLabels() {
+    guard !busy, let current = usbRecording, current.canCheck else { return }
+    busy = true
+    Task {
+      defer { busy = false }
+      let checked = await Task.detached(priority: .userInitiated) {
+        var doc = current
+        doc.checkLabels()
+        return doc
+      }.value
+      guard usbRecording?.revision == current.revision else { return }
+      usbRecording = checked
+    }
+  }
+
+  func saveUSBCAN(_ revision: UUID) {
+    guard !busy, let current = usbRecording, current.revision == revision,
+      current.canExportFrames else { return }
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = current.initial.responses ? "CAN-responses.log" : "CAN-received.log"
+    panel.message = "Choose a new private .log file. Received frames can include VINs."
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    guard !busy, usbRecording?.revision == revision else {
+      notice = "The recording changed. Review it again."
+      return
+    }
+    busy = true
+    Task {
+      defer { busy = false }
+      do {
+        try await Task.detached(priority: .userInitiated) {
+          try current.writeFrames(to: url, accepted: revision)
+        }.value
+        if usbRecording?.revision == revision { usbRecording = nil }
+        notice = "CAN log saved. To inspect it, choose " + current.openFrames + "."
+      } catch { notice = error.localizedDescription }
+    }
+  }
+
+  func saveUSBReference(_ approval: USBRecording.Approval) {
+    guard !busy, usbRecording?.reference(for: approval) != nil else { return }
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = approval.module + "-reference.jsonl"
+    panel.message = "Choose a new private JSONL file. The reference contains the VIN and module identity."
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    guard !busy, let reference = usbRecording?.reference(for: approval) else {
+      notice = "The recording or labels changed. Check them again."
+      return
+    }
+    do {
+      try USBRecording.write(reference, to: url)
+      usbRecording = nil
+      notice = "Reference saved. Use Open reference… in the matching DS2 operation to review it separately."
+    } catch { notice = error.localizedDescription }
+  }
+
   func compare() {
     let p = NSOpenPanel()
     if p.runModal() == .OK, let url = p.url {

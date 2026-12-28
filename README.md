@@ -108,6 +108,10 @@ For the **2008 3.6 TDV8**, the [wiring and service evidence](reports/L322%20I%20
 
 **Session → Open responses** also accepts [I-bus recordings and paired pin 8 CSV](TECHNICAL.md#i-bus-recordings). Review the latest observations in Systems and individual packets in Signal explorer. Obtaining internal I-bus traffic requires a separate observer. No raw forwarding, clock setting or cluster display changes are available.
 
+## Review USB recordings
+
+Use **USB devices → Open USBPcap…** for [existing Mongoose captures](docs/usb-traces.md). Check the recorded board and firmware, extract received CAN frames or review an eligible DS2 fault read for private reference export. This works offline and leaves the active session untouched. Original USB files can contain unrelated private traffic. Keep them out of AI chats.
+
 ## Experimental adapter tests
 
 Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V168 does not identify a USB revision. Only a single matching 18E1:0104 device can run these tests. Each operation requires confirmation. Close other diagnostic software first.

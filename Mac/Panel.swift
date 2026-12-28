@@ -101,7 +101,10 @@ struct Desk: View {
           {
             Button("Recording · Stop") { s.stopMonitor() }.disabled(s.stopping)
           }
-          if s.page == .adapter || s.adapterActive {
+          if s.page == .adapter, let recording = s.usbRecording {
+            if recording.synthetic { Text("SYNTHETIC CAPTURE").tagText(amber) }
+            else { Text("LOCAL FILE").tagText() }
+          } else if s.page == .adapter || s.adapterActive {
             Text("EXPERIMENTAL").tagText(amber)
           } else if s.example
             && [.systems, .faults, .reader, .signals, .explore, .library].contains(s.page)
@@ -128,7 +131,12 @@ struct Desk: View {
           case .configuration: ConfigurationView(s: s)
           case .assistant:
             ConnectionView(s: s, initialClient: initialClient, initialUSB: initialUSB)
-          case .adapter: adapter
+          case .adapter:
+            if let recording = s.usbRecording {
+              USBRecordingPanel(s: s, recording: recording)
+            } else {
+              adapter
+            }
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       }.padding(26).background(base)
@@ -652,6 +660,7 @@ struct Desk: View {
       HStack {
         Text("Output").font(.headline)
         Spacer()
+        Button("Open USBPcap…") { s.openUSBRecording() }.disabled(s.busy)
         Button("Compare GM II stream…") { s.compare() }.disabled(s.busy)
       }
       ScrollView {
@@ -660,6 +669,88 @@ struct Desk: View {
       }.card()
       Text("Review device details and VINs before sharing. Save captures before quitting.")
         .foregroundStyle(amber)
+    }
+  }
+}
+
+struct USBRecordingPanel: View {
+  @ObservedObject var s: Session
+  let recording: USBRecording
+  @State private var export: USBRecording.Approval?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 15) {
+      HStack {
+        Label(recording.name, systemImage: "doc.text").font(.headline).lineLimit(1)
+          .truncationMode(.middle)
+        Spacer()
+        if s.busy { ProgressView().controlSize(.small) }
+        Button("Open USBPcap…") { s.openUSBRecording() }.disabled(s.busy)
+        Button("Close") { s.usbRecording = nil }
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("USB recording").font(.headline)
+            Text((recording.result ?? recording.initial).summary)
+              .font(.callout.monospaced()).textSelection(.enabled)
+              .fixedSize(horizontal: false, vertical: true)
+          }.card()
+          if recording.canExportFrames {
+            VStack(alignment: .leading, spacing: 10) {
+              HStack {
+                Text(recording.initial.responses ? "CAN responses" : "Raw CAN").font(.headline)
+                Spacer()
+                Button("Save CAN log…") { s.saveUSBCAN(recording.revision) }
+                  .buttonStyle(.borderedProminent).disabled(s.busy)
+              }
+              Text("Received frames only. The log may contain VINs.").foregroundStyle(amber)
+              Text("To inspect the saved log, choose " + recording.openFrames + ".")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.card()
+          }
+          if recording.initial.ds2 {
+            VStack(alignment: .leading, spacing: 12) {
+              Text("DS2 reference").font(.headline)
+              Text("Use the module and VIN from the original diagnostic report. These labels cannot verify the vehicle or controller.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+              HStack(spacing: 12) {
+                Picker("Module", selection: Binding(
+                  get: { recording.module }, set: { s.usbRecording?.module = $0 }
+                )) {
+                  Text("Choose…").tag("")
+                  ForEach(USBRecording.modules, id: \.self) { Text($0).tag($0) }
+                }.frame(width: 161)
+                TextField("17-character VIN", text: Binding(
+                  get: { recording.vin }, set: { s.usbRecording?.vin = $0 }
+                )).textFieldStyle(.roundedBorder).font(.body.monospaced())
+                  .accessibilityLabel("VIN from original report")
+                Button("Check labels") { s.checkUSBLabels() }.disabled(!recording.canCheck)
+              }.disabled(s.busy)
+              if let review = recording.result?.review, let approval = recording.approval {
+                Divider()
+                Text(review).font(.callout.monospaced()).textSelection(.enabled)
+                  .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                  Text("JSONL includes the VIN and module identity.").foregroundStyle(amber)
+                  Spacer()
+                  Button("Save reference…") { export = approval }
+                    .buttonStyle(.borderedProminent).disabled(s.busy)
+                }
+              }
+            }.card()
+          }
+        }
+      }
+      Text("The USB file stays on this Mac, separate from the open session. No commands are sent.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+    .alert(item: $export) { approved in
+      Alert(
+        title: Text("Save a DS2 reference for " + approved.module + "?"),
+        message: Text("Confirm an independent, successful read from this exact controller for VIN " + approved.vin + ". Never use a simulated read as a reference. A bench read needs separate approval."),
+        primaryButton: .default(Text("Confirm and save…")) { s.saveUSBReference(approved) },
+        secondaryButton: .cancel())
     }
   }
 }
