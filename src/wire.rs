@@ -1,5 +1,6 @@
 //! MongoosePro JLR application framing. Evidence and limits in TECHNICAL.md.
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
+pub(crate) mod calibration;
 pub(crate) mod freeze;
 mod jlr;
 mod measurement;
@@ -74,6 +75,7 @@ pub(crate) enum Mode {
     Obd,
     Scan,
     Freeze(std::sync::Arc<SurveyControl>),
+    Calibration(std::sync::Arc<SurveyControl>),
     Monitor(std::sync::Arc<MonitorControl>),
     Measurement(
         std::sync::Arc<crate::Sdd>,
@@ -118,6 +120,7 @@ struct Link<'a, T: Pipe> {
     supply: power::Supply,
     tx: Transmission,
     freeze: Option<freeze::Window>,
+    calibration: Option<calibration::Guard>,
     journal: String,
     extended: bool,
     discovering: bool,
@@ -158,6 +161,9 @@ impl<T: Pipe> Link<'_, T> {
         // even one with a plausible future sequence, is never bus traffic.
         if word(b, 4) & 0x8000 != 0 {
             return Err("Unexpected adapter reply outside the matching command".into());
+        }
+        if let Some(guard) = self.calibration.as_mut() {
+            guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
         }
         if self.recorder.is_some() && matches!(word(b, 4), 9 | 10) {
             return self.observe(b);
@@ -377,9 +383,12 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Parking(reference) => self.parking(reference)?,
             Mode::Body(reference, control) => self.body(reference, &control)?,
             Mode::Heater(reference, control) => self.heater(reference, &control)?,
-            Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Monitor(_) => {
+            Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_) => {
                 if matches!(mode, Mode::Freeze(_)) {
                     self.freeze = Some(freeze::Window::Idle);
+                }
+                if matches!(mode, Mode::Calibration(_)) {
+                    self.calibration = Some(Default::default());
                 }
                 self.channel = Some(ISO);
                 self.command(ISO, 6, &[0, 0, 0, 0, 0x20, 0xa1, 7, 0])?;
@@ -390,7 +399,10 @@ impl<T: Pipe> Link<'_, T> {
                         2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe8, 0, 0, 0, 7, 0xe0, 0,
                     ],
                 )?;
-                if matches!(mode, Mode::Scan | Mode::Freeze(_) | Mode::Monitor(_)) {
+                if matches!(
+                    mode,
+                    Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_)
+                ) {
                     self.add_filter(
                         ISO,
                         &[
@@ -399,6 +411,8 @@ impl<T: Pipe> Link<'_, T> {
                     )?;
                     if let Mode::Monitor(control) = mode {
                         self.record_obd(&control)?;
+                    } else if let Mode::Calibration(control) = mode {
+                        self.read_calibration(&control)?;
                     } else if let Mode::Freeze(control) = mode {
                         self.read_freeze(&control)?;
                     } else {
@@ -429,7 +443,7 @@ impl<T: Pipe> Link<'_, T> {
         self.filters.push(handle);
         Ok(())
     }
-    fn obd_read(&mut self, service: &[u8]) -> Result<(), String> {
+    fn obd_send(&mut self, service: &[u8]) -> Result<(), String> {
         let mut data = vec![
             64,
             0,
@@ -449,12 +463,16 @@ impl<T: Pipe> Link<'_, T> {
             0xdf,
         ];
         data.extend(service);
-        let begin = self.log.len();
         write!(self.journal, "\n7DF {service:02X?}").unwrap();
         if let Some(window) = self.freeze.as_mut() {
             *window = freeze::Window::Receiving(0);
         }
         self.command(ISO, 8, &data)?;
+        Ok(())
+    }
+    fn obd_read(&mut self, service: &[u8]) -> Result<(), String> {
+        let begin = self.log.len();
+        self.obd_send(service)?;
         self.collect(1300)?;
         if let Some(window) = self.freeze.as_mut() {
             *window = freeze::Window::Idle;
@@ -547,6 +565,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         supply: Default::default(),
         tx: Transmission::Idle,
         freeze: None,
+        calibration: None,
         journal: String::new(),
         extended: false,
         discovering: false,
@@ -600,6 +619,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 mod tests {
     mod address_tests;
     mod body_tests;
+    mod calibration_tests;
     mod filter_trace;
     mod freeze_tests;
     mod heater_tests;

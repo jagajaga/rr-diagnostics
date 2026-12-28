@@ -393,7 +393,9 @@ private struct AppRequests: View {
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
-            if r.freeze {
+            if r.calibration {
+              Text("Reading OBD calibration IDs…")
+            } else if r.freeze {
               Text("Reading OBD freeze frame 00…")
             } else {
               let count = r.vinSearch ? vinSearchRoutes().count : (r.scanAction?.routes(year: s.profile.year).count ?? 0)
@@ -415,7 +417,7 @@ private struct AppRequests: View {
               Text("USB serial").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218).disabled(s.busy)
             Spacer()
-            Button(r.vinSearch ? "Review VIN search…" : r.freeze ? "Review read…"
+            Button(r.vinSearch ? "Review VIN search…" : (r.freeze || r.calibration) ? "Review read…"
               : r.telemetry ? "Review recording…" : "Review scan…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: action, profile: s.title,
@@ -427,7 +429,7 @@ private struct AppRequests: View {
           if r.telemetry {
             Text("Check support, then send up to 36 requests for RPM, coolant temperature, speed, engine load, manifold pressure and airflow.")
               .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          } else if action == .address || action == .inspection || action == .media || action == .freeze {
+          } else if action == .address || action == .inspection || action == .media || action == .freeze || action == .calibration {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text("Isolated test buses only. Compare the code. Results need a second approval.")
@@ -457,12 +459,13 @@ private struct AppRequests: View {
             : a.scan == .inspection ? "Detailed scan · "
             : a.scan == .media ? "Media scan · "
             : a.scan == .freeze ? "Read OBD freeze frame · "
+            : a.scan == .calibration ? "Read OBD calibration IDs · "
             : a.scan == .monitor ? "Record OBD telemetry · "
             : a.scan != nil ? "Start test scan · " : "Share snapshot · ")
             + a.code + "?"),
         message: Text(a.detail),
         primaryButton: .default(
-          Text(a.scan == .identify ? "Find VIN" : a.scan == .freeze ? "Read"
+          Text(a.scan == .identify ? "Find VIN" : (a.scan == .freeze || a.scan == .calibration) ? "Read"
             : a.scan == .monitor ? "Record" : a.scan != nil ? "Start scan" : "Share")
         ) {
           if a.scan != nil {

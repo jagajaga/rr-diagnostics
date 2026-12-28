@@ -25,8 +25,11 @@ mod address;
 pub use address::{AddressResult, address_log};
 mod extended;
 pub use extended::ExtendedRecord;
+pub(crate) mod calibration;
 mod obd;
 mod telemetry;
+pub use calibration::CalibrationSource;
+pub(crate) use calibration::{CALIBRATION_LIMIT, calibration_log};
 pub(crate) use telemetry::TELEMETRY_LIMIT;
 pub use telemetry::{TelemetrySource, telemetry_log};
 mod uds;
@@ -45,6 +48,7 @@ pub struct VinSearchEvidence {
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub calibrations: Vec<CalibrationSource>,
     pub telemetry_sources: Vec<TelemetrySource>,
     pub configuration_broadcasts: Vec<ConfigurationBroadcast>,
     pub vin_search: Option<VinSearchEvidence>,
@@ -150,6 +154,7 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
             }
             Some(format!("VIN {v}"))
         }
+        [0x49, 0 | 4 | 6, ..] if !source.starts_with("K-line ") => calibration::describe(data),
         [0x49, 10, 1, name @ ..]
             if name.len() == 20
                 && name
@@ -446,6 +451,7 @@ impl ScanOutcome {
                 | "uds"
                 | "obd"
                 | "freeze"
+                | "calibration"
                 | "scan"
                 | "monitor"
                 | "measurement"
@@ -898,6 +904,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         parts::mark_conflicts(&mut out);
         obd::summarize(&mut out);
         telemetry::summarize(&log, &mut out);
+        calibration::summarize(&log, &mut out);
         address::summarize(&log, &mut out);
         out.uds_sources = uds::summarize(&out);
         archive::summarize(&mut out);

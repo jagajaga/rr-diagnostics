@@ -48,6 +48,16 @@ Inspect the result in **Telemetry** and approve **Share snapshot** separately. A
 
 For saved logs, `analyze_capture` returns the same field. A null result means the sequence could not be established. A plausible sequence alone cannot prove vehicle identity, physical origin or a failed component.
 
+## Request OBD calibration identifiers
+
+With **Ask in app** and the listener enabled, call `request_session` with `{"action":"calibration"}` on an isolated bench. Compare the code on the Mac and review the transport and read plan. The operator approves the new read first and decides separately whether to share the result. No SDD library is required. The client cannot choose a PID, address, command or transport.
+
+The Mac uses HS-CAN at 500 kbit/s on pins 6 and 14, with up to four reply windows of twelve seconds each. It requests Mode 09 support with `09 00` at 7DF and considers only 7E8 and 7E9 responses. Depending on advertised support, it requests calibration identifiers (CALIDs) with `09 04`, verification numbers (CVNs) with `09 06`, and repeats the identifier request to check for changes. This reads emissions software information only. It cannot change a calibration, read a tune or identify the physical module.
+
+Review the new recording and approve **Share snapshot** only if appropriate. Both ends check the response log and its 16,384-byte limit. Previous recordings, incomplete scans and unrelated frames cannot satisfy this request. Wait for the matching code, action and `ready` state in `coverage.app_session`. Check the synthetic flag before interpreting a result. Call `diagnose_session`, then release access with `request_session` and `{"action":"release"}`.
+
+Each `calibrations` entry retains its own `source`, support `mask`, `identifiers`, `cvns` and `paired` flag. Keep the CVNs as hexadecimal strings with leading zeroes. When `paired` is true, compare IDs and CVNs provisionally by position within that one source. Otherwise keep both lists separate. One CALID can have multiple CVNs. Compare with a trusted record for the exact vehicle and ECU. The values alone cannot establish software authenticity, modifications or compatibility. An empty array means no complete result. Existing annotated logs can be reviewed with `analyze_capture`.
+
 ## Request an OBD freeze frame
 
 With **Ask in app** and the listener enabled, call `request_session` with `{"action":"freeze"}`. This asks for a fresh [frame 00 read](TECHNICAL.md#obd-freeze-frames) on an isolated bench. The client cannot choose an address, PID, frame number or transport. The operator compares the displayed code, selects Direct USB or USB serial, reviews the request list and decides whether to start. A previous capture cannot satisfy this request.
@@ -277,7 +287,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, address, inspection, media, freeze, telemetry, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, address, inspection, media, freeze, [calibration](#request-obd-calibration-identifiers), telemetry, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

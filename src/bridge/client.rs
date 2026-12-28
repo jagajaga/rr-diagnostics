@@ -48,6 +48,8 @@ fn receive(
         header[0] == 1 && (1..=TIMELINE_LIMIT).contains(&size)
     } else if kind == b'F' {
         matches!(header[0], 0 | 2) && (1..=FREEZE_LIMIT).contains(&size)
+    } else if kind == b'K' {
+        matches!(header[0], 0 | 2) && (1..=CALIBRATION_LIMIT).contains(&size)
     } else if kind == b'P' {
         matches!(header[0], 0 | 2) && (1..=TELEMETRY_LIMIT).contains(&size)
     } else if matches!(kind, b'S' | b'I' | b'D' | b'A' | b'M' | b'G') {
@@ -93,6 +95,9 @@ fn receive(
         }
         if kind == b'F' && !crate::capture::freeze_log(&log) {
             return Err(io::Error::other("Expected complete OBD freeze frame scan"));
+        }
+        if kind == b'K' && !crate::capture::calibration_log(&log) {
+            return Err(io::Error::other("Expected a complete OBD calibration read"));
         }
         if kind == b'A' && !crate::capture::media_log(&log) {
             return Err(io::Error::other("Expected media scan log"));
@@ -274,6 +279,7 @@ impl AppClient {
             "address" => b'D',
             "media" => b'A',
             "freeze" => b'F',
+            "calibration" => b'K',
             "telemetry" => b'P',
             "timeline" => b'T',
             "board" => b'B',
@@ -283,7 +289,7 @@ impl AppClient {
             }
             _ => {
                 return Err(
-                    "Expected current, identify, survey, inspection, address, media, freeze, telemetry, timeline, board or release"
+                    "Expected current, identify, survey, inspection, address, media, freeze, calibration, telemetry, timeline, board or release"
                         .into(),
                 );
             }
@@ -351,6 +357,37 @@ mod tests {
             include_bytes!("../../tests/survey.log"),
         ] {
             assert!(read_recording(b'D', 0, invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn calibration_receive_rechecks_scope_encoding_and_framing() {
+        let log = include_bytes!("../../tests/fixtures/obd-calibration.log");
+        for flags in [0, 2] {
+            let Outcome::Ready(Payload::Capture(a, received), _) =
+                read_recording(b'K', flags, log).unwrap()
+            else {
+                panic!("Missing calibration read");
+            };
+            assert_eq!(received, flags);
+            assert_eq!(a.calibrations.len(), 2);
+            assert!(a.calibrations.iter().all(|c| c.paired));
+            assert!(a.samples.is_empty() && a.faults.is_empty() && a.vins.is_empty());
+            for kind in [b'F', b'P', b'S', b'I', b'D', b'V', b'A'] {
+                assert!(read_recording(kind, flags, log).is_err());
+            }
+        }
+        for flags in [1, 3, 4] {
+            assert!(read_recording(b'K', flags, log).is_err());
+        }
+        for invalid in [
+            &[0xff][..],
+            &log[..log.len() / 2],
+            include_bytes!("../../tests/fixtures/obd-freeze.log"),
+            include_bytes!("../../tests/fixtures/obd-telemetry.log"),
+            include_bytes!("../../tests/fixtures/inspection.log"),
+        ] {
+            assert!(read_recording(b'K', 0, invalid).is_err());
         }
     }
 

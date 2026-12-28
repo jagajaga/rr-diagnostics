@@ -56,6 +56,12 @@ In **Telemetry**, use **Together** to see related channels against elapsed time.
 
 Save the response log and report. Reopen a complete log through **Session → Open responses** with the same library to recover its channels. Inspect partial results in **Code index → Measurements**. An [MCP request](MCP.md#request-a-manufacturer-measurement) needs separate approval to record and to share.
 
+## Identify emissions software
+
+On an isolated bench, **USB devices → Read OBD calibration IDs** asks which information each source supports. Review the request before starting it. **Session** and **Report** show the calibration identifiers (CALIDs) and verification numbers (CVNs) by response address. The app reads the identifiers again to check that they stayed the same. You can reopen a saved log with **Session → Open responses**. An [MCP request](MCP.md#request-obd-calibration-identifiers) needs separate approval to read and to share.
+
+Compare values with a trusted reference for the same ECU and vehicle. These numbers alone cannot tell you whether the car was tuned. This read leaves settings unchanged. The [driver](TECHNICAL.md#obd-calibration-identifiers) has been checked with software peers only.
+
 ## Review saved engine conditions
 
 Open an OBD Mode 02 response recording in **Session → Open responses**. In **Fault codes**, select **OBD freeze frames** if the recording also contains a fault list. **Systems** groups the saved readings by response source. The report keeps them separate from live values and UDS snapshots. You can try the [synthetic recording](tests/fixtures/obd-freeze.log) without a vehicle or an SDD import.

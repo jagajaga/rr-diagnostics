@@ -685,7 +685,7 @@ impl Diagnostics {
         )
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 (freeze), a fresh Mode 01 OBD recording (telemetry), or a new raw HS/MS CAN recording (timeline). The Mac chooses transport, folder and duration. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 (freeze), a Mode 09 calibration ID and CVN read (calibration), a fresh Mode 01 OBD recording (telemetry), or a new raw HS/MS CAN recording (timeline). The Mac chooses transport, folder and duration. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
@@ -757,7 +757,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, stored OBD conditions in obd_frames, sequential Mode 01 samples in obd_telemetry, signal statistics, missing evidence and next checks. No full-car health verdict.",
+        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, stored OBD conditions in obd_frames, complete Mode 09 emissions software observations in calibrations, sequential Mode 01 samples in obd_telemetry, signal statistics, missing evidence and next checks. No full-car health verdict.",
         annotations(read_only_hint = true)
     )]
     fn diagnose_session(&self, Parameters(_): Parameters<NoArguments>) -> String {
@@ -787,7 +787,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Analyze inline response candump including OBD Mode 02, KWP, DS2, I-bus, paired pin 8 CSV or version 1 serial JSONL up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
+        description = "Analyze inline response candump including OBD Mode 02, annotated Mode 09 calibration reads, KWP, DS2, I-bus, paired pin 8 CSV or version 1 serial JSONL up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
         annotations(read_only_hint = true)
     )]
     fn analyze_capture(&self, Parameters(p): Parameters<Log>) -> Result<String, String> {

@@ -190,7 +190,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, telemetry: false, timeline: false,
+            media: false, freeze: false, calibration: false, telemetry: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
@@ -304,6 +304,22 @@ import SwiftUI
         analysis.samples.isEmpty, analysis.faults.isEmpty
       else { exit(1) }
       print("UDS · packaged synthetic module parts and report verified")
+    }
+    if let path = ProcessInfo.processInfo.environment["RR_CALIBRATION_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = inspectLog(log: log, raw: false)
+      session.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+      let report = session.diagnosticReport
+      guard analysis.scanOutcome?.operation == "calibration", calibrationLog(log: log),
+        analysis.calibrations.count == 2, analysis.samples.isEmpty, analysis.faults.isEmpty,
+        analysis.calibrations.allSatisfy({ row in
+          row.calibrationPairs.count == (row.source == "hs0 7E8" ? 2 : 1)
+            && row.calibrationPairs.allSatisfy { report.contains($0.id) && report.contains($0.cvn) }
+        }),
+        report.contains(CalibrationSource.scope)
+      else { exit(1) }
+      session.page = .reader
+      print("OBD · packaged synthetic calibration identifiers, verification numbers and report verified")
     }
     if let path = ProcessInfo.processInfo.environment["RR_OBD_FREEZE_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
@@ -427,6 +443,7 @@ import SwiftUI
         try? FileManager.default.removeItem(at: requestHome)
       }
     }
+    let calibration = ProcessInfo.processInfo.environment["RR_CALIBRATION_REQUEST"] == "1"
     let freeze = ProcessInfo.processInfo.environment["RR_FREEZE_REQUEST"] == "1"
     let telemetry = ProcessInfo.processInfo.environment["RR_TELEMETRY_REQUEST"] == "1"
     let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
@@ -435,7 +452,7 @@ import SwiftUI
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || telemetry || timeline || timelineIdle {
+    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || telemetry || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -444,8 +461,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !address && !media && !freeze && !telemetry && !timeline, vinSearch: search,
-        inspection: inspection, address: address, media: media, freeze: freeze, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !address && !media && !freeze && !calibration && !telemetry && !timeline, vinSearch: search,
+        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
       if timelineIdle { session.request = nil }
       if timeline {
         session.timelineSeconds = 180
@@ -460,10 +477,12 @@ import SwiftUI
       }
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
       if address, session.request?.scanAction != .address { exit(1) }
+      if calibration, session.request?.scanAction != .calibration { exit(1) }
       if freeze, session.request?.scanAction != .freeze { exit(1) }
       if telemetry, session.request?.scanAction != .monitor { exit(1) }
       print(timelineIdle ? "Dual CAN · local client prompt"
                    : telemetry ? "OBD · pending telemetry request without a capture grant"
+                   : calibration ? "OBD · pending calibration read without a capture grant"
                    : freeze ? "OBD · pending freeze frame request without a capture grant"
                    : timeline ? "Dual CAN · recording request without a capture grant"
                    : media ? "Media scan · pending review without a capture grant"

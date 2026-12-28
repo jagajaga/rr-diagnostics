@@ -77,7 +77,7 @@ func testConnection() throws {
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
-  freezeOnly: Bool = false, telemetryOnly: Bool = false, addressOnly: Bool = false
+  freezeOnly: Bool = false, calibrationOnly: Bool = false, telemetryOnly: Bool = false, addressOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -164,6 +164,7 @@ func testConnection() throws {
     precondition(r.vinSearch == (action == "identify") && r.inspection == (action == "inspection"))
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     precondition(r.freeze == (action == "freeze"))
+    precondition(r.calibration == (action == "calibration"))
     precondition(r.telemetry == (action == "telemetry"))
     precondition(r.address == (action == "address"))
     return r.id
@@ -486,6 +487,102 @@ func testConnection() throws {
     waitFor("closed")
     precondition(!share.currentShare(in: s, serial: true))
     print("OBD · Mac telemetry review, stop, stale grants, partial logs, second approval and revocation passed")
+    return
+  }
+  if calibrationOnly {
+    let action = AdapterAction.calibration
+    let blocked: @Sendable (Bool, SurveyControl) -> VehicleCapture = { _, _ in
+      fatalError("Unauthorized calibration request")
+    }
+    let log = try String(contentsOfFile: "tests/fixtures/obd-calibration.log", encoding: .utf8)
+    let frames = log.split(separator: "\n").dropFirst().joined(separator: "\n") + "\n"
+    let note = "\(frames.split(separator: "\n").count) received frames"
+    let read: @Sendable (Bool, SurveyControl) -> VehicleCapture = { serial, _ in
+      precondition(serial)
+      return VehicleCapture(note: note, log: frames)
+    }
+    precondition(calibrationCapture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
+    precondition(calibrationLog(log: log) && !calibrationLog(log: survey))
+    s.adopt(analyze(log: log), rawMode: false, synthetic: true, sourceText: log)
+    let prior = s.captureRevision
+    s.transportSerial = true
+    _ = call("request_session", ["action": "calibration", "pid": 4], reject: true)
+    let wrong = ask("freeze")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: wrong, runCalibration: blocked)
+    precondition(!s.busy && !s.canShare)
+    s.decline(wrong)
+    waitFor("closed")
+
+    let id = ask("calibration")
+    let review = ConnectionApproval(
+      id: id, code: s.request!.code, revision: prior, scan: action, profile: s.title,
+      serial: true, detail: action.warning(.hs29, serial: true))
+    precondition(review.currentScan(in: s, serial: true) == action)
+    precondition(!s.canShare && s.requestedCapture == nil)
+    s.share(id, revision: prior)
+    waitFor("waiting")
+    s.transportSerial = false
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runCalibration: blocked)
+    precondition(!s.busy)
+    s.transportSerial = true
+    s.runAdapter(action, route: .hs11, serial: true, requestID: id, describeAdapter: { "" }, runCalibration: read)
+    precondition(s.activeSurvey != nil && s.surveyAction == action && s.runningRequest(id))
+    s.stopSurvey()
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.scanOutcome?.operatorStop == true)
+    precondition(s.capture?.calibrations.isEmpty == true && s.activeSurvey == nil && !s.adapterActive)
+
+    let bad = ask("calibration")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: bad, runCalibration: blocked)
+    precondition(!s.busy && s.unsavedLog != nil)
+    s.discardCapture()
+    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runCalibration: blocked)
+    precondition(!s.busy)
+    s.runAdapter(action, route: .hs11, serial: true, requestID: bad, describeAdapter: { "" }, runCalibration: { _, _ in
+      VehicleCapture(note: note + "\nCleanup uncertain", log: frames)
+    })
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.scanOutcome?.cleanupUncertain == true)
+    s.discardCapture()
+
+    let stale = ask("calibration")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: stale, describeAdapter: { "" }, runCalibration: read)
+    s.adopt(analyze(log: survey), rawMode: false, synthetic: true, sourceText: survey)
+    let replacement = s.captureRevision
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.captureRevision == replacement && s.unsavedLog == nil)
+
+    let fresh = ask("calibration")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: fresh, describeAdapter: { "" }, runCalibration: read)
+    finish()
+    waitFor("waiting")
+    precondition(s.canShare && s.captureRevision != replacement && s.page == .reader)
+    precondition(s.capture?.calibrations.count == 2 && s.activeSurvey == nil)
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    let share = ConnectionApproval(
+      id: fresh, code: s.request!.code, revision: s.captureRevision, scan: nil, profile: s.title,
+      serial: true, detail: "Share snapshot")
+    precondition(share.currentShare(in: s, serial: true))
+    precondition(!share.currentShare(in: s, serial: false))
+    s.share(fresh, revision: replacement)
+    waitFor("waiting")
+    s.example = true
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    let reply = call("diagnose_session")
+    precondition((reply["app_session"] as? Object)?["action"] as? String == "calibration")
+    let rows = reply["calibrations"] as! [Object]
+    let source = rows.first { $0["source"] as? String == "hs0 7E9" }
+    precondition(rows.count == 2 && source?["cvns"] as? [String] == ["00001234"])
+    precondition(reply["fault_count"] as? Int == 0)
+    s.discardCapture()
+    waitFor("closed")
+    precondition(!share.currentShare(in: s, serial: true))
+    print("Mode 09 · separate approval, transport, stop, stale scan, report sharing and revocation passed")
     return
   }
   if freezeOnly {

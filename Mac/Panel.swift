@@ -228,7 +228,9 @@ struct Desk: View {
         HStack {
           metric("Sources", s.counts.count)
           metric("Packets", a.packets.count)
-          if !s.raw && !s.counts.keys.allSatisfy({ $0.hasPrefix("DS2 ") || $0.hasPrefix("I-bus ") })
+          if a.scanOutcome?.operation == "calibration" {
+            metric("Calibration IDs", a.calibrations.reduce(0) { $0 + $1.identifiers.count })
+          } else if !s.raw && !s.counts.keys.allSatisfy({ $0.hasPrefix("DS2 ") || $0.hasPrefix("I-bus ") })
           {
             metric("DTC records", a.faults.count)
           }
@@ -277,6 +279,9 @@ struct Desk: View {
         let diagnostics = Dictionary(uniqueKeysWithValues: a.udsSources.map { ($0.source, $0) })
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
+            if a.scanOutcome?.operation == "calibration" {
+              CalibrationEvidence(analysis: a, filter: filter)
+            }
             if let memory = a.bodyMemory { BodyEvidence(s: s, memory: memory) }
             HeaterEvidence(s: s, a: a)
             CalendarEvidence(s: s, analysis: a)
@@ -645,7 +650,7 @@ struct Desk: View {
         if s.activeDS2 != nil {
           Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopDS2() }.disabled(
             s.stopping)
-        } else if s.activeSurvey != nil && (s.surveyAction != action || action == .freeze) {
+        } else if s.activeSurvey != nil && (s.surveyAction != action || action == .freeze || action == .calibration) {
           HStack {
             Text(s.surveyAction.label)
             Spacer()

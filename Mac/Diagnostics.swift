@@ -245,6 +245,68 @@ struct BodyEvidence: View {
   }
 }
 
+extension CalibrationSource {
+  // A responder may return several CVNs for one ID. Never zip unequal or unconfirmed lists.
+  var calibrationPairs: [(id: String, cvn: String)] {
+    guard paired, identifiers.count == cvns.count else { return [] }
+    return zip(identifiers, cvns).map { (id: $0.0, cvn: $0.1) }
+  }
+  var unpairedLines: [String] {
+    guard calibrationPairs.isEmpty else { return [] }
+    if identifiers.isEmpty && cvns.isEmpty { return ["No calibration values reported"] }
+    return ["No confirmed pairing"] + identifiers.map { "CALID  " + $0 } + cvns.map { "CVN  " + $0 }
+  }
+  static let scope = "Emissions software only. Pairs follow reply order. ECU identity, factory software and tuning history remain unverified."
+  static let incomplete = "Calibration read unconfirmed. Check the packets and adapter output."
+}
+
+struct CalibrationEvidence: View {
+  let analysis: Analysis
+  let filter: String
+  var body: some View {
+    let rows = analysis.calibrations.filter { filter.isEmpty || $0.source.localizedCaseInsensitiveContains(filter) }
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Calibration IDs and verification numbers").font(.headline)
+        Spacer()
+        Text("MODE 09").tagText()
+      }
+      if analysis.calibrations.isEmpty {
+        Text(CalibrationSource.incomplete).foregroundStyle(amber)
+      } else if rows.isEmpty {
+        Text("No calibration sources match this filter.").foregroundStyle(.secondary)
+      } else {
+        ForEach(rows, id: \.source) { row in
+          Divider()
+          HStack(alignment: .top, spacing: 20) {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(row.source).font(.body.monospaced().bold()).foregroundStyle(mint)
+              Text("Mask " + row.mask).font(.caption.monospaced()).foregroundStyle(.secondary)
+            }.frame(width: 118, alignment: .leading)
+            let pairs = row.calibrationPairs
+            if pairs.isEmpty {
+              Text(row.unpairedLines.joined(separator: "\n")).font(.callout.monospaced())
+                .foregroundStyle(amber)
+            } else {
+              VStack(alignment: .leading, spacing: 5) {
+                ForEach(pairs.indices, id: \.self) { i in
+                  HStack(spacing: 10) {
+                    Text("CALID").foregroundStyle(.secondary)
+                    Text(pairs[i].id).font(.body.monospaced()).frame(width: 174, alignment: .leading)
+                    Text("CVN").foregroundStyle(.secondary)
+                    Text(pairs[i].cvn).font(.body.monospaced())
+                  }
+                }
+              }
+            }
+          }
+        }
+        Text(CalibrationSource.scope).font(.callout).foregroundStyle(.secondary)
+      }
+    }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled).card()
+  }
+}
+
 extension AddressResult {
   var noLocalVIN: Bool { identity != "matched" }
   var vinLabel: String {
@@ -279,6 +341,18 @@ extension Analysis {
     let answered = addressResults.filter { $0.records != nil }
     let unconfirmed = answered.filter { $0.noLocalVIN }.count
     return "Address scan · \(answered.count) of \(addressResults.count) returned fault lists · \(unconfirmed) without a matching VIN"
+  }
+
+  var calibrationLines: [String] {
+    guard scanOutcome?.operation == "calibration" else { return [] }
+    var lines = ["", "OBD calibration IDs and verification numbers · Mode 09", CalibrationSource.scope]
+    if calibrations.isEmpty { lines.append(CalibrationSource.incomplete) }
+    for row in calibrations {
+      lines.append("\(row.source) · Support mask \(row.mask)")
+      lines += row.calibrationPairs.map { "CALID  \($0.id) · CVN  \($0.cvn)" }
+      lines += row.unpairedLines
+    }
+    return lines
   }
 
   var partLines: [String] {
@@ -376,6 +450,7 @@ extension Session {
         if !f.statusFlags.isEmpty { lines.append(f.statusFlags.joined(separator: ", ")) }
       }
     }
+    lines += a.calibrationLines
     lines += a.partLines
     lines += a.coverageLines
     lines += snapshotLines(a.freezeFrames)

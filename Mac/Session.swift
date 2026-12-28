@@ -11,7 +11,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, scan, freeze, monitor, parking, heater, body
+  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, scan, freeze, calibration, monitor, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -31,6 +31,7 @@ enum AdapterAction: String, CaseIterable {
     case .obd: return "Read OBD identity"
     case .scan: return "Scan OBD responses"
     case .freeze: return "Read OBD freeze frame"
+    case .calibration: return "Read OBD calibration IDs"
     case .monitor: return "Record OBD telemetry"
     }
   }
@@ -47,7 +48,7 @@ enum AdapterAction: String, CaseIterable {
       ? "Media scan requires a 2010–12 L322. Earlier gateway addresses are unverified."
       : "Two-bus scan available for 2007–12 only."
   }
-  var usesSurveyControl: Bool { self == .identify || self == .freeze || scansModules }
+  var usesSurveyControl: Bool { self == .identify || self == .freeze || self == .calibration || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
   var usesDS2: Bool { self == .parking || self == .heater || self == .body }
   var referenceGuide: URL {
@@ -113,6 +114,9 @@ enum AdapterAction: String, CaseIterable {
     case .monitor:
       return
         "Check 01 00, then poll advertised 01 PIDs 0C, 05, 0D, 04, 0B and 10 on 7DF. Up to 36 reads. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
+    case .calibration:
+      return
+        "Check support on 7DF (09 00). Read advertised calibration IDs (09 04) and verification numbers (09 06), then recheck supported IDs. Up to four response windows of 12 seconds each. ISO-TP flow control on 7E0 and 7E1 for 7E8 and 7E9. No writes."
     case .freeze:
       return
         "Check frame 00 support on 7DF (02 00 00). Read the trigger code (02 02 00) before and after supported readings (02 PIDs 04, 05, 0B, 0C, 0D, 10). Flow control on 7E0 and 7E1 for 7E8 and 7E9."
@@ -184,7 +188,7 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { telemetry || address }
+  var usesSharedTransport: Bool { telemetry || address || calibration }
   var scanAction: AdapterAction? {
     if vinSearch { return .identify }
     if address { return .address }
@@ -192,6 +196,7 @@ extension RelayRequest {
     if inspection { return .inspection }
     if media { return .media }
     if freeze { return .freeze }
+    if calibration { return .calibration }
     if telemetry { return .monitor }
     return nil
   }
@@ -883,7 +888,7 @@ struct TimelineShare: Identifiable {
     let serial = action != .bench && transportSerial
     let header = action == .timeline
       ? String(timelineSeconds) + " seconds · "
-      : action == .freeze || action.usesDS2 ? title + " · "
+      : action == .freeze || action == .calibration || action.usesDS2 ? title + " · "
       : action.scansModules ? profile.engine + " · " : ""
     let warning = header + action.warning(route, serial: serial, year: profile.year)
       + (serialReview(action).map { "\n\n" + $0 } ?? "")
@@ -911,6 +916,10 @@ struct TimelineShare: Identifiable {
     runFreeze: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
       freezeCapture(serial: serial, confirmed: true, control: control)
+    },
+    runCalibration: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
+      serial, control in
+      calibrationCapture(serial: serial, confirmed: true, control: control)
     },
     runIdentification: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
@@ -1033,6 +1042,7 @@ struct TimelineShare: Identifiable {
         }
         if let survey {
           if action == .freeze { return responses(runFreeze(serial, survey)) }
+          if action == .calibration { return responses(runCalibration(serial, survey)) }
           if action == .identify { return responses(runIdentification(serial, survey)) }
           if action == .address { return responses(runAddress(year, engine, serial, survey)) }
           let run = action == .inspection ? runInspection : action == .media ? runMedia : runSurvey
@@ -1045,7 +1055,8 @@ struct TimelineShare: Identifiable {
       usb = report
       if !log.isEmpty {
         var result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
-        if obdMonitor || action == .address, requestID != nil { refreshRequest() }
+        let boundRequest = obdMonitor || action == .address || action == .calibration
+        if boundRequest, requestID != nil { refreshRequest() }
         var savedLog = log
         if (action.usesSurveyControl || obdMonitor) && stopping && result.scanOutcome?.operatorStop != true,
           log.hasPrefix("# rr-scan-v1 "),
@@ -1056,7 +1067,7 @@ struct TimelineShare: Identifiable {
           savedLog = annotateScan(log: String(frames), note: usb, operation: action.rawValue, year: year)
           result = await Task.detached { [savedLog] in inspectLog(log: savedLog, raw: false) }.value
         }
-        if obdMonitor || action == .address, let requestID, initialRevision != captureRevision {
+        if boundRequest, let requestID, initialRevision != captureRevision {
           decline(requestID)
           notice = "The open session changed. The recording was discarded."
           return
@@ -1087,6 +1098,11 @@ struct TimelineShare: Identifiable {
           page = .reader
         } else if recording != nil {
           page = .signals
+        } else if action == .calibration {
+          page = .reader
+          if result.calibrations.isEmpty {
+            notice = CalibrationSource.incomplete
+          }
         } else if action == .freeze {
           page = result.obdFrames.isEmpty ? .systems : .faults
           if result.obdFrames.isEmpty {
@@ -1112,11 +1128,19 @@ struct TimelineShare: Identifiable {
               notice = "Address scan incomplete or request changed. Results stay on this Mac."
               return
             }
-          } else if action == .freeze || obdMonitor {
+          } else if action == .freeze || action == .calibration || obdMonitor {
             refreshRequest()
+            let valid: Bool
+            if action == .calibration {
+              valid = serial == transportSerial && !result.calibrations.isEmpty
+                && calibrationLog(log: savedLog)
+            } else if obdMonitor {
+              valid = serial == transportSerial && telemetryLog(log: savedLog)
+            } else {
+              valid = freezeLog(log: savedLog)
+            }
             guard request?.id == requestID, request?.scanAction == action, !stopping,
-              year == profile.year, engine == profile.engine,
-              obdMonitor ? (serial == transportSerial && telemetryLog(log: savedLog)) : freezeLog(log: savedLog)
+              year == profile.year, engine == profile.engine, valid
             else {
               if request?.id == requestID { decline(requestID) }
               notice = "The OBD read or request changed or was incomplete. Results stay on this Mac."
@@ -1215,7 +1239,7 @@ struct TimelineShare: Identifiable {
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
-        + a.calendarLines + a.partLines + a.coverageLines + (a.bodyMemory?.reportLines ?? [])
+        + a.calendarLines + a.calibrationLines + a.partLines + a.coverageLines + (a.bodyMemory?.reportLines ?? [])
         + a.events.filter { $0.contains("Marker ") || $0.contains("Clip end") }
         + a.markers.flatMap { m in m.differences.map { "Marker \(m.number) · " + $0 } }
         + a.udsSources.map { $0.source + "  " + $0.evidence }

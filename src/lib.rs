@@ -6,7 +6,12 @@ pub use sdd::*;
 mod mongoose;
 pub use mongoose::{UsbTraceReview, inspect_usb_trace};
 mod wire;
+pub use wire::calibration::calibration_capture;
 pub use wire::freeze::freeze_capture;
+#[uniffi::export]
+pub fn calibration_log(log: String) -> bool {
+    capture::calibration_log(&log)
+}
 
 #[uniffi::export]
 pub fn freeze_log(log: String) -> bool {

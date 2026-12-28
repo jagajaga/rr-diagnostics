@@ -25,6 +25,8 @@ RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CODEX_VIEW=1 RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_ARCHIVE_FIXTURE="$PWD/tests/fixtures/archive.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_PARTS_FIXTURE="$PWD/tests/fixtures/parts.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CALIBRATION_FIXTURE="$PWD/tests/fixtures/obd-calibration.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CALIBRATION_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_OBD_FREEZE_FIXTURE="$PWD/tests/fixtures/obd-freeze.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_FREEZE_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -42,7 +44,7 @@ RR_USB_TRACE="$PWD/tests/fixtures/body-usb.pcap" "$app/Contents/MacOS/RRDiagnost
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-for operation in media address inspection identify pin8 parking heater body timeline; do
+for operation in calibration media address inspection identify pin8 parking heater body timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package

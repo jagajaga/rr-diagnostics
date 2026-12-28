@@ -157,6 +157,19 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         next.insert("Raw CAN observations only. Compare independent times and labels. Do not infer a command or ECU health from traffic.".into());
     } else if a.vin_search.is_some() {
         next.insert("VIN search only. Compare the VIN to the vehicle. A fault survey needs a separate approval and a matching profile.".into());
+    } else if a
+        .scan_outcome
+        .as_ref()
+        .is_some_and(|s| s.operation == "calibration")
+    {
+        if a.calibrations.is_empty() {
+            next.insert("No complete calibration result. Review the support masks, replies and identifier recheck before comparing software records.".into());
+        } else {
+            next.insert("Confirm vehicle and ECU identity independently. Compare each source with a trusted vehicle-specific record. A Mode 09 calibration read does not check fault memory.".into());
+            if a.calibrations.iter().any(|row| !row.paired) {
+                next.insert("Keep unpaired calibration identifiers and verification numbers separate. One identifier may have several verification numbers.".into());
+            }
+        }
     } else if let Some(memory) = &a.body_memory {
         if memory.module == "HVAC" {
             next.insert("The candidate HVAC code mask cannot represent 130 of 390 MY07 HVAC codes in SDD 169. Preserve the raw bytes and verify the code against an independent report.".into());
@@ -274,6 +287,8 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         "address_results":a.address_results,
         "address_limits":"Only complete, consistent address scans. Empty list means unavailable. Module names describe candidate routes. Matched means this address returned the same VIN. A fault reply alone cannot identify the ECU. Zero records means an empty reply under mask AF. Silent, refused and skipped reads leave the count unknown.",
         "obd_telemetry":telemetry,
+        "calibrations":a.calibrations,
+        "calibration_limits":"OBD Mode 09 emissions software observations only. Empty list means no complete calibration result. Pair identifiers and CVNs by index provisionally only within a single source when paired is true. Preserve leading zeroes. The data cannot establish ECU identity, authenticity, tuning status or compatibility.",
         "vin_search":a.vin_search,
         "obd_frame_count":a.obd_frames.len(),
         "obd_frames":a.obd_frames.iter().take(32).collect::<Vec<_>>(),

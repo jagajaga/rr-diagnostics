@@ -1,7 +1,7 @@
 //! One local operator-reviewed request at a time. This protocol carries no
 //! adapter arguments, file paths or text for the operator to act on.
 use crate::MAX_MONITOR_KEYS;
-use crate::capture::TELEMETRY_LIMIT;
+use crate::capture::{CALIBRATION_LIMIT, TELEMETRY_LIMIT};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
@@ -111,6 +111,7 @@ pub struct RelayRequest {
     pub address: bool,
     pub media: bool,
     pub freeze: bool,
+    pub calibration: bool,
     pub telemetry: bool,
     pub timeline: bool,
     pub measurement: Option<RelayMeasurement>,
@@ -157,7 +158,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' | b'B' | b'V' | b'I' | b'D' | b'A' | b'F' | b'P' | b'T' => None,
+                b'C' | b'S' | b'B' | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'P' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -181,6 +182,7 @@ impl Peer {
                 address: self.header[0] == b'D',
                 media: self.header[0] == b'A',
                 freeze: self.header[0] == b'F',
+                calibration: self.header[0] == b'K',
                 telemetry: self.header[0] == b'P',
                 timeline: self.header[0] == b'T',
                 shared: false,
@@ -375,6 +377,13 @@ impl AppRelay {
         {
             return false;
         }
+        if request.calibration
+            && (flags & 1 != 0
+                || bytes.len() > CALIBRATION_LIMIT
+                || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::calibration_log))
+        {
+            return false;
+        }
         if request.telemetry
             && (flags & 1 != 0
                 || bytes.len() > TELEMETRY_LIMIT
@@ -471,6 +480,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn calibration_requires_separate_approval_and_rechecked_identifiers() {
+        let dir = std::env::temp_dir().join(format!("rr-cal-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = |header: &[u8]| {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(header).unwrap();
+            socket
+        };
+        let log = include_str!("../tests/fixtures/obd-calibration.log");
+        let _extra = open(b"K1234extra");
+        assert!(relay.poll().is_none());
+        let mut old = open(b"F1234");
+        let prior = relay.poll().unwrap();
+        assert!(prior.freeze && !prior.calibration);
+        assert!(!relay.share(prior.id, true, false, false, log.into()));
+        relay.dismiss(prior.id);
+        assert_eq!(old.read(&mut [0]).unwrap(), 0);
+        let mut socket = open(b"K1234");
+        let req = relay.poll().unwrap();
+        assert!(
+            req.calibration
+                && !req.freeze
+                && !req.telemetry
+                && !req.shared
+                && !req.timeline
+                && !req.survey
+                && !req.board
+                && !req.vin_search
+                && !req.inspection
+                && !req.address
+                && !req.media
+                && req.measurement.is_none()
+        );
+        assert_eq!(req.code, prior.code);
+        assert!(!relay.share(prior.id, true, false, false, log.into()));
+        assert!(!relay.share(req.id, false, false, false, log.into()));
+        assert!(!relay.share(req.id, true, true, false, log.into()));
+        for invalid in [
+            include_str!("../tests/fixtures/obd-freeze.log").to_owned(),
+            include_str!("../tests/fixtures/obd-telemetry.log").to_owned(),
+            log.replace("calibration", "scan"),
+            log.replace("7E9", "7EA"),
+            log.replace(
+                r#""cleanup_uncertain":false"#,
+                r#""cleanup_uncertain":true"#,
+            ),
+            log.lines()
+                .take(log.lines().count() - 1)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            format!("{log}(90) hs0 7E8#04410C0C80\n"),
+        ] {
+            assert_ne!(invalid, log);
+            assert!(!relay.share(req.id, true, false, true, invalid));
+        }
+        assert!(!relay.poll().unwrap().shared);
+        assert!(relay.share(req.id, true, false, true, log.into()));
+        assert!(!relay.share(req.id, true, false, true, log.into()));
+        let mut data = vec![0; log.len() + 5];
+        socket.read_exact(&mut data).unwrap();
+        assert_eq!(data[0], 2);
+        assert_eq!(&data[1..5], &(log.len() as u32).to_be_bytes());
+        assert_eq!(&data[5..], log.as_bytes());
+        relay.dismiss(req.id);
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn freeze_requires_current_confirmation_and_a_complete_response_log() {
         let dir = std::env::temp_dir().join(format!("rrf-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -490,6 +574,7 @@ mod tests {
         let (mut socket, req) = open();
         assert!(
             req.freeze
+                && !req.calibration
                 && !req.telemetry
                 && !req.shared
                 && !req.timeline
@@ -569,6 +654,7 @@ mod tests {
                 && !req.board
                 && !req.vin_search
                 && !req.freeze
+                && !req.calibration
                 && !req.telemetry
                 && !req.shared
                 && req.measurement.is_none()
@@ -624,6 +710,7 @@ mod tests {
             req.telemetry
                 && !req.shared
                 && !req.freeze
+                && !req.calibration
                 && !req.timeline
                 && !req.survey
                 && !req.board

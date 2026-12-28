@@ -2,8 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Code index → Services** now searches conditions, symptoms and fault subtypes. Expand a service to check engine conflicts and see which equipment or session conditions still need verification. The [original XML comparison](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#service-references) covered 573 rules and 1,539 links.
+**USB devices → Read OBD calibration IDs** reads advertised emissions software identifiers and verification numbers by response address. Session and Report show the results. The app checks identifiers twice and keeps unequal lists separate. [MCP clients](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#request-obd-calibration-identifiers) can ask for this read. You approve the read and sharing separately.
 
-Use **Code index → Fault codes → Update library…** with your original SDD 169 installer. Review [MCP library sharing](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#check-service-conditions) before updating and restart the client afterwards. Service lookup is read-only. This release adds no calibration or actuator commands.
+The [driver checks](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#obd-calibration-identifiers) used published examples and software peers. Values alone cannot establish factory software or tuning history.
 
 **Isolated bench only.** The first check is USB identification with the vehicle end disconnected. Firmware, electrical silence, simultaneous reception and module reads still need physical validation. No ECU writes or tuning. [Bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).
