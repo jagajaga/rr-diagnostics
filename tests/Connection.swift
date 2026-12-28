@@ -78,7 +78,7 @@ func testConnection() throws {
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
   freezeOnly: Bool = false, calibrationOnly: Bool = false, emissionsOnly: Bool = false, fault29Only: Bool = false, cal29Only: Bool = false, ds2Only: Bool = false,
-  telemetryOnly: Bool = false, addressOnly: Bool = false
+  telemetryOnly: Bool = false, addressOnly: Bool = false, moduleOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -172,6 +172,7 @@ func testConnection() throws {
     precondition(r.cal29 == (action == "cal29"))
     precondition(r.obd29 == (action == "obd29"))
     precondition(r.ds2 == (["body", "heater", "parking"].contains(action) ? action : ""))
+    precondition(r.moduleRead == (["parts", "archive"].contains(action) ? action : ""))
     precondition(r.telemetry == (action == "telemetry"))
     precondition(r.address == (action == "address"))
     return r.id
@@ -196,6 +197,87 @@ func testConnection() throws {
     let until = Date().addingTimeInterval(5)
     while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     precondition(!s.busy)
+  }
+  if moduleOnly {
+    let path = URL(fileURLWithPath: "tests/fixtures/archive.log")
+    let archive = try String(contentsOf: path, encoding: .utf8)
+    let parts = archive.split(separator: "\n").prefix(3).joined(separator: "\n") + "\n"
+      + ["F111", "F191", "F112", "F113", "F188", "F124"].enumerated().map { i, id in
+        "(1.0\(i)) hs0 18DAF110#0762\(id)54455331\n"
+      }.joined()
+    let source = "hs0 18DAF110"
+    let blocked: Session.ModuleRunner = { _, _, _, _, _ in fatalError("Unauthorized read") }
+    for action in ["parts", "archive"] {
+      let body = action == "parts" ? parts : archive
+      let fresh = annotateScan(log: body, note: "15 received frames", operation: action, year: 2008)
+      let peer: Session.ModuleRunner = { log, route, kind, serial, _ in
+        precondition(log == archive && route == source && kind == action && serial)
+        return VehicleCapture(note: "Software peer", log: fresh)
+      }
+      func prepare() -> ReadApproval {
+        s.page = .assistant
+        s.transportSerial = true
+        s.adopt(analyze(log: archive), rawMode: false, url: path, sourceText: archive)
+        let id = ask(action)
+        precondition(!s.canShare && s.requestedRead(id) == nil)
+        s.share(id, revision: s.captureRevision)
+        waitFor("waiting")
+        s.focusSystem = source
+        let checked = s.requestedRead(id)!
+        precondition(s.stillCurrent(checked) && checked.referenceURL == path)
+        precondition(checked.warning.contains(action == "parts" ? "F111" : "19 03"))
+        precondition(s.reviewRead(action == "parts" ? .archive(source) : .parts(source), requestID: id) == nil)
+        return checked
+      }
+      _ = call("request_session", ["action": action, "source": source], reject: true)
+      let stale = prepare()
+      s.focusSystem = "hs0 18DAF118"
+      s.readModule(stale, run: blocked)
+      precondition(!s.busy && !s.canShare)
+      s.focusSystem = source
+      s.transportSerial = false
+      s.readModule(stale, run: blocked)
+      s.transportSerial = true
+      s.captureURL = root
+      s.readModule(stale, run: blocked)
+      s.decline(stale.requestID!)
+      waitFor("closed")
+      let cancel = prepare()
+      s.readModule(stale, run: blocked)
+      s.readModule(cancel, run: peer)
+      s.decline(cancel.requestID!)
+      precondition(s.stopping)
+      finish()
+      precondition(!s.canShare && s.activeRead == nil && !s.adapterActive)
+      waitFor("closed")
+      s.discardCapture()
+      let wrong = prepare()
+      s.readModule(wrong) { _, _, _, _, _ in
+        VehicleCapture(note: "Software peer", log: fresh.replacingOccurrences(of: "2241313233343536", with: "2241313233343537"))
+      }
+      finish()
+      precondition(!s.canShare && s.request == nil)
+      waitFor("closed")
+      s.discardCapture()
+      let approved = prepare()
+      s.readModule(approved, run: peer)
+      finish()
+      precondition(s.canShare && s.page == .assistant && !s.busy && s.unsavedLog == fresh)
+      waitFor("waiting")
+      _ = call("inspect_packets", ["offset": 0], reject: true)
+      s.share(approved.requestID!, revision: approved.revision)
+      waitFor("waiting")
+      s.share(approved.requestID!, revision: s.captureRevision)
+      waitFor("ready")
+      let report = call("diagnose_session")
+      precondition((report["scan_outcome"] as? Object)?["operation"] as? String == action)
+      if action == "parts" { precondition((report["module_parts"] as? [Object])?.count == 6) }
+      else { precondition(report["freeze_frame_count"] as? Int == 2) }
+      s.discardCapture()
+      waitFor("closed")
+    }
+    print("MCP module requests · parts and archive, consent, cancellation, VIN and sharing passed")
+    return
   }
   if ds2Only {
     // All requests below use injected peers. No synthetic reference reaches a real adapter.

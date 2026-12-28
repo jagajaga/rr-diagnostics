@@ -2188,3 +2188,54 @@ fn body_ds2_rejects_mixed_sessions_and_ambiguous_evidence() {
         assert!(review(&bad).is_none());
     }
 }
+
+#[test]
+fn ibus_clock_matching_excludes_paired_replies_and_keeps_each_command_separate() {
+    use rrdiagnostics::match_ibus_clock;
+    fn frame(cmd: u8, h: u8, m: u8) -> String {
+        let bytes = [0x80u8, 6, 0xe7, cmd, 0x55, h, m];
+        let xor = bytes.iter().fold(0, |a, b| a ^ b);
+        bytes
+            .into_iter()
+            .chain([xor])
+            .map(|b| format!("{b:02X}"))
+            .collect()
+    }
+    let obs = [
+        (1., "23:58".into()),
+        (2., "23:59".into()),
+        (3., "00:00".into()),
+    ];
+    let csv = format!(
+        "seconds,channel,frame\n0.1,pin8-tx,43040047\n1,ibus,{}\n1.2,pin8-rx,4304A0E7\n2,ibus,{}\n3,ibus,{}\n",
+        frame(0x24, 23, 58),
+        frame(0x24, 23, 59),
+        frame(0x24, 0, 0)
+    );
+    let check = |data: String| match_ibus_clock(&analyze(data), &obs, 100);
+    let result = check(csv.clone()).unwrap();
+    assert_eq!(result["ignored_pin8_packets"], 2);
+    assert_eq!(result["total"], 1);
+    let candidate = &result["candidates"][0];
+    assert_eq!(candidate["source"], "I-bus 80 → E7");
+    assert_eq!(candidate["format"], "binary HM");
+    assert_eq!(candidate["command"], "24");
+    assert_eq!(candidate["byte_index"], 1);
+    assert_eq!(candidate["frame_byte_index"], 5);
+    assert_eq!(
+        check(csv.replace(&frame(0x24, 23, 59), &frame(0x25, 23, 59))).unwrap()["total"],
+        0
+    );
+    assert_eq!(
+        check(csv.replace(
+            "2,ibus,",
+            &format!("1.95,ibus,{}\n2,ibus,", frame(0x24, 23, 58))
+        ))
+        .unwrap()["total"],
+        0
+    );
+    assert!(check(csv.replace("4304A0E7", "4304A0E6")).is_err());
+    assert!(check(csv.replace("1.2,pin8-rx,4304A0E7\n", "")).is_err());
+    assert!(check(csv.replace("2,ibus,", "0.5,ibus,")).is_err());
+    assert!(check(include_str!("observations.log").into()).is_err());
+}

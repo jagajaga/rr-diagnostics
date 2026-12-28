@@ -247,6 +247,64 @@ struct ConnectionApproval: Identifiable {
   }
 }
 
+private struct ModuleRequest: View {
+  @ObservedObject var s: Session
+  let request: RelayRequest
+  @State private var review: ReadApproval?
+  @State private var confirm = false
+
+  var body: some View {
+    if s.runningRequest(request.id) && s.activeRead != nil {
+      HStack {
+        Text("Reading " + (s.focusSystem ?? "module") + "…")
+        Spacer()
+        Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopRead() }
+          .disabled(s.stopping)
+      }
+    } else if s.moduleSources.isEmpty {
+      Text("Open a saved response scan with a matching VIN from the module. Check the vehicle profile.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Button("Go to Session") { s.page = .reader }.disabled(s.busy)
+    } else {
+      let sources = s.moduleSources
+      HStack {
+        Text(s.title)
+        Spacer()
+        Picker("Transport", selection: $s.transportSerial) {
+          Text("Direct USB").tag(false)
+          Text("USB serial").tag(true)
+        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+      }.disabled(s.busy)
+      HStack {
+        Picker("Module", selection: $s.focusSystem) {
+          Text("Choose a module").tag(String?.none)
+          ForEach(sources, id: \.self) { source in
+            Text((s.sourceIndex.uds[source]?.moduleCandidate ?? "Candidate") + " · " + source)
+              .tag(Optional(source))
+          }
+        }.frame(maxWidth: 330, alignment: .leading)
+        Spacer()
+        Button("Review read…") {
+          guard let checked = s.requestedRead(request.id) else {
+            s.notice = "Check the selected module, saved scan and VIN before requesting a read."
+            return
+          }
+          review = checked
+          confirm = true
+        }.disabled(!sources.contains(s.focusSystem ?? ""))
+          .alert("Read one module · " + request.code + "?", isPresented: $confirm, presenting: review) { checked in
+            Button("Cancel", role: .cancel) {}
+            Button("Read") { s.readModule(checked) }
+          } message: { checked in
+            Text(checked.warning + "\n\nCheck the code with your client. Sharing requires separate approval.")
+          }
+      }.disabled(s.busy || s.adapterActive)
+      Text("Isolated bench only. The saved scan stays private. Review the new log before sharing.")
+        .fixedSize(horizontal: false, vertical: true).foregroundStyle(amber)
+    }
+  }
+}
+
 private struct BoardRequest: View {
   @ObservedObject var s: Session
   let id: UInt64
@@ -359,6 +417,8 @@ private struct AppRequests: View {
           } else if r.timeline {
             Text(r.shared ? "Recording shared" : s.timelineShare != nil
               ? "Review CAN recording" : "Record both CAN buses").bold()
+          } else if !r.moduleRead.isEmpty && !r.shared && !s.canShare {
+            Text(r.moduleRead == "parts" ? "Read module part numbers" : "Read faults and snapshots").bold()
           } else if let action = r.scanAction, !r.shared && !s.canShare {
             Text(action == .survey ? "New two-bus scan" : action.label).bold()
           } else {
@@ -383,6 +443,11 @@ private struct AppRequests: View {
         } else if r.timeline {
           TimelineRequest(s: s, id: r.id).id(r.id)
         } else if s.canShare {
+          if !r.moduleRead.isEmpty {
+            Text((r.moduleRead == "parts" ? "Part numbers" : "Faults and snapshots") + " · "
+              + (s.capture?.packets.first?.source ?? "") + " · Includes VIN")
+              .foregroundStyle(amber)
+          }
           if let action = r.scanAction, action.usesDS2 {
             Text(action.label + " · " + s.title + " · Includes VIN and controller identification")
               .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
@@ -391,7 +456,7 @@ private struct AppRequests: View {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
             Text(s.raw ? "Raw CAN" : "Responses").tagText()
             Spacer()
-            Button("Inspect") { s.page = r.address ? .systems : r.telemetry ? .signals : (r.freeze || r.fault29) ? .faults : .reader }
+            Button("Inspect") { s.page = r.address || !r.moduleRead.isEmpty ? .systems : r.telemetry ? .signals : (r.freeze || r.fault29) ? .faults : .reader }
             Button("Share snapshot…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
@@ -401,6 +466,8 @@ private struct AppRequests: View {
               )
             }.disabled(s.busy)
           }
+        } else if !r.moduleRead.isEmpty {
+          ModuleRequest(s: s, request: r).id(r.id)
         } else if s.runningRequest(r.id) && s.activeDS2 != nil {
           HStack {
             Text("Reading DS2 fault memory on pin 8…")

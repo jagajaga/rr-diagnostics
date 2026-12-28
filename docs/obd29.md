@@ -7,8 +7,9 @@
 In **USB devices** select **Read 29-bit emissions**, choose the transport and review the request before confirming. The tool sends functional requests, so more than one device may wake and respond. The fixed plan uses HS-CAN at 500 kbit/s on pins 6 and 14. It does not change settings or request VINs, trouble codes or a diagnostic session change.
 
 1. Ask for the service 01 PID 00 support mask on `18DB33F1`. Record up to eight distinct physical responses of the form `18DAF1xx`. The last byte identifies a response source on this bus. Its ECU identity is unknown.
-2. Ask once for each of the following PIDs that at least one source advertised, in this order. Each source that advertised a PID must answer exactly once in that window. Other sources must stay silent.
-3. Read PID 00 again and compare the entire set of sources and bitmaps with the first replies. If none of the six readings is supported, the two mask requests are the only broadcasts.
+2. If a source advertises PID 20, request that mask. Use the same rule for 40 within the 20 mask. Keep each range and source separate. A missing, empty or unexpected continuation mask stops the read.
+3. Ask once for each of the following PIDs that at least one source advertised, in this order. Each source that advertised a PID must answer exactly once in that window. Other sources must stay silent.
+4. Recheck every requested mask in reverse order, ending at 00. The sources and bitmaps must match the opening replies. A controller can report support masks without advertising any of the listed data fields.
 
 | PID in hex | Reading | Default units |
 | --- | --- | --- |
@@ -17,13 +18,21 @@ In **USB devices** select **Read 29-bit emissions**, choose the transport and re
 | 0B | Intake manifold absolute pressure | kPa |
 | 0C | Engine speed | rpm |
 | 0D | Vehicle speed | km/h |
+| 0F | Intake air temperature | °C |
 | 10 | Mass air flow | g/s |
+| 1C | Emissions standards | Category byte, including 06 for EOBD |
+| 21 | Distance with malfunction lamp on | km |
+| 23 | Fuel rail pressure relative to atmosphere | kPa gauge |
+| 42 | Control module voltage | V |
+| 59 | Absolute fuel rail pressure | kPa absolute |
 
-The six conversions use the [default definitions in SAE J1979, May 2007, appendix B](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=122). **When higher PID ranges are advertised, MAP and MAF can require different scales.** The app does not fetch the optional configuration values at 4F and 50 in this read. Confirm the scale independently before using those values. See [tables B60 and B61](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=144). A single pressure or air flow sample cannot identify the condition of a particular turbocharger.
+The conversions use the [default definitions in SAE J1979, May 2007, appendix B](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=122). **When higher PID ranges are advertised, MAP and MAF can require different scales.** The app does not fetch the optional configuration values at 4F and 50 in this read. Confirm the scale independently before using those values. See [tables B60 and B61](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=144). A single pressure or air flow sample cannot identify the condition of a particular turbocharger.
+
+[Photographs of another 2008 TDV8](https://www.pdsvehicleinspections.com.au/wp-content/uploads/2024/01/2008-Ranger-Rover-Premium-.pdf#page=34) show seven readings. The displayed rail pressure is consistent with both [23](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=128) and [59](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=148). The app scales the original two bytes by 10 and preserves the reference type. A zero distance at 21 cannot exclude previous faults. The [voltage at 42](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=138) comes from an ECU and can differ from the adapter connector reading. No target ECU support follows from the photographs.
 
 ## Interpret the recording
 
-There are up to eight broadcasts and up to 64 single-frame responses. The software allows 1.3 seconds of collection after each adapter transmit acknowledgement. Setup, confirmation, supply checks and cleanup add time. Values arrive sequentially. In **Telemetry**, keep each source separate and compare its timestamps. Open a saved log with **Session → Open responses**.
+There are up to 18 broadcasts and up to 144 single-frame responses. The software allows 1.3 seconds of collection after each adapter transmit acknowledgement. Setup, confirmation, supply checks and cleanup add time. Values arrive sequentially. In **Telemetry**, keep each source separate and compare its timestamps. Open a saved log with **Session → Open responses**.
 
 Read the USB journal before using the data. A repeated mask only confirms consistency of two observed responses. Missing, negative, contradictory or unexpected replies, a partial packet or a failed power check end the read. The driver attempts to release the filter, channel and device on error. Accepted earlier frames may remain available after an interruption. Preserve the journal with the log, since the incoming frames alone cannot establish successful cleanup or trustworthy physical origin.
 
@@ -31,7 +40,7 @@ Read the USB journal before using the data. A repeated mask only confirms consis
 
 With [app requests enabled](../MCP.md), a client can call `request_session` with `{"action":"obd29"}`. Review the request locally, then approve sharing separately after the read. **Stop** allows a request already in progress to finish and prevents the next broadcast. A stop during cleanup also invalidates the result.
 
-The grant requires a clean `obd29` scan header and 2–64 canonical response lines, up to 16,384 bytes total. The validator checks timestamps, source addresses, the PID sequence, each advertised reply and matching final masks. Timestamps may tie within a response window and must advance between windows. The [synthetic test recording](../tests/fixtures/obd29.log) includes two sources and seven samples. Format checks alone cannot prove freshness. The app ties the new recording to the pending request.
+The grant requires a clean `obd29` scan header and 2–144 canonical response lines, up to 16,384 bytes total. The validator checks timestamps, source addresses, the PID sequence, each advertised reply and matching final masks. Timestamps may tie within a response window and must advance between windows. The [synthetic test recording](../tests/fixtures/obd29.log) includes two sources and seven samples. Format checks alone cannot prove freshness. The app ties the new recording to the pending request.
 
 ## Evidence and limits
 

@@ -118,7 +118,7 @@ enum AdapterAction: String, CaseIterable {
         "Read VIN (22 F1 90) at fixed JLR addresses. Request faults (19 02 AF) only after an L322 VIN matches the address width. Includes ISO-TP flow control."
     case .monitor:
       return
-        "Check 01 00, then poll advertised 01 PIDs 0C, 05, 0D, 04, 0B and 10 on 7DF. Up to 36 reads. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
+        "Check 01 00, then poll advertised 01 PIDs 0C, 05, 0D, 04, 0B, 0F and 10 on 7DF. Up to 36 reads. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
     case .cal29:
       return
         "Send up to five requests to 18DB33F1, up to 12 seconds each. Check 09 00 before and after advertised IDs (09 04) and verification numbers (09 06). Repeat 09 04 when used. Up to eight 18DAF1xx responders and 24 ISO-TP flow controls on 18DAxxF1. No VIN query or writes."
@@ -136,7 +136,7 @@ enum AdapterAction: String, CaseIterable {
         "Send five requests to 18DB33F1. Check 01 00 before and after stored (03), pending (07) and permanent (0A) codes. Up to eight 18DAF1xx responders and 24 ISO-TP flow controls on 18DAxxF1. No clearing or VIN query. Missing replies leave coverage unknown."
     case .obd29:
       return
-        "Send 01 00 to 18DB33F1. Read advertised Mode 01 PIDs 04, 05, 0B, 0C, 0D and 10 once, then recheck support. Up to eight requests and eight 18DAF1xx responders. Single frames only. No fault or VIN query."
+        "Send 01 00 to 18DB33F1. Follow support masks 20 and 40 when advertised. Read supported Mode 01 PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 1C, 21, 23, 42 and 59 once. Recheck masks in reverse. Up to 18 requests and eight 18DAF1xx responders. Single frames only. No fault or VIN query."
     case .obd:
       return
         "Send 01 00 and 09 02 to 7DF for supported PIDs and VIN. The adapter can send flow control on 7E0 for replies on 7E8."
@@ -202,7 +202,7 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { telemetry || address || calibration || obd29 || fault29 || cal29 || !ds2.isEmpty }
+  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || address || calibration || obd29 || fault29 || cal29 || !ds2.isEmpty }
   var scanAction: AdapterAction? {
     if !ds2.isEmpty {
       guard let action = AdapterAction(rawValue: ds2), action.usesDS2 else { return nil }
@@ -616,13 +616,14 @@ struct TimelineShare: Identifiable {
         if activeTimeline != nil { stopTimeline() }
         else if activeMonitor != nil { stopMonitor() }
         else if activeDS2 != nil { stopDS2() }
+        else if activeRead != nil { stopRead() }
         else { stopSurvey() }
       }
       clearTimelineShare()
       sharedBoardSummary = nil
       requestedCapture =
         next?.board == false && next?.timeline == false && next?.scanAction == nil
-          && next?.measurement == nil && next?.ds2.isEmpty == true && originalLog != nil
+          && next?.measurement == nil && next?.ds2.isEmpty == true && next?.moduleRead.isEmpty == true && originalLog != nil
         ? captureRevision : nil
     }
     if next != request { request = next }
@@ -1499,14 +1500,33 @@ extension Session {
 }
 
 extension Session {
-  func reviewRead(_ target: ModuleRead) -> ReadApproval? {
+  var moduleSources: [String] {
+    guard !example, captureURL != nil, unsavedLog == nil else { return [] }
+    return sourceIndex.uds.keys.filter { cleanUDSSource($0) }.sorted()
+  }
+
+  func requestedRead(_ id: UInt64) -> ReadApproval? {
+    guard let r = request, r.id == id, !r.shared, let source = focusSystem,
+      requestedCapture == nil, ["parts", "archive"].contains(r.moduleRead)
+    else { return nil }
+    return reviewRead(r.moduleRead == "parts" ? .parts(source) : .archive(source), requestID: id)
+  }
+
+  func reviewRead(_ target: ModuleRead, requestID: UInt64? = nil) -> ReadApproval? {
     guard !busy, !adapterActive, !example, captureURL != nil, unsavedLog == nil,
       let originalLog, cleanUDSSource(target.source)
     else { return nil }
     let details: String
     switch target {
     case .archive(let source), .parts(let source):
-      guard page == .systems, focusSystem == source,
+      if let requestID {
+        guard page == .assistant, let r = request, r.id == requestID, !r.shared,
+          requestedCapture == nil else { return nil }
+        if case .parts = target {
+          guard r.moduleRead == "parts" else { return nil }
+        } else if r.moduleRead != "archive" { return nil }
+      } else if page != .systems { return nil }
+      guard focusSystem == source,
         sourceIndex.parts[source]?.contains(where: { $0.conflict }) != true
       else { return nil }
       if case .archive = target {
@@ -1515,7 +1535,7 @@ extension Session {
         details = moduleReview(log: originalLog, source: source)
       }
     case .snapshot(let fault), .extended(let fault):
-      guard page == .faults, fault.service == 0x59, capture?.faults.contains(fault) == true,
+      guard requestID == nil, page == .faults, fault.service == 0x59, capture?.faults.contains(fault) == true,
         focusFaultSource == nil || focusFaultSource == fault.source
       else { return nil }
       if case .extended = target {
@@ -1527,7 +1547,7 @@ extension Session {
     guard !details.isEmpty else { return nil }
     return ReadApproval(
       target: target, revision: captureRevision, year: profile.year, engine: profile.engine,
-      serial: transportSerial, details: details)
+      serial: transportSerial, details: details, requestID: requestID, referenceURL: captureURL)
   }
 
   func stopRead() {
@@ -1538,17 +1558,23 @@ extension Session {
   func stillCurrent(_ approved: ReadApproval) -> Bool {
     approved.revision == captureRevision && approved.year == profile.year
       && approved.engine == profile.engine && approved.serial == transportSerial
-      && reviewRead(approved.target)?.details == approved.details
+      && approved.referenceURL == captureURL
+      && reviewRead(approved.target, requestID: approved.requestID)?.details == approved.details
   }
 
-  func readModule(_ approved: ReadApproval) {
-    guard stillCurrent(approved), let originalLog else {
+  typealias ModuleRunner = @Sendable (String, String, String, Bool, SurveyControl) -> VehicleCapture
+
+  func readModule(_ approved: ReadApproval, run: ModuleRunner? = nil) {
+    if approved.requestID != nil { refreshRequest() }
+    guard stillCurrent(approved), let originalLog, let vin = capture?.vins.first else {
       notice = "The target or session changed. Review the request again."
       return
     }
     let control = SurveyControl()
     let source = approved.target.source
     let label = approved.target.label
+    let action = request?.moduleRead ?? ""
+    scanningFor = approved.requestID
     activeRead = control
     stopping = false
     busy = true
@@ -1556,12 +1582,20 @@ extension Session {
     usb = label + " · reading " + source + "…"
     Task {
       defer {
+        scanningFor = nil
+        if let id = approved.requestID, request?.id == id, requestedCapture == nil {
+          decline(id)
+        }
         activeRead = nil
         adapterActive = false
         busy = false
         stopping = false
       }
       let (report, log) = await Task.detached {
+        if let run {
+          let result = run(originalLog, source, action, approved.serial, control)
+          return (result.note, result.log)
+        }
         let header = [
           label + " · " + source, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104"),
         ]
@@ -1589,7 +1623,17 @@ extension Session {
         notice = "No response log. The current session is unchanged. Check USB devices for details."
         return
       }
-      let result = await Task.detached { inspectLog(log: log, raw: false) }.value
+      let linked = approved.requestID != nil
+      let (result, matches) = await Task.detached {
+        (inspectLog(log: log, raw: false), linked && matchesModuleRead(
+          log: log, action: action, source: source, vin: vin))
+      }.value
+      if linked { refreshRequest() }
+      let allow = matches && !stopping && request?.id == approved.requestID
+        && request?.moduleRead == action && request?.shared == false
+        && profile.year == approved.year && profile.engine == approved.engine
+        && captureURL == approved.referenceURL && captureRevision == approved.revision
+        && approved.serial == transportSerial && focusSystem == source
       adopt(result, rawMode: false, log: log)
       sessionJournal = report
       page = .systems
@@ -1621,6 +1665,12 @@ extension Session {
         } else if result.freezeFrames.isEmpty {
           notice = "No stored conditions decoded. See the session report for the ECU response."
         }
+      }
+      if allow {
+        requestedCapture = captureRevision
+        page = .assistant
+      } else if linked {
+        notice = "This read stopped or could not be matched to the approval. The log stays on this Mac."
       }
     }
   }

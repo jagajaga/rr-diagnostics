@@ -16,6 +16,13 @@ use std::{
 };
 
 const LIMIT: usize = 8_388_608;
+const MODULE_ACTIONS: [(u8, &str); 2] = [(b'N', "parts"), (b'Q', "archive")];
+fn module_action(kind: u8) -> Option<&'static str> {
+    MODULE_ACTIONS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, action)| *action)
+}
 const DS2_LIMIT: usize = 65_536;
 const OBD29_LIMIT: usize = 16_384;
 const CAL29_LIMIT: usize = 32_768;
@@ -131,6 +138,7 @@ pub struct RelayRequest {
     pub fault29: bool,
     pub cal29: bool,
     pub ds2: String,
+    pub module_read: String,
     pub telemetry: bool,
     pub timeline: bool,
     pub measurement: Option<RelayMeasurement>,
@@ -177,8 +185,9 @@ impl Peer {
                 }
             }
             let ds2 = ds2_action(self.header[0]);
+            let module = module_action(self.header[0]);
             let measurement = match self.header[0] {
-                _ if ds2.is_some() => None,
+                _ if ds2.is_some() || module.is_some() => None,
                 b'C' | b'S' | BOARD_REQUEST | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E'
                 | b'J' | b'L' | b'P' | b'T' => None,
                 b'M' | b'G' => {
@@ -209,6 +218,7 @@ impl Peer {
                 fault29: self.header[0] == b'J',
                 cal29: self.header[0] == b'L',
                 ds2: ds2.unwrap_or_default().into(),
+                module_read: module.unwrap_or_default().into(),
                 telemetry: self.header[0] == b'P',
                 timeline: self.header[0] == b'T',
                 shared: false,
@@ -396,6 +406,15 @@ impl AppRelay {
             }
             _ => return false,
         };
+        if !request.module_read.is_empty()
+            && (flags != 0
+                || bytes.len() > crate::capture::module_read::LIMIT
+                || !std::str::from_utf8(&bytes).is_ok_and(|log| {
+                    crate::capture::module_read::checked(&request.module_read, log.into()).is_some()
+                }))
+        {
+            return false;
+        }
         if !request.ds2.is_empty()
             && (flags != 0
                 || bytes.len() > DS2_LIMIT

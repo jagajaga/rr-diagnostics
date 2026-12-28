@@ -3,6 +3,8 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    try testRelay(moduleOnly: true)
+    if CommandLine.arguments.contains("--module") { return }
     testHeightSheet()
     testEventReview()
     testExtendedObdReview()
@@ -466,7 +468,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, ds2: "", telemetry: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, ds2: "", moduleRead: "", telemetry: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =

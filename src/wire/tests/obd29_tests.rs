@@ -22,7 +22,117 @@ impl Peer {
             frames.push(b);
         };
         match self.case {
+            "higher range" if pid == 0x20 => {
+                // Advertise a PID outside the read list and no range 40.
+                append(0x10, &[6, 0x41, 0x20, 0x40, 0, 0, 0]);
+                return frames;
+            }
+            "ranges empty" => {
+                assert!(matches!(pid, 0 | 0x20 | 0x40));
+                // Even if 60 is advertised, the plan ends with range 40.
+                append(0x10, &[6, 0x41, pid, 0, 0, 0, 1]);
+                return frames;
+            }
+            case if case.starts_with("ranges ") => {
+                // Independent byte fixtures. The 10 and 18 sources have different
+                // pressure references, 19 stops at 20, and 1A stops at 00.
+                let all = case == "ranges maximum";
+                let data: &[u8] = match pid {
+                    0 => &[6, 0x41, 0, 0x18, 0x3b, 0, 0x11],
+                    0x20 => &[6, 0x41, pid, 0xa0, 0, 0, 1],
+                    0x40 => &[6, 0x41, pid, 0x40, 0, 0, 0x80],
+                    4 => &[3, 0x41, pid, 204],
+                    5 => &[3, 0x41, pid, 120],
+                    11 => &[3, 0x41, pid, 166],
+                    12 => &[4, 0x41, pid, 0x1c, 0x20],
+                    13 => &[3, 0x41, pid, 72],
+                    15 => &[3, 0x41, pid, 0x5e],
+                    16 => &[4, 0x41, pid, 0x13, 0x88],
+                    0x1c => &[3, 0x41, pid, 6],
+                    0x21 => &[4, 0x41, pid, 0, 0],
+                    0x23 | 0x59 => &[4, 0x41, pid, 0x08, 0x95],
+                    0x42 => &[4, 0x41, pid, 0x33, 0xa5],
+                    _ => panic!("out of plan PID {pid:02X}"),
+                };
+                if all {
+                    for source in 0x10..=0x17 {
+                        append(source, data);
+                    }
+                    return frames;
+                }
+                match pid {
+                    0 => {
+                        append(0x10, &[6, 0x41, 0, 0x18, 0x33, 0, 0x11]);
+                        append(0x18, &[6, 0x41, 0, 0, 0x18, 0, 1]);
+                        append(0x19, &[6, 0x41, 0, 0, 0, 0, 1]);
+                        append(0x1a, &[6, 0x41, 0, 0, 8, 0, 0]);
+                    }
+                    0x20 => {
+                        append(0x10, data);
+                        append(0x18, &[6, 0x41, pid, 0, 0, 0, 1]);
+                        append(0x19, &[6, 0x41, pid, 0x80, 0, 0, 0]);
+                    }
+                    0x40 => {
+                        append(0x10, &[6, 0x41, pid, 0x40, 0, 0, 0]);
+                        append(0x18, &[6, 0x41, pid, 0, 0, 0, 0x80]);
+                    }
+                    12 | 13 => {
+                        append(if pid == 12 { 0x10 } else { 0x1a }, data);
+                        append(0x18, data);
+                    }
+                    0x21 => {
+                        append(0x10, data);
+                        append(0x19, &[4, 0x41, pid, 1, 2]);
+                    }
+                    0x59 => append(0x18, data),
+                    _ => append(0x10, data),
+                }
+                let first = &mut frames[0];
+                match (case, n) {
+                    ("ranges zero 20", 2) | ("ranges zero 40", 3) => first[35..39].fill(0),
+                    ("ranges missing 20", 2) => {
+                        frames.pop();
+                    }
+                    ("ranges new 20", 2) => first[31] = 0x1a,
+                    ("ranges short 20", 2) | ("ranges short 40", 3) => first[32] = 5,
+                    ("ranges new 40", 3) => first[31] = 0x19,
+                    ("ranges wrong 40", 3) => first[34] = 0x20,
+                    ("ranges long 1c", 11) => first[32] = 4,
+                    ("ranges missing 21", 12) => {
+                        frames.pop();
+                    }
+                    ("ranges short 21", 12)
+                    | ("ranges short 23", 13)
+                    | ("ranges short 42", 14)
+                    | ("ranges short 59", 15) => first[32] = 3,
+                    ("ranges wrong gauge", 13) | ("ranges wrong volts", 14) => first[31] = 0x18,
+                    ("ranges wrong absolute", 15) => first[31] = 0x10,
+                    ("ranges changed 40", 16)
+                    | ("ranges changed 20", 17)
+                    | ("ranges changed 00", 18) => first[35] ^= 1,
+                    ("ranges moved 40", 16) | ("ranges moved 20", 17) | ("ranges moved 00", 18) => {
+                        first[31] = 0x1b
+                    }
+                    _ => {}
+                }
+                return frames;
+            }
             "none" => return frames,
+            "all seven" | "intake missing" | "intake wide" => {
+                for src in 0x10..=0x17 {
+                    match pid {
+                        0 => append(src, &[6, 0x41, 0, 0x18, 0x3b, 0, 0]),
+                        12 | 16 => append(src, &[4, 0x41, pid, 1, 0]),
+                        15 if src == 0x17 && self.case == "intake missing" => {}
+                        15 if src == 0x17 && self.case == "intake wide" => {
+                            append(src, &[4, 0x41, 15, 0x5e, 0]);
+                        }
+                        4 | 5 | 11 | 13 | 15 => append(src, &[3, 0x41, pid, 0x5e]),
+                        _ => panic!("PID not advertised"),
+                    }
+                }
+                return frames;
+            }
             "eight" | "nine" => {
                 for src in 0x10..=if self.case == "eight" { 0x17 } else { 0x18 } {
                     match pid {
@@ -66,6 +176,7 @@ impl Peer {
             (1, "11-bit") => first[17] = 0,
             (1, "other destination") => first[30] = 0xf0,
             (1, "tester") => first[31] = 0xf1,
+            (1, "global") => first[31] = 0xff,
             (1, "bad mask length") => first[32] = 5,
             (1, "duplicate") => frames.push(frames[1].clone()),
             (1, "short DLC") => {
@@ -114,6 +225,10 @@ impl Pipe for Peer {
             control.stop();
         }
         match (node, op) {
+            (DEVICE, 0x103) if self.case == "ranges cold" => {
+                assert_eq!(self.fake.ops, [0x100, 0x109]);
+                self.fake.fault = "";
+            }
             (DEVICE, 0x100 | 0x109 | 3 | 5 | 12) | (CAN, 7 | 14) => {}
             (CAN, 6) => assert_eq!(&b[16..], &[0, 1, 0, 0, 0x20, 0xa1, 7, 0]),
             (CAN, 0x12) => assert_eq!(&b[16..], &[1, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0]),
@@ -179,7 +294,17 @@ fn run(case: &'static str) -> (String, String, Vec<u8>) {
         case,
         ..Default::default()
     };
+    if case == "ranges cold" {
+        peer.fake.fault = "bootloader state";
+    }
     let (note, log) = exchange(&mut peer, Mode::Obd29(Default::default()));
+    if case == "ranges cold" {
+        assert!(
+            peer.fake
+                .ops
+                .starts_with(&[0x100, 0x109, 0x103, 0x109, 3, 0x109, 12, 6])
+        );
+    }
     assert!(
         peer.fake.ops.ends_with(&[14, 7, 5]),
         "{case}: {:?}",
@@ -212,8 +337,9 @@ fn raw_discovery_round_trip() {
     check(&note, log, &sent);
     assert!(!note.contains("default scales"));
     let (note, log, sent) = run("higher range");
-    check(&note, log, &sent);
+    assert_eq!(sent, [0, 0x20, 4, 5, 11, 12, 13, 16, 0x20, 0], "{note}");
     assert!(note.contains("default scales"));
+    assert!(emissions_log(annotated(note, log)));
     let (note, log, sent) = run("eight");
     assert_eq!(sent, [0, 12, 0], "{note}");
     assert!(!note.contains("ncomplete"), "{note}");
@@ -221,6 +347,191 @@ fn raw_discovery_round_trip() {
     let (note, _, sent) = run("support only");
     assert_eq!(sent, [0, 0]);
     assert!(note.contains("0 data requests"), "{note}");
+}
+
+#[test]
+fn full_intake_plan_replays_all_seventy_two_rows() {
+    let (note, log, sent) = run("all seven");
+    assert_eq!(sent, [0, 4, 5, 11, 12, 13, 15, 16, 0], "{note}");
+    assert!(
+        note.contains("8 response addresses · 7 data requests"),
+        "{note}"
+    );
+    let tagged = annotated(note, log);
+    assert_eq!(tagged.lines().count(), 73);
+    assert!(emissions_log(tagged.clone()));
+    let a = crate::analyze(tagged.clone());
+    assert_eq!(a.samples.len(), 56);
+    let intake = &a.samples[40..48];
+    for (i, sample) in intake.iter().enumerate() {
+        assert_eq!(sample.source, format!("hs0 18DAF11{i}"));
+        assert_eq!(sample.signal, "Intake air °C");
+        assert_eq!(sample.value, 54.);
+    }
+    let missing = tagged
+        .lines()
+        .filter(|s| !s.contains("#03410F"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert!(!emissions_log(missing));
+    assert!(!emissions_log(tagged.replacen("#03410F", "#04410F", 1)));
+    assert!(!emissions_log(tagged.replacen("#03410F", "#044159", 1)));
+    assert!(!emissions_log(tagged.replace("183B0000", "18390000")));
+}
+
+const RANGE_PLAN: [u8; 18] = [
+    0, 0x20, 0x40, 4, 5, 11, 12, 13, 15, 16, 0x1c, 0x21, 0x23, 0x42, 0x59, 0x40, 0x20, 0,
+];
+
+#[test]
+fn cold_ranges_bind_diesel_readings_to_the_advertising_sources() {
+    let (note, log, sent) = run("ranges cold");
+    assert_eq!(sent, RANGE_PLAN, "{note}");
+    assert!(
+        note.contains("4 response addresses · 12 data requests"),
+        "{note}"
+    );
+    let tagged = annotated(note, log);
+    assert!(emissions_log(tagged.clone()));
+    let a = crate::analyze(tagged);
+    assert_eq!((a.packets.len(), a.samples.len()), (33, 14));
+    let compliance = a
+        .packets
+        .iter()
+        .find(|p| p.bytes == [0x41, 0x1c, 6])
+        .unwrap();
+    assert_eq!(compliance.source, "hs0 18DAF110");
+    assert!(
+        compliance
+            .description
+            .as_deref()
+            .is_some_and(|s| s.contains("EOBD"))
+    );
+    for (source, signal, value) in [
+        ("hs0 18DAF110", "Intake air °C", 54.),
+        ("hs0 18DAF110", "Distance with MIL km", 0.),
+        ("hs0 18DAF119", "Distance with MIL km", 258.),
+        ("hs0 18DAF110", "Fuel rail gauge kPa", 21970.),
+        ("hs0 18DAF118", "Fuel rail absolute kPa", 21970.),
+        ("hs0 18DAF110", "Voltage V", 13.221),
+    ] {
+        let values = a
+            .samples
+            .iter()
+            .filter(|s| s.source == source && s.signal == signal)
+            .map(|s| s.value)
+            .collect::<Vec<_>>();
+        assert_eq!(values, [value], "{source} {signal}");
+    }
+}
+
+#[test]
+fn complete_ranges_replay_at_the_bound_and_without_data_pids() {
+    let (note, log, sent) = run("ranges maximum");
+    assert_eq!(sent, RANGE_PLAN, "{note}");
+    assert!(
+        note.contains("8 response addresses · 12 data requests"),
+        "{note}"
+    );
+    let tagged = annotated(note, log);
+    assert_eq!(tagged.lines().count(), 145);
+    assert!(emissions_log(tagged.clone()));
+    assert_eq!(crate::analyze(tagged.clone()).samples.len(), 88);
+    let extra = tagged.lines().last().unwrap().to_string();
+    assert!(!emissions_log(format!("{tagged}{extra}\n")));
+    let (note, log, sent) = run("ranges empty");
+    assert_eq!(sent, [0, 0x20, 0x40, 0x40, 0x20, 0], "{note}");
+    assert!(note.contains("0 data requests"), "{note}");
+    let tagged = annotated(note, log);
+    assert!(emissions_log(tagged.clone()));
+    // Clearing both copies of the final extension bitmap keeps them
+    // consistent but would leave an advertised range with no supported PID.
+    assert!(!emissions_log(
+        tagged.replace("#06414000000001", "#06414000000000")
+    ));
+    assert!(crate::analyze(tagged).samples.is_empty());
+}
+
+#[test]
+fn bad_ranges_abort_without_another_request() {
+    for (n, case) in [
+        (2, "ranges missing 20"),
+        (2, "ranges zero 20"),
+        (2, "ranges new 20"),
+        (2, "ranges short 20"),
+        (3, "ranges zero 40"),
+        (3, "ranges short 40"),
+        (3, "ranges new 40"),
+        (3, "ranges wrong 40"),
+        (11, "ranges long 1c"),
+        (12, "ranges missing 21"),
+        (12, "ranges short 21"),
+        (13, "ranges short 23"),
+        (13, "ranges wrong gauge"),
+        (14, "ranges short 42"),
+        (14, "ranges wrong volts"),
+        (15, "ranges short 59"),
+        (15, "ranges wrong absolute"),
+        (16, "ranges changed 40"),
+        (16, "ranges moved 40"),
+        (17, "ranges changed 20"),
+        (17, "ranges moved 20"),
+        (18, "ranges changed 00"),
+        (18, "ranges moved 00"),
+    ] {
+        let (note, log, sent) = run(case);
+        assert!(note.contains("Incomplete session"), "{case} {note}");
+        assert_eq!(sent, &RANGE_PLAN[..n], "{case} {note}");
+        assert!(!emissions_log(annotated(note, log)), "{case}");
+    }
+}
+
+#[test]
+fn range_replay_requires_every_window_source_and_read_in_order() {
+    let (note, log, _) = run("ranges mixed");
+    let tagged = annotated(note, log);
+    assert!(emissions_log(tagged.clone()));
+    for source in ["18DAF1F1", "18DAF1FF"] {
+        assert!(
+            !emissions_log(tagged.replace("18DAF110", source)),
+            "{source}"
+        );
+    }
+    for (old, new) in [
+        ("064120A0000001", "064120A0000000"),
+        ("06414040000000", "06414000000000"),
+        ("06414000000080", "064140000000C0"),
+        ("18DAF119#064120", "18DAF11A#064120"),
+        ("18DAF118#064140", "18DAF119#064140"),
+        ("18DAF110#03411C", "18DAF119#03411C"),
+        ("18DAF110#044123", "18DAF118#044123"),
+        ("18DAF118#044159", "18DAF110#044159"),
+        ("03411C06", "04411C06"),
+        ("04412100", "03412100"),
+        ("04412308", "03412308"),
+        ("04414233", "03414233"),
+        ("04415908", "03415908"),
+    ] {
+        assert!(tagged.contains(old), "{old}");
+        assert!(!emissions_log(tagged.replacen(old, new, 1)), "{old}");
+    }
+    let rows = tagged.split_inclusive('\n').collect::<Vec<_>>();
+    for i in 1..rows.len() {
+        let mut bad = rows.clone();
+        bad.remove(i);
+        assert!(!emissions_log(bad.concat()), "missing {i}");
+        let mut bad = rows.clone();
+        bad.insert(i, rows[i]);
+        assert!(!emissions_log(bad.concat()), "duplicate {i}");
+    }
+    // Preserve valid source, length and ascending time, but swap the order
+    // of two readings from the same responder.
+    let bad = tagged
+        .replace("#044123", "#0441FF")
+        .replace("#044142", "#044123")
+        .replace("#0441FF", "#044142");
+    assert!(!emissions_log(bad));
 }
 
 #[test]
@@ -232,6 +543,7 @@ fn invalid_window_stops_before_next_broadcast() {
                 "none",
                 "nine",
                 "tester",
+                "global",
                 "wrong size",
                 "wrong index",
                 "unknown op",
@@ -267,6 +579,7 @@ fn invalid_window_stops_before_next_broadcast() {
             ],
         ),
         (5, &["missing", "short RPM"]),
+        (7, &["intake missing", "intake wide"]),
         (8, &["changed mask", "changed address", "absent"]),
     ] {
         for case in cases {

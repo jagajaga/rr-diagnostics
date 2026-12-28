@@ -168,6 +168,13 @@ fn run(route: Route, fault: &'static str) -> (String, crate::Analysis, Peer) {
     assert_eq!(peer.fake.ops.iter().filter(|n| **n == 13).count(), 1);
     assert_eq!(peer.fake.ops.iter().filter(|n| **n == 14).count(), 1);
     assert!(peer.fake.ops.ends_with(&[7, 5]), "{fault} {note}");
+    let annotated = crate::annotate_scan(log.clone(), note.clone(), "parts".into(), 2008);
+    let valid = crate::capture::module_read::checked("parts", annotated).is_some();
+    assert_eq!(
+        valid,
+        !note.contains("Incomplete") && !note.contains("Cleanup"),
+        "{fault} {note}"
+    );
     (note, crate::analyze(log), peer)
 }
 

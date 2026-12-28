@@ -2,6 +2,8 @@
 
 The target vehicle is a 2008 Range Rover L322 3.6 TDV8. There is no physical ECU validation for any model. The program can inspect evidence supplied by an operator and run bounded adapter checks. It cannot certify a car as fault-free.
 
+The [2008 network report](reports/2008%20TDV8%20network%20diagnostics.md) compares actual inspection photos with standard OBD data definitions. No request or response bytes were supplied by that inspection.
+
 The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.md) separates documented functions, captured evidence and unknowns. Importing SDD 169 adds English fault definitions for 57 module labels across four groups. One label can cover multiple variants. These counts cannot establish which modules are fitted.
 
 ## Evidence by system
@@ -29,9 +31,9 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 | [Extended fault records](docs/snapshots.md#extended-fault-records) | One selected fault, code and status checks, repeated fault list, raw data and provisional counters. Simulated HS/MS routes, Mac virtual serial and independent decoder tested. | Actual ECU support, record numbers, value sizes, meanings and rollover |
 | [UDS fault snapshots](docs/snapshots.md) | Saved 59 04 records and SDD field matching. Single-fault and module-wide indexed reads, fault and index rechecks, and comparisons tested with a software peer and recordings | Physical responses, module support, record layouts and scaling |
 | Recorded measurements | Optional SDD 169 snapshot layouts, plots and CSV from recorded responses, model-specific filter, 2010 raw frame comparison | Verified source-to-module mapping, actual live support, paired workshop measurements |
-| ECM | Experimental two-address OBD reads and six-channel polling for an isolated bench, generic response parsing, optional L322 fault help, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, verified live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
+| ECM | Experimental two-address OBD reads and seven-channel polling for an isolated bench, generic response parsing, optional L322 fault help, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, verified live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
 | [29-bit emissions faults](docs/fault29.md) | Stored, pending and permanent code lists by response address, multi-frame flow control and MCP tested on software peers | Actual V168 timing, fitted controller identities and individual service support |
-| [29-bit emissions](docs/obd29.md) | HS 29-bit functional discovery, per-source service 01 support, up to six readings, mask recheck and [MCP request](docs/obd29-mcp.md) tested with software | Actual Mongoose, ECU responses, optional scaling and a verified vehicle session |
+| [29-bit emissions](docs/obd29.md) | HS 29-bit functional discovery, per-source service 01 support, up to 12 parameters including compliance, masks 00/20/40 and rechecks and [MCP request](docs/obd29-mcp.md) tested with software | Actual Mongoose, ECU responses, optional scaling and a verified vehicle session |
 | [OBD telemetry](TECHNICAL.md#obd-monitor) | Two simulated responders, separate PID masks, 36 sequential reads over a Mac virtual serial port, missing readings, reports and a dedicated MCP approval | Actual adapter and vehicle responses, rates, ECU identities and any bank assignment |
 | [29-bit OBD calibration identifiers](TECHNICAL.md#29-bit-emissions-software) | Service 09, up to eight simulated sources, repeated IDs and masks, pending responses and isolated MCP grants | Physical adapter, vehicle support, controller identity and verified reference software |
 | [OBD calibration identifiers](TECHNICAL.md#obd-calibration-identifiers) | Mode 09 support masks, repeated IDs and CVNs by address. Published examples, synthetic USB, delayed virtual serial responses, reports and MCP approvals. | Physical adapter, L322 replies, source attribution, trusted factory values, software authenticity and tuning history |

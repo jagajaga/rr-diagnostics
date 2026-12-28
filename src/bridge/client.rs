@@ -48,6 +48,8 @@ fn receive(
     let ds2 = ds2_action(kind);
     let valid = if board {
         header[0] == BOARD_REPLY && size == BOARD_BYTES
+    } else if module_action(kind).is_some() {
+        header[0] == 0 && (1..=crate::capture::module_read::LIMIT).contains(&size)
     } else if ds2.is_some() {
         header[0] == 0 && (1..=DS2_LIMIT).contains(&size)
     } else if kind == b'T' {
@@ -150,7 +152,10 @@ fn receive(
         if kind == b'I' && !crate::capture::inspection_log(&log) {
             return Err(io::Error::other("Expected detailed scan log"));
         }
-        let data = if kind == b'T' {
+        let data = if let Some(action) = module_action(kind) {
+            crate::capture::module_read::checked(action, log)
+                .ok_or_else(|| io::Error::other("Expected complete single-module read"))?
+        } else if kind == b'T' {
             crate::capture::timeline::recording(&log)
                 .ok_or_else(|| io::Error::other("Expected a complete raw timeline"))?
         } else {
@@ -344,10 +349,10 @@ impl AppClient {
                 return Ok(json!({"state":"idle"}).to_string());
             }
             other => DS2_ACTIONS
-                .iter()
+                .iter().chain(MODULE_ACTIONS.iter())
                 .find(|(_, name)| *name == other)
                 .map(|(kind, _)| *kind)
-                .ok_or("Expected current, identify, survey, inspection, address, media, freeze, calibration, obd29, fault29, cal29, telemetry, timeline, heater, parking, body, board or release")?,
+                .ok_or("Expected current, identify, survey, inspection, parts, archive, address, media, freeze, calibration, obd29, fault29, cal29, telemetry, timeline, heater, parking, body, board or release")?,
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"

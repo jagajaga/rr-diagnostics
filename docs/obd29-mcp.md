@@ -16,7 +16,9 @@ The `obd29` object appears only for complete response logs that pass the [reader
 | Field in `obd29` | Meaning |
 | --- | --- |
 | `sources` | Map of reply source to the eight hex digits of its rechecked service 01 PID 00 mask. An address alone cannot establish module identity. |
-| `samples` | Ordered array of `source`, `time` in seconds, `signal` including units and numeric `value`. It can be empty when none of the six supported readings is advertised. |
+| `support_masks` | Map by response source and range, with each checked 00, 20 and 40 bitmap in hex. |
+| `compliance` | Category code and description by source, with receipt time. No numeric sample for a standards category. |
+| `samples` | Ordered array of `source`, `time` in seconds, `signal` including units and numeric `value`. It can be empty when none of the 11 numeric readings is advertised. |
 | `limits` | Interpretation constraints including the default scales used for MAP and MAF. |
 
 In the [synthetic example](../tests/fixtures/obd29.log), `hs0 18DAF110` reports mask `18310000` and 1800 rpm. The second source, `hs0 18DAF118`, reports mask `00180000` and 1801 rpm. The seven samples are sequential. The read does not check fault memory, identify a failed component or change calibration.

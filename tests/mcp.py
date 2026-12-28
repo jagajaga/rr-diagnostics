@@ -38,6 +38,75 @@ def rejected(name, **args):
     assert 'error' in row or row.get('result', {}).get('isError'), f"Unexpected success for {name}"
 
 
+def check_tdv8_networks():
+    # Synthetic replies only. A second rail pressure value exercises the two
+    # possible reference types independently, without picking one for a car.
+    masks = [(0, "000B0011"), (0x20, "A0000001"), (0x40, "40000080")]
+    values = [(13, "00"), (15, "5E"), (16, "08F2"), (28, "06"), (33, "0000"),
+              (35, "0895"), (66, "33A5"), (89, "0895")]
+    header = Path("tests/fixtures/obd29.log").read_text().splitlines()[0]
+    rows = [header]
+    for i, (pid, data) in enumerate(masks + values + masks[::-1], 1):
+        wire = f"{2+len(data)//2:02X}41{pid:02X}{data}".ljust(16, "A")
+        rows.append(f"({i}.000000) hs0 18DAF110#{wire}")
+    log = "\n".join(rows) + "\n"
+    report = json.loads(call("analyze_capture", log=log))["obd29"]
+    source = "hs0 18DAF110"
+    assert report["support_masks"] == {source: {f"{p:02X}":v for p,v in masks}}
+    assert report["compliance"][source]["code"] == "06"
+    assert "EOBD" in report["compliance"][source]["description"]
+    assert {s["signal"]:s["value"] for s in report["samples"]} == {
+        "Speed km/h":0, "Intake air °C":54, "MAF g/s (default scale)":22.9,
+        "Distance with MIL km":0, "Fuel rail gauge kPa":21970, "Voltage V":13.221,
+        "Fuel rail absolute kPa":21970,
+    }
+    assert "obd29" not in json.loads(call("analyze_capture", log=log.replace("40000080","40000081",1)))
+    faults = "(1) hs0 18DAF110#075902AFC1558708\n(2) ms0 18DAF180#075902FFC1558709\n"
+    group, = json.loads(call("analyze_capture", log=faults))["shared_network_faults"]["codes"]
+    assert group["code"] == "U0155-87" and group["source_count"] == 2
+    assert [s["records"][0]["status"] for s in group["sources"]] == [8,9]
+    assert "shared_network_faults" not in json.loads(call("analyze_capture", log=faults.replace("C15587","C15500",1)))
+
+
+def check_ibus_observations():
+    global proc
+    def frame(text):
+        # Fabricated observation stream, never used for transmission.
+        b = bytearray([0x80,len(text)+3,0xE7,0x24]) + text.encode("ascii")
+        check = 0
+        for v in b:
+            check ^= v
+        return (b + bytes([check])).hex()
+    labels = ["", "ONE", "TWO", "SIX", "ONE"]
+    times = ["11:58PM", "11:59PM", "12:00AM", "12:01AM", "12:02AM"]
+    observations = [dict(seconds=i, label=v) for i,v in enumerate(labels,1)]
+    clock = [dict(seconds=i, hhmm=t) for i,t in enumerate(["23:58","23:59","00:00","00:01","00:02"],1)]
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "timed-ibus.log"
+        path.write_text("".join(f"({i}) ibus {frame((label or '   ') + t)}\n"
+                               for i,(label,t) in enumerate(zip(labels,times),1)))
+        with subprocess.Popen([helper, "--capture", str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            rpc("initialize", dict(protocolVersion="2025-11-25", capabilities={},clientInfo=dict(name="rr-check", version="1")))
+            rpc("notifications/initialized", {}, True)
+            text, = json.loads(call("compare_display",observations=observations,radius_ms=100))["candidates"]
+            assert text["command"] == "24" and text["byte_index"] == 0 and text["frame_byte_index"] == 4
+            time, = json.loads(call("compare_clock",observations=clock,radius_ms=100))["candidates"]
+            assert time["command"] == "24" and time["byte_index"] == 3 and time["frame_byte_index"] == 7
+            assert "AM/PM" in time["format"]
+            rejected("compare_clock",observations=clock,radius_ms=100,write=True)
+            rejected("compare_display",observations=observations[1:],radius_ms=100)
+
+
+check_ibus_observations()
+with subprocess.Popen([helper], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc("initialize",dict(protocolVersion="2025-11-25",capabilities={},clientInfo=dict(name="rr-check",version="1")))
+    rpc("notifications/initialized",{},True)
+    check_tdv8_networks()
+print("TDV8 synthetic OBD ranges, shared CAN codes and timed I-bus observations passed")
+if os.getenv("RR_TDV8_ONLY") == "1":
+    sys.exit(0)
+
+
 def ds2_frame(data):
     check = 0
     for b in bytes.fromhex(data):

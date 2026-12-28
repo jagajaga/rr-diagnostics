@@ -9,7 +9,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-const PIDS: [u8; 6] = [12, 5, 13, 4, 11, 16];
+const PIDS: [u8; 7] = [12, 5, 13, 4, 11, 15, 16];
 pub(crate) const MAX_READS: usize = 36;
 #[derive(uniffi::Object, Default)]
 pub struct MonitorControl {

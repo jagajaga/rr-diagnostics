@@ -29,6 +29,8 @@ struct ReadApproval {
   let engine: String
   let serial: Bool
   let details: String
+  var requestID: UInt64? = nil
+  var referenceURL: URL? = nil
   var warning: String {
     target.label + " · " + (serial ? "USB serial" : "Direct USB") + " · \(year) · \(engine)\n\n"
       + details + "\n\nClose other adapter tools first. The new recording replaces the open session."

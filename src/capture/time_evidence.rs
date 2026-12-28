@@ -11,6 +11,7 @@ pub(super) enum Format {
     ReverseBinary,
     ReverseBcd,
     Text,
+    Meridiem,
 }
 impl Format {
     pub(super) fn name(self) -> &'static str {
@@ -20,6 +21,7 @@ impl Format {
             Self::ReverseBinary => "binary MH",
             Self::ReverseBcd => "BCD MH",
             Self::Text => "ASCII HH:MM",
+            Self::Meridiem => "ASCII 12-hour time with AM/PM",
         }
     }
 }
@@ -69,15 +71,54 @@ pub fn match_clock(
     {
         return Err("Require a clean raw CAN recording or time-ordered candump log".into());
     }
+    compare_times(&a.packets, observations, radius_ms, false)
+}
+
+pub fn match_ibus_clock(
+    a: &Analysis,
+    observations: &[(f64, String)],
+    radius_ms: u16,
+) -> Result<Value, String> {
+    let packets = super::display::ibus_packets(a)?;
+    let mut result = compare_times(&packets, observations, radius_ms, true)?;
+    result["ignored_pin8_packets"] = json!(a.packets.len() - packets.len());
+    result["transport"] = json!("I-bus data after command");
+    Ok(result)
+}
+
+fn compare_times<T: std::borrow::Borrow<super::Packet>>(
+    packets: &[T],
+    observations: &[(f64, String)],
+    radius_ms: u16,
+    ibus: bool,
+) -> Result<Value, String> {
     if !(3..=32).contains(&observations.len()) || !(1..=2000).contains(&radius_ms) {
         return Err("Use 3 to 32 observations and a radius from 1 to 2000 milliseconds".into());
     }
     let radius = f64::from(radius_ms) / 1000.;
-    let mut groups = BTreeMap::<(&str, usize), Group>::new();
+    let mut groups = BTreeMap::<(&str, Option<u8>, usize), Group>::new();
     let mut hours = BTreeSet::new();
     let mut minutes = BTreeSet::new();
     for (i, (time, s)) in observations.iter().enumerate() {
-        let patterns = patterns(s)?;
+        let mut patterns = patterns(s)?;
+        if ibus {
+            // A 12-hour field with its AM/PM marker intact can be compared
+            // without treating the bare numeric hour as a 24-hour time.
+            let h = s[..2].parse::<u8>().unwrap();
+            let hour = (h + 11) % 12 + 1;
+            let suffix = if h < 12 { "AM" } else { "PM" };
+            let mm = &s[3..];
+            patterns.push((
+                Format::Meridiem,
+                format!("{hour:2}:{mm}{suffix}").into_bytes(),
+            ));
+            if hour < 10 {
+                patterns.push((
+                    Format::Meridiem,
+                    format!("{hour:02}:{mm}{suffix}").into_bytes(),
+                ));
+            }
+        }
         hours.insert(&s[..2]);
         minutes.insert(&s[3..]);
         if !time.is_finite()
@@ -86,20 +127,28 @@ pub fn match_clock(
         {
             return Err("Use ordered observations with disjoint windows".into());
         }
-        let start = a.packets.partition_point(|p| p.time < *time - radius);
-        let end = a.packets.partition_point(|p| p.time <= *time + radius);
+        let start = packets.partition_point(|p| p.borrow().time < *time - radius);
+        let end = packets.partition_point(|p| p.borrow().time <= *time + radius);
         if start == end {
             return Err(format!("No packets around observation {}", i + 1));
         }
-        for p in &a.packets[start..end] {
-            let key = (p.source.as_str(), p.bytes.len());
+        for row in &packets[start..end] {
+            let p = row.borrow();
+            // The serial guard verified both framing and XOR. Exclude all
+            // header and checksum bytes even if they happen to match a time.
+            let (command, data) = if ibus {
+                (Some(p.bytes[3]), &p.bytes[4..p.bytes.len() - 1])
+            } else {
+                (None, p.bytes.as_slice())
+            };
+            let key = (p.source.as_str(), command, data.len());
             if i == 0 && !groups.contains_key(&key) {
                 let mut g = Group {
                     counts: vec![0; observations.len()],
                     ..Default::default()
                 };
                 for (f, pattern) in &patterns {
-                    for (offset, bytes) in p.bytes.windows(pattern.len()).enumerate() {
+                    for (offset, bytes) in data.windows(pattern.len()).enumerate() {
                         if bytes == pattern {
                             g.matches.insert((offset, *f));
                         }
@@ -112,7 +161,7 @@ pub fn match_clock(
                 g.matches.retain(|(j, f)| {
                     patterns
                         .iter()
-                        .any(|(format, bytes)| f == format && p.bytes[*j..].starts_with(bytes))
+                        .any(|(format, bytes)| f == format && data[*j..].starts_with(bytes))
                 });
             }
         }
@@ -123,11 +172,16 @@ pub fn match_clock(
     }
     let mut found = Vec::new();
     let mut total = 0;
-    for ((source, length), g) in &groups {
+    for ((source, command, length), g) in &groups {
         for (byte_index, f) in &g.matches {
             total += 1;
             if found.len() < 50 {
-                found.push(json!({"source":source,"length":length,"byte_index":byte_index,"format":f.name(),"frames_per_window":g.counts}));
+                let mut candidate = json!({"source":source,"length":length,"byte_index":byte_index,"format":f.name(),"frames_per_window":g.counts});
+                if let Some(cmd) = command {
+                    candidate["command"] = json!(format!("{cmd:02X}"));
+                    candidate["frame_byte_index"] = json!(byte_index + 4);
+                }
+                found.push(candidate);
             }
         }
     }

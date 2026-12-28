@@ -14,9 +14,9 @@ pub use events::{
     review_can_events,
 };
 mod display;
-pub use display::match_display;
+pub use display::{match_display, match_ibus_display};
 mod time_evidence;
-pub use time_evidence::{CalendarCandidate, CalendarStep, match_clock};
+pub use time_evidence::{CalendarCandidate, CalendarStep, match_clock, match_ibus_clock};
 pub(crate) mod ds2;
 mod ds2_result;
 pub(crate) use ds2_result::ds2_recording;
@@ -26,6 +26,7 @@ pub use ibus::ClockInput;
 mod paired;
 pub(crate) mod timeline;
 pub use timeline::EventMarker;
+pub(crate) mod module_read;
 pub(crate) mod parts;
 pub use parts::ModulePart;
 pub(crate) mod archive;
@@ -128,6 +129,27 @@ fn pid(data: &[u8]) -> Option<(&'static str, f64)> {
     }
 }
 
+// Service 01 only. A recorded reply cannot extend the on-wire poll list
+// or establish a Service 02 freeze-frame layout.
+fn current_pid(data: &[u8]) -> Option<(&'static str, f64)> {
+    match data {
+        [0x0f, x] => Some(("Intake air °C", f64::from(*x) - 40.)),
+        [0x21, a, b] => Some((
+            "Distance with MIL km",
+            f64::from(u16::from_be_bytes([*a, *b])),
+        )),
+        [0x23, a, b] => Some((
+            "Fuel rail gauge kPa",
+            f64::from(u16::from_be_bytes([*a, *b])) * 10.,
+        )),
+        [0x59, a, b] => Some((
+            "Fuel rail absolute kPa",
+            f64::from(u16::from_be_bytes([*a, *b])) * 10.,
+        )),
+        _ => pid(data),
+    }
+}
+
 fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<String> {
     let records = match data {
         [0x43 | 0x47 | 0x4a, n, r @ ..] if r.len() == 2 * usize::from(*n) => Some((r, 2)),
@@ -181,8 +203,23 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
             "OBD PID 01–20 support mask {a:02X}{b:02X}{c:02X}{d:02X}"
         )),
         [0x42, ..] => obd::describe(data, source),
+        [0x41, base @ (0x20 | 0x40), a, b, c, d] => Some(format!(
+            "OBD PID {:02X}–{:02X} support mask {a:02X}{b:02X}{c:02X}{d:02X}",
+            base + 1,
+            base + 32
+        )),
+        [0x41, 0x1c, category] => {
+            let name = match category {
+                6 => "EOBD",
+                7 => "EOBD and OBD-II",
+                8 => "EOBD and OBD",
+                9 => "EOBD, OBD and OBD-II",
+                _ => "standard code",
+            };
+            Some(format!("OBD compliance · {name} ({category:02X})"))
+        }
         [0x41, data @ ..] => {
-            let (signal, value) = pid(data)?;
+            let (signal, value) = current_pid(data)?;
             // This read does not request the optional scaling PIDs 4F and 50.
             let signal = if out
                 .scan_outcome
@@ -203,7 +240,11 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
                 signal: signal.into(),
                 value,
             });
-            Some(format!("{signal}  {value:.2}"))
+            if data.first() == Some(&0x42) {
+                Some(format!("{signal}  {value:.3}"))
+            } else {
+                Some(format!("{signal}  {value:.2}"))
+            }
         }
         [sid @ (0x43 | 0x47 | 0x4a), n, rest @ ..] if rest.len() == 2 * usize::from(*n) => {
             Some(format!(

@@ -386,6 +386,11 @@ fn bad_record_aborts_without_retry_and_keeps_received_data() {
 // an erase service, even after both rechecks agree.
 fn complete_archive(route: Route, fault: &'static str, count: u32) -> (crate::Analysis, Peer) {
     let (note, log, peer) = exercise(route, fault, Operation::Archive);
+    let annotated = crate::annotate_scan(log.clone(), note.clone(), "archive".into(), 2008);
+    assert!(
+        crate::capture::module_read::checked("archive", annotated).is_some(),
+        "{fault} {note}"
+    );
     assert!(!note.contains("Incomplete"), "{fault} {note}");
     let a = crate::analyze(log);
     assert_eq!((a.damaged, a.skipped), (0, 0), "{fault} {note}");

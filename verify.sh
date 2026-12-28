@@ -21,6 +21,9 @@ RR_INSPECTION_FIXTURE="$PWD/tests/fixtures/inspection.log" "$app/Contents/MacOS/
 RR_ADDRESS_FIXTURE="$PWD/tests/fixtures/address.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_ADDRESS_TABLE=1 RR_ADDRESS_FIXTURE="$PWD/tests/fixtures/address.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_ADDRESS_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+for action in parts archive; do
+  RR_MODULE_REQUEST="$action" RR_MODULE_REFERENCE="$PWD/tests/fixtures/parts.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+done
 RR_INSPECTION_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_IDENTIFY_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package

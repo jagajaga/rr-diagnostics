@@ -5,7 +5,23 @@ use super::{Bus, CAN, Link, Pipe, SurveyControl, Transmission, long, monitor::su
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-const PIDS: [u8; 6] = [4, 5, 11, 12, 13, 16];
+const PIDS: [u8; 12] = [
+    0x04, 0x05, 0x0b, 0x0c, 0x0d, 0x0f, 0x10, 0x1c, 0x21, 0x23, 0x42, 0x59,
+];
+const BASES: [u8; 3] = [0, 0x20, 0x40];
+const MAX_SOURCES: usize = 8;
+const MAX_ROWS: usize = MAX_SOURCES * (PIDS.len() + 2 * BASES.len());
+
+// The first PID 00 establishes the sources. Both the driver and strict
+// replay use this same order and skip windows without eligible responders.
+fn after_discovery() -> impl Iterator<Item = u8> {
+    BASES
+        .into_iter()
+        .skip(1)
+        .chain(PIDS)
+        .chain(BASES.into_iter().rev())
+}
+
 pub(super) const FUNCTIONAL: u32 = 0x18db33f1;
 pub(super) const RESPONSE: u32 = 0x18daf100;
 pub(super) const MASK: u32 = 0x1fffff00;
@@ -16,12 +32,31 @@ pub(super) struct Guard {
     // None between requests, including during channel and device close.
     pid: Option<u8>,
     last_time: Option<u32>,
-    // Initial masks, then the subset expected to answer each request.
-    masks: Sources,
+    // A separate immutable support bitmap per range and responder.
+    masks: [Sources; BASES.len()],
     seen: Sources,
 }
 
 impl Guard {
+    fn eligible(&self, source: u8, pid: u8) -> bool {
+        if pid == 0 {
+            return self.masks[0].is_empty() || self.masks[0].contains_key(&source);
+        }
+        // PID 20 is advertised by the final bit of 00. Likewise for 40
+        // in 20. A continuation bit at 40 never adds a request for 60.
+        let range = usize::from((pid - 1) / 32);
+        self.masks[range]
+            .get(&source)
+            .is_some_and(|&mask| supports(mask, pid - BASES[range]))
+    }
+
+    fn expected(&self, pid: u8) -> impl Iterator<Item = u8> + '_ {
+        self.masks[0]
+            .keys()
+            .copied()
+            .filter(move |&src| self.eligible(src, pid))
+    }
+
     pub(super) fn check(&mut self, b: &[u8], seq: u16, sent: bool) -> Result<(), String> {
         let op = word(b, 4);
         if !matches!(op, 9 | 10) {
@@ -50,7 +85,7 @@ impl Guard {
     // have already checked the frame is exactly eight bytes.
     fn frame(&mut self, pid: u8, id: u32, time: u32, frame: &[u8]) -> Result<(), String> {
         let source = id as u8;
-        if id & !0xff != RESPONSE || source == 0xf1 {
+        if id & !0xff != RESPONSE || matches!(source, 0xf1 | 0xff) {
             return Err(format!("Unexpected 29-bit OBD source {id:08X}"));
         }
         if self
@@ -66,9 +101,10 @@ impl Guard {
             ));
         }
         let length = match pid {
-            0 => 6,
-            12 | 16 => 4,
-            _ => 3,
+            0 | 0x20 | 0x40 => 6,
+            0x0c | 0x10 | 0x21 | 0x23 | 0x42 | 0x59 => 4,
+            0x04 | 0x05 | 0x0b | 0x0d | 0x0f | 0x1c => 3,
+            _ => return Err(format!("Unexpected 29-bit OBD PID {pid:02X}")),
         };
         // Single frame only. The contents of unused CAN bytes are undefined.
         if frame[..3] != [length, 0x41, pid] {
@@ -76,19 +112,25 @@ impl Guard {
                 "{id:08X} · invalid single-frame reply for PID {pid:02X}"
             ));
         }
-        if self.seen.len() >= 8 || self.seen.contains_key(&source) {
+        if self.seen.len() >= MAX_SOURCES || self.seen.contains_key(&source) {
             return Err(format!(
                 "Duplicate or excessive 29-bit OBD responder {id:08X}"
             ));
         }
-        let mask = if pid == 0 {
-            u32::from_be_bytes(frame[3..7].try_into().unwrap())
+        if !self.eligible(source, pid) {
+            return Err(format!("{id:08X} did not advertise PID {pid:02X}"));
+        }
+        let mask = if BASES.contains(&pid) {
+            let bits = u32::from_be_bytes(frame[3..7].try_into().unwrap());
+            // A continuation response must support at least one PID in
+            // this range, which can itself be the next continuation bit.
+            if pid != 0 && bits == 0 {
+                return Err(format!("{id:08X} · empty PID {pid:02X} continuation mask"));
+            }
+            bits
         } else {
-            *self
-                .masks
-                .get(&source)
-                .filter(|&&m| supports(m, pid))
-                .ok_or_else(|| format!("{id:08X} did not advertise PID {pid:02X}"))?
+            // Only the source key matters for a data response.
+            0
         };
         self.seen.insert(source, mask);
         Ok(())
@@ -100,20 +142,18 @@ impl Guard {
         if seen.is_empty() {
             return Err(format!("No 29-bit OBD reply for PID {pid:02X}"));
         }
-        if pid == 0 {
-            if self.masks.is_empty() {
-                self.masks = seen;
-            } else if seen != self.masks {
-                return Err("29-bit OBD response addresses or PID masks changed".into());
-            }
-        } else if let Some((&src, _)) = self
-            .masks
-            .iter()
-            .find(|(src, m)| supports(**m, pid) && !seen.contains_key(src))
-        {
+        if let Some(src) = self.expected(pid).find(|src| !seen.contains_key(src)) {
             return Err(format!(
                 "Missing advertised PID {pid:02X} from 18DAF1{src:02X}"
             ));
+        }
+        if let Some(range) = BASES.iter().position(|&base| base == pid) {
+            let saved = &mut self.masks[range];
+            if saved.is_empty() {
+                *saved = seen;
+            } else if seen != *saved {
+                return Err("29-bit OBD response addresses or PID masks changed".into());
+            }
         }
         Ok(())
     }
@@ -141,9 +181,13 @@ impl<T: Pipe> Link<'_, T> {
             return Err("Incomplete 29-bit OBD transmission or adapter reply".into());
         }
         let guard = self.obd29.as_mut().unwrap();
-        if pid == 0 {
+        if BASES.contains(&pid) {
             for (src, mask) in &guard.seen {
-                writeln!(self.journal, "18DAF1{src:02X} · mask {mask:08X}").unwrap();
+                writeln!(
+                    self.journal,
+                    "18DAF1{src:02X} · PID {pid:02X} mask {mask:08X}"
+                )
+                .unwrap();
             }
         }
         guard.finish(pid)?;
@@ -163,27 +207,26 @@ impl<T: Pipe> Link<'_, T> {
         control.check()?;
         self.add_filter(CAN, &filter)?;
         self.obd29_window(0, control)?;
-        let masks = &self.obd29.as_ref().unwrap().masks;
+        let masks = &self.obd29.as_ref().unwrap().masks[0];
         let sources = masks.len();
-        let mask = masks.values().fold(0, |all, m| all | m);
         if masks
             .values()
             .any(|&m| supports(m, 32) && (supports(m, 11) || supports(m, 16)))
         {
             writeln!(
                 self.journal,
-                "MAP and MAF use default scales. Higher PID ranges were not checked."
+                "MAP and MAF use default scales. Optional scaling PIDs 4F and 50 were not read."
             )
             .unwrap();
         }
         let mut count = 0;
-        for pid in PIDS {
-            if supports(mask, pid) {
-                self.obd29_window(pid, control)?;
-                count += 1;
+        for pid in after_discovery() {
+            if self.obd29.as_ref().unwrap().expected(pid).next().is_none() {
+                continue;
             }
+            self.obd29_window(pid, control)?;
+            count += usize::from(!BASES.contains(&pid));
         }
-        self.obd29_window(0, control)?;
         write!(self.journal, "Matching PID masks · {sources} response addresses · {count} data requests · ECU identities unverified").unwrap();
         Ok(())
     }
@@ -241,21 +284,21 @@ fn verify(log: &str) -> Option<()> {
     }
     let rows = raw
         .split('\n')
-        .take(65)
+        .take(MAX_ROWS + 1)
         .map(row)
         .collect::<Option<Vec<_>>>()?;
-    if !(2..=64).contains(&rows.len()) {
+    if !(2..=MAX_ROWS).contains(&rows.len()) {
         return None;
     }
     let initial = rows.iter().take_while(|r| r.frame[2] == 0).count();
-    // With no advertised data PIDs there are two adjacent mask windows.
-    // They must have equal cardinality and exactly the same sources.
+    // If the log contains only PID 00, split the adjacent discovery and
+    // recheck windows. Other repeated ranges use the preceding mask count.
     let first = if initial == rows.len() {
         initial / 2
     } else {
         initial
     };
-    if !(1..=8).contains(&first) {
+    if !(1..=MAX_SOURCES).contains(&first) {
         return None;
     }
     let mut guard = Guard::default();
@@ -264,12 +307,8 @@ fn verify(log: &str) -> Option<()> {
     }
     guard.finish(0).ok()?;
     let mut rest = &rows[first..];
-    for pid in PIDS.into_iter().chain([0]) {
-        let n = guard
-            .masks
-            .values()
-            .filter(|&&m| pid == 0 || supports(m, pid))
-            .count();
+    for pid in after_discovery() {
+        let n = guard.expected(pid).count();
         if n == 0 {
             continue;
         }

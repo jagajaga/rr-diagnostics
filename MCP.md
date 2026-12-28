@@ -40,6 +40,23 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 **File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
 
+## Request one module
+
+Use a saved 2007–12 response scan containing one recognized VIN and the chosen module’s own VIN reply. Open the scan in **Session** and select the matching profile. Use **Ask in app** with **Allow until quit**. The first adapter check still requires a disconnected vehicle end. These module operations require an isolated bench and separate read and sharing approvals.
+
+| Arguments to `request_session` | Fixed read after the module returns the same VIN |
+| --- | --- |
+| `{"action":"parts"}` | [Six part identifiers](docs/module-parts.md) in order. A refusal with NRC 31 leaves that value unknown. |
+| `{"action":"archive"}` | [Fault list and indexed snapshots](docs/snapshots.md) including both list and index rechecks. |
+
+1. Display the request code. The operator chooses the module and transport on the Mac and reviews the actual addresses and requests. The client cannot send a source, VIN, command or file. The saved reference is never granted by either action.
+2. After an approved read, inspect the new log and approve **Share snapshot** separately. Logs include the VIN. A stopped read, uncertain cleanup, changed VIN, unexpected address or incomplete reply sequence cannot satisfy the request. Older clients need a restart after updating.
+3. Wait for the matching code and action in `coverage.app_session` to become `ready`. Read `diagnose_session` and page through `module_evidence` with the returned source. Release with `{"action":"release"}`. Use `current` to share a saved log separately.
+
+### Compare network faults
+
+On approved CAN response logs, `diagnose_session` and `analyze_capture` include `shared_network_faults` when two or more response sources report exactly the same U-code and suffix in UDS 59 02 replies. Each source retains its status byte, availability mask and receipt time. Up to 12 groups, eight sources per group and the first and last occurrence per source are shown. Check `omitted` and `incomplete_or_damaged` before comparing. The diagnostic address does not establish which bus failed or when a fault occurred. U-codes can refer to software or supply voltage.
+
 ## Request a DS2 fault read
 
 These are isolated bench operations for 2007–09 L322 profiles. The [pin 8 route and adapter](TECHNICAL.md#pin-8-and-the-cluster) still need physical verification. For a first USB connection keep the vehicle end disconnected and use the board check above. Use `current` to discuss an existing recording without requesting a new read.
@@ -149,6 +166,12 @@ For a shared timeline, saved raw CAN clip or candump log, record which text you 
 **compare_display** checks for a case-sensitive ASCII match at one byte offset on one bus and CAN identifier, preserving identifier width. Each observation window needs data from the same source. Every sample in a window must agree. Each control sample must have room for the longest label at that offset and contain none of the labels there. Use 3–32 printable ASCII characters without outer spaces. One label cannot be a prefix of another.
 
 The helper checks raw frames and a second hypothesis using complete normal-addressed classic CAN ISO-TP messages up to 64 bytes within each window. It checks declared lengths, consecutive frame sequence and gaps of at most one second within each message. It does not infer a flow-control partner. Offsets start at zero in the frame or assembled payload. The first 50 matches can include overlapping interpretations of the same traffic. Scrolling, other encodings, sparse traffic and built-in messages may give no match. A match cannot identify a sender or prove how to control the display. Never replay a candidate.
+
+### Compare timed I-bus recordings
+
+For `compare_clock` and `compare_display`, open a [timed I-bus log or paired CSV](TECHNICAL.md#i-bus-recordings) in response mode. Use the same observations and controls described above. For I-bus the helper groups matching source, destination and command. It ignores validated pin 8 exchanges. Byte offsets start at zero after the command. The full frame offset appears as `frame_byte_index`. Headers and checksums are excluded. The clock matcher also checks ASCII time with AM or PM across midnight.
+
+Use clean, ordered data within one hour, 100,000 packets, 4 MiB of frame bytes and 4,096 endpoint and command groups. A descriptive match cannot prove where a message originated or establish control. No I-bus commands are sent. The [2008 report](reports/2008%20TDV8%20network%20diagnostics.md) distinguishes analogue clock, trip display and temporary text.
 
 ### Use evidence from USB captures
 
@@ -326,7 +349,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, address, inspection, media, freeze, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, address, inspection, [parts or archive](#request-one-module), media, freeze, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |
@@ -338,8 +361,8 @@ Test logs live in the source repository only. The app sends only an approved sna
 | list_services | With service_library enabled, use year, engine, query and offset. With service_rules enabled, add [evidence](#check-service-conditions) for engine checks and linked symptoms and faults. |
 | compare_events | [Clock or display events](docs/display-events.md) on an approved raw CAN source. Supply kind, observations with seconds and value, and radius_ms. Include a control and a return to a previous value. |
 | compare_heights | [Ride height comparison](docs/ride-height.md) using year, measured_mm and indicated_mm. Four corners per array. No vehicle access. |
-| compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean recording, clip or candump log. |
-| compare_display | Raw CAN only. Provide 5–16 ordered observations with seconds and label, plus radius_ms from 1 to 2,000. Use disjoint windows, three different labels, a return to a previous label and an empty control. |
+| compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw CAN or timed I-bus and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean recording, clip or candump log. |
+| compare_display | Raw CAN or timed I-bus. Provide 5–16 ordered observations with seconds and label, plus radius_ms from 1 to 2,000. Use disjoint windows, three different labels, a return to a previous label and an empty control. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |
 | search_workshop | year, engine, query, offset and optional logger_only. Search private references by symptom, code or module. |
 | lookup_workshop | With workshop_library enabled, use year, engine, module and exact code including any suffix. Returns ordered fault help screens. |

@@ -18,6 +18,9 @@ pub use monitor::MonitorControl;
 mod address;
 mod archive;
 mod targeted;
+pub(crate) fn valid_module_source(a: &crate::Analysis, source: &str) -> bool {
+    targeted::from_analysis(a, source).is_ok()
+}
 pub use archive::{archive_capture, archive_review};
 mod parts;
 pub(crate) use parts::IDS as PART_IDS;
