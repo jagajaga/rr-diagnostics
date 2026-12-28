@@ -38,9 +38,26 @@ def rejected(name, **args):
     assert 'error' in row or row.get('result', {}).get('isError'), f"Unexpected success for {name}"
 
 
+def check_catalog():
+    tools = rpc('tools/list', {})['result']['tools']
+    requests = {'request_session', 'request_measurement'}
+    read_only = {
+        'analyze_capture', 'collect_usb', 'compare_clock', 'compare_display',
+        'compare_scans', 'compare_series', 'compare_states', 'coverage',
+        'diagnose_session', 'extract_field', 'identify_vehicle', 'inspect_packets',
+        'list_configuration', 'list_measurements', 'list_monitor_options',
+        'list_pinpoints', 'list_services', 'lookup_code', 'lookup_workshop',
+        'measurement_series', 'module_evidence', 'read_events', 'search_workshop',
+    }
+    assert sorted(t['name'] for t in tools) == sorted(read_only | requests)
+    for t in tools:
+        assert t['annotations']['readOnlyHint'] is (t['name'] in read_only), t['name']
+    return tools
+
+
 def check_workshop(enabled, session=False):
     params = dict(year=2008, engine='3.6 TDV8', module='PCM', code='P132B-22')
-    tools = rpc('tools/list',{})['result']['tools']
+    tools = check_catalog()
     tool, = [t for t in tools if t['name']=='lookup_workshop']
     assert tool['annotations']['readOnlyHint'] and set(tool['inputSchema']['required']) == set(params)
     assert json.loads(call('coverage'))['workshop_library'] is enabled
@@ -136,9 +153,8 @@ try:
     intro = rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
     assert 'tools' in intro['result']['capabilities']
     rpc('notifications/initialized',{},True)
-    tools = rpc('tools/list',{})['result']['tools']
+    tools = check_catalog()
     print([x['name'] for x in tools])
-    assert len(tools)==25 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
     check_workshop(json.loads(call('coverage'))['workshop_library'])
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
     assert not json.loads(call('coverage'))['configuration_summary']
@@ -443,7 +459,7 @@ with tempfile.TemporaryDirectory() as folder:
             if mode != "--raw":
                 rejected("compare_display", observations=obs, radius_ms=120)
                 continue
-            tools = rpc("tools/list", {})["result"]["tools"]
+            tools = check_catalog()
             assert next(t for t in tools if t["name"] == "compare_display")["annotations"]["readOnlyHint"]
             result = json.loads(call("compare_display", observations=obs, radius_ms=120))
             assert result["total"] == 1 and result["candidates"][0]["byte_index"] == 1
@@ -683,8 +699,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     detailed = Path('tests/fixtures/inspection.log').read_bytes()
     with launch_board_helper() as proc:
         initialize_board()
-        listed = rpc("tools/list",{})["result"]["tools"]
-        assert len(listed)==23 and next(t for t in listed if t["name"]=="module_evidence")["annotations"]["readOnlyHint"]
+        check_catalog()
         rejected("request_session", action="inspection", command="clear")
         rejected("request_session", action="inspection", source="hs0 18DAF110")
         rejected("module_evidence", offset=0)
