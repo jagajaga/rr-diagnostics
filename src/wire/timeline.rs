@@ -225,6 +225,13 @@ pub(crate) fn report(dir: &Path, note: &str) -> Result<(), String> {
     f.sync_all().map_err(error)
 }
 impl Recorder {
+    pub(super) fn check_startup(&self) -> Result<(), String> {
+        if self.control.stopped.load(Ordering::Acquire) {
+            return Err("Stopped by operator".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn control(&self) -> Arc<TimelineControl> {
         self.control.clone()
     }

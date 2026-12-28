@@ -95,6 +95,35 @@ pub(crate) enum Mode {
 }
 
 impl Mode {
+    fn check_startup(&self) -> Result<(), String> {
+        match self {
+            Self::Identify
+            | Self::CheckPin8
+            | Self::Listen(_)
+            | Self::Discover(_)
+            | Self::Obd
+            | Self::Scan => Ok(()),
+            Self::Timeline(recorder) => recorder.check_startup(),
+            Self::Measurement(_, _, _, _, c) | Self::Monitor(c) => c.check(),
+            Self::VinSearch(c)
+            | Self::Parking(_, c)
+            | Self::Body(_, c)
+            | Self::Heater(_, c)
+            | Self::Archive(_, c)
+            | Self::Parts(_, c)
+            | Self::Fault(_, c, _)
+            | Self::Media(_, _, c)
+            | Self::Inspection(_, _, c)
+            | Self::Address(_, _, c)
+            | Self::Survey(_, _, c)
+            | Self::Cal29(c)
+            | Self::Fault29(c)
+            | Self::Obd29(c)
+            | Self::Freeze(c)
+            | Self::Calibration(c) => c.check(),
+        }
+    }
+
     pub(crate) fn ds2_control(&self) -> Option<&std::sync::Arc<SurveyControl>> {
         match self {
             Self::Parking(_, c) | Self::Heater(_, c) | Self::Body(_, c) => Some(c),
@@ -281,6 +310,22 @@ impl<T: Pipe> Link<'_, T> {
         Ok(())
     }
     fn command(&mut self, node: u16, op: u16, data: &[u8]) -> Result<Vec<u8>, String> {
+        self.command_until(node, op, data, None)
+    }
+    fn command_until(
+        &mut self,
+        node: u16,
+        op: u16,
+        data: &[u8],
+        limit: Option<Instant>,
+    ) -> Result<Vec<u8>, String> {
+        let startup = node == DEVICE && matches!(op, 0x100 | 0x103 | 0x109 | 3);
+        if startup && !self.rx.is_empty() {
+            return Err("Unexpected data before adapter startup command".into());
+        }
+        if limit.is_some_and(|end| Instant::now() >= end) {
+            return Err("Firmware startup timed out".into());
+        }
         // The reference driver widens a nonzero byte to a 16-bit field.
         // Compare the entire returned word. A short sequence is not an
         // identity check, and a response already buffered cannot be ours.
@@ -307,6 +352,7 @@ impl<T: Pipe> Link<'_, T> {
         }
         self.pipe.send(&request(node, op, seq, data))?;
         let deadline = Instant::now() + NORMAL;
+        let deadline = limit.map_or(deadline, |end| end.min(deadline));
         while let Some(b) = self.next(deadline)? {
             if word(&b, 0) == 0
                 && word(&b, 2) == node
@@ -316,11 +362,14 @@ impl<T: Pipe> Link<'_, T> {
                 if buffered > 0 {
                     return Err("Adapter reply began before its request".into());
                 }
+                if startup && !self.rx.is_empty() {
+                    return Err("Trailing data in adapter startup reply".into());
+                }
                 if op == 0x100 {
-                    return if b.len() == 12 && self.rx.is_empty() {
+                    return if b.len() == 12 {
                         Ok(b)
                     } else {
-                        Err("Unexpected echo length or trailing data".into())
+                        Err("Unexpected echo length".into())
                     };
                 }
                 if b.len() < 20 {
@@ -328,19 +377,20 @@ impl<T: Pipe> Link<'_, T> {
                 }
                 let status = long(&b, 12);
                 if !matches!((op, status), (_, 0) | (8, 0x100))
-                    && !(op == 0x103
-                        && status == 7
-                        && b[20..].starts_with(b"Board already in firmware\0"))
+                    && !(op == 0x103 && status == 7 && &b[20..] == b"Board already in firmware\0")
                 {
                     return Err(format!(
                         "Adapter command {op:04X} failed, status {status:08X}"
                     ));
                 }
+                if op == 0x103 && status == 0 && (b.len() != 21 || b[20] != 0) {
+                    return Err("Unexpected firmware start acknowledgement".into());
+                }
                 return Ok(b);
             }
             buffered = buffered.saturating_sub(b.len() + 4);
-            if node == DEVICE && !self.opened && matches!(op, 0x100 | 0x109) {
-                return Err("Unexpected initial board response".into());
+            if startup {
+                return Err("Unexpected adapter startup response".into());
             }
             self.ingest(&b)?;
         }
@@ -353,15 +403,53 @@ impl<T: Pipe> Link<'_, T> {
         }
         Ok(())
     }
-    fn identify(&mut self) -> Result<BoardIdentity, String> {
+    fn board_info(&mut self, limit: Option<Instant>) -> Result<(BoardIdentity, u32), String> {
+        let b = self.command_until(DEVICE, 0x109, &[], limit)?;
+        let board = BoardIdentity::parse(&b).ok_or("Unrecognized board information length")?;
+        Ok((board, long(&b, 16)))
+    }
+    fn identify(&mut self, mode: &Mode) -> Result<(BoardIdentity, u32), String> {
+        mode.check_startup()?;
         if self.pipe.needs_echo() {
             self.command(DEVICE, 0x100, &[])?;
+            mode.check_startup()?;
         }
-        let b = self.command(DEVICE, 0x109, &[])?;
-        BoardIdentity::parse(&b).ok_or_else(|| "Unrecognized board information length".into())
+        self.board_info(None)
+    }
+    // A successful jump only acknowledges the request. While it starts, send
+    // board queries only. Never replay a jump or retry an unanswered query.
+    fn wait_running(
+        &mut self,
+        mode: &Mode,
+        expected: BoardIdentity,
+        end: Instant,
+    ) -> Result<(), String> {
+        loop {
+            mode.check_startup()?;
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("Firmware startup timed out".into());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+            mode.check_startup()?;
+            let (board, tick) = self.board_info(Some(end))?;
+            if Instant::now() >= end {
+                return Err("Firmware startup timed out".into());
+            }
+            let starting = BoardIdentity {
+                state: 2,
+                ..expected
+            };
+            match (board, tick) {
+                (b, 0) if b == starting || b == expected => continue,
+                (b, _) if b == expected => return Ok(()),
+                _ => return Err("Board changed during firmware startup".into()),
+            }
+        }
     }
     fn run(&mut self, mode: Mode) -> Result<String, String> {
-        let board = self.identify()?;
+        let (board, tick) = self.identify(&mode)?;
+        mode.check_startup()?;
         let info = board.summary();
         if matches!(mode, Mode::Identify) {
             return Ok(format!("{info}. No CAN channel opened."));
@@ -378,15 +466,24 @@ impl<T: Pipe> Link<'_, T> {
             self.select_pin8()?;
             return Ok(format!("{info}. No diagnostic payload sent."));
         }
+        let running = BoardIdentity { state: 1, ..board };
         if board.state == 2 {
+            if tick != 0 {
+                return Err("Conflicting bootloader state and firmware tick".into());
+            }
             self.command(DEVICE, 0x103, &[])?;
+            self.wait_running(&mode, running, Instant::now() + Duration::from_secs(5))?;
+            mode.check_startup()?;
         }
         self.command(DEVICE, 3, &[])?;
-        let b = self.command(DEVICE, 0x109, &[])?;
-        if BoardIdentity::parse(&b) != Some(BoardIdentity { state: 1, ..board }) {
+        mode.check_startup()?;
+        // Device open can reset the tick. Compare identity and state only.
+        if self.board_info(None)?.0 != running {
             return Err("Board identity or firmware state mismatch".into());
         }
+        mode.check_startup()?;
         self.power()?;
+        mode.check_startup()?;
         match mode {
             Mode::Measurement(db, year, engine, keys, control) => {
                 self.measure(&db, year, &engine, &keys, &control)?
@@ -612,11 +709,7 @@ impl BoardIdentity {
 // In particular, a board reply buffered alongside the echo is stale.
 pub(crate) fn board_only(io: &mut impl Pipe) -> Result<BoardIdentity, String> {
     let mut link = link(io);
-    let response = link.identify()?;
-    if !link.rx.is_empty() {
-        return Err("Trailing board data".into());
-    }
-    Ok(response)
+    link.identify(&Mode::Identify).map(|(board, _)| board)
 }
 
 fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
@@ -717,6 +810,9 @@ mod tests {
     mod pin8_tests;
     mod power_tests;
     mod snapshot_tests;
+    mod startup_reply_tests;
+    mod startup_stop_tests;
+    mod startup_tests;
     mod telemetry_tests;
     mod timeline_tests;
     mod transaction_tests;
@@ -728,6 +824,12 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
+    }
+    fn set_board_state(r: &mut [u8], state: u8) {
+        assert_eq!(r.len(), 184);
+        r[25] = state;
+        let tick: u32 = if state == 1 { 300 } else { 0 };
+        r[20..24].copy_from_slice(&tick.to_le_bytes());
     }
     // E1 and E2 USBPcap records. Redacted upstream VIN. No physical target implied.
     const FIRST: &str =
@@ -777,7 +879,7 @@ mod tests {
                         r[36] ^= 1;
                     }
                     if self.fault == "bootloader state" {
-                        r[25] = 2;
+                        set_board_state(&mut r, 2);
                     }
                     if self.fw_bad {
                         r[40] = 1

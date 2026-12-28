@@ -199,7 +199,7 @@ The independent Rust transport in src/wire.rs uses field layouts and observation
 
 The USB serial route uses the macOS callout with USB vendor 18E1 and product 0104 as reported by serialport. It ignores dial-in twins and refuses ambiguous ports. Opening is exclusive, 115200 baud, 8N1 with no flow control. The first request is 0109 without a vendor control transfer or echo, following [published serial observations](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/F1_MONGOOSE_TRANSPORT.md). A Mac pseudo-terminal test covers the exact request, split reply, timeout and disconnect. No automatic retry occurs on another transport.
 
-For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same interface plus interrupt IN 83. The application uses nusb and does not detach a kernel driver. macOS may refuse a claim. Board identification sends echo and board-info requests. The CAN operations require a type 5 board reporting firmware 1.1.16.0 and bootloader 1.1.8.0. In bootloader state the app requests a jump to installed firmware. It opens the device, rereads identity and checks the [connector indication](#connector-power-indication). HS uses 500 kbit/s on pins 6 and 14. MS uses 125 kbit/s on pins 3 and 11. All operations are operator initiated. The CAN operations use fixed requests. The separate DS2 bench path uses an address from an operator-selected recording.
+For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same interface plus interrupt IN 83. The application uses nusb and does not detach a kernel driver. macOS may refuse a claim. Board identification sends echo and board-info requests. The CAN operations require a type 5 board reporting firmware 1.1.16.0 and bootloader 1.1.8.0. Both transports check [firmware startup](#firmware-startup) before opening the device. After open the driver rereads board identity and checks the [connector indication](#connector-power-indication). HS uses 500 kbit/s on pins 6 and 14. MS uses 125 kbit/s on pins 3 and 11. All operations are operator initiated. The CAN operations use fixed requests. The separate DS2 bench path uses an address from an operator-selected recording.
 
 | Operation | Requested traffic | Capture |
 | --- | --- | --- |
@@ -472,6 +472,22 @@ python3 tests/verify_media.py \
 The `inspection` log header carries the same advisory missing-route and timeout counts as a quick survey. The reader checks one VIN, an opening parking brake or powertrain VIN reply, contiguous sources in route order and each module’s own evidence. A missed window elsewhere cannot supply or invalidate a reply on this source. Only a consistent group with both rechecks and the six part responses (including allowed refusals) gets a single copy of each repeated fault in the fault list. An incomplete session or uncertain cleanup prevents that consolidation. Both original packets remain available.
 
 The [scripted tests](src/wire/tests/inspection_tests.rs) cover the two addressing groups. On macOS, a pair of pseudo-terminals also exercises the native serial driver through 512 adapter commands, ten simulated matching modules, 61 snapshot records and ten VIN refusals. The second rollover falls on the MS-CAN channel close. The [example recording](tests/fixtures/inspection.log) independently demonstrates two consistent groups and an unavailable index. No physical Mongoose or L322 response has been established by these checks.
+
+### Firmware startup
+
+The disconnected board check stops after identification. The detached pin 8 check requires already running firmware. Neither starts firmware.
+
+For approved active sessions, the driver checks the type and both version words. When a matching board reports state 2 and a zero tick, it requests the installed firmware once (0103). The driver waits for acknowledgement, then polls board info (0109) at 100 ms intervals with a five-second deadline. It waits through matching bootloader replies or a running state with a zero tick. A fresh state 1 reply with a nonzero tick is required after the jump before device open (0003). A board already in state 1 skips the jump. The driver rechecks type, versions and state after open. It never writes a firmware image.
+
+A missing reply, conflicting state, changed version, unexpected frame or trailing bytes in the same startup read ends the attempt. There is no automatic retry after a missing response. In cancellable sessions Stop lets the in-flight response finish, prevents the next startup step and preserves cleanup for attempted opens.
+
+| Independent evidence | Limit |
+|---|---|
+| [Discovery](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-discovery-20260912T2030.trace) reports type 5, state 2, zero tick. The [cold open](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-open-close-20260912T2031.trace) reply arrives 62.854 ms after jump acknowledgement. | Separate sessions. That driver sent open immediately and received board info afterwards. |
+| [Already running](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-inspect-20260912T2036.trace) reports status 7 with a specific message, then a zero open tick. | Only that exact message is accepted for status 7. A tick comparison across open cannot establish identity. |
+| The [serial bench report](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/evidence/F2_MONGOOSE_FIRMWARE_STATE_2026-09-06.md) observed running firmware by the first check at 241 ms. | The [polling policy](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/adr/ADR-0018-mongoose-firmware-handshake-and-resource-routes.md) is a host timeout. Actual startup time on the target V168 remains unknown. |
+
+The [cold-start tests](src/wire/tests/startup_tests.rs) simulate a USB peer and a serial pseudo-terminal. The [original serial reply](docs/serial-board.md) and B1 USB recording verify identification separately. No test establishes physical compatibility with the owner's adapter or L322.
 
 ## Hardware evidence needed
 

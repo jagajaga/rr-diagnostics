@@ -200,6 +200,22 @@ fn timeline_errors() {
     }
 }
 #[test]
+fn timeline_stop_after_preparation_sends_nothing() {
+    let dir = Folder::new("startup-stop");
+    let control = Arc::new(TimelineControl::new());
+    assert!(control.enable_review(42));
+    let recorder = Recorder::prepare(&dir.0, 15, control.clone()).unwrap();
+    control.stop();
+    let mut peer = Fake::default();
+    let (note, log) = exchange(&mut peer, Mode::Timeline(recorder));
+    assert!(
+        note.contains("Stopped by operator") && log.is_empty(),
+        "{note}"
+    );
+    assert!(peer.ops.is_empty() && control.take_review().is_none());
+}
+
+#[test]
 fn timeline_approval_and_paths() {
     let dir = Folder::new("guards");
     let path = dir.0.to_string_lossy().to_string();

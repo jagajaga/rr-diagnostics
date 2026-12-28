@@ -2,6 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
+**Mongoose startup** now waits for a matching running board after starting installed firmware. Stop can interrupt startup in cancellable sessions. Unexpected replies abort the attempt. The disconnected identification check never starts firmware. [Timing evidence and test limits](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#firmware-startup).
+
 **Telemetry → SDD** now includes three additional candidate readings for the 2008 TDV8. The two transfer-case fields and parking-brake current field show [unsigned raw counts](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#unscaled-monitor-readings). Physical units and live support remain unverified. Both the Mac app and MCP helper check that a returned measurement matches the approved vehicle profile, source and read order.
 
 **Restart RR Diagnostics and your AI client after updating.** The approved board check now reports the firmware and bootloader versions from one reply. Older helpers cannot start that check. The [USB recording reader](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/usb-traces.md) checks both versions before export and can compare recorded version queries and connector readings offline.
