@@ -19,8 +19,8 @@ pub(crate) fn role(id: u16) -> Option<&'static str> {
     Some(match id {
         0xf111 | 0xf191 => "Hardware",
         0xf112 | 0xf113 => "Assembly",
-        0xf188 => "Software strategy",
-        0xf124 => "Calibration",
+        0xf122 | 0xf188 => "Software strategy",
+        0xf124..=0xf126 => "Calibration",
         0xf108 | 0xf120 => "Signal configuration",
         _ => return None,
     })

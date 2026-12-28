@@ -481,6 +481,10 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/parts.log'], stdin=s
     assert [r["identifier"] for r in result["module_parts"]] == ["F111","F113","F188","F124"]
     assert result["module_parts"][2]["value"] == "TEST-300-AC"
     assert result["conflicting_part_replies"] == 0 and result["module_part_count"] == 4
+    more = "".join(f"({i}) hs0 321#0662{did}413132\n" for i,did in enumerate(["F122","F125","F126"]))
+    extra = json.loads(call("analyze_capture",log=more))["module_parts"]
+    assert [r["role"] for r in extra] == ["Software strategy","Calibration","Calibration"]
+    assert all(r["value"]=="A12" and not r["conflict"] for r in extra)
     def changes(log):
         return json.loads(call("compare_scans",before=base,after=log))["module_parts"]
     assert changes(base)["counts"] == {"same_bytes":4}

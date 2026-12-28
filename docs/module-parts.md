@@ -4,7 +4,7 @@
 
 ## Evidence and limits
 
-A [published L322 module status report](https://www.fullfatrr.com/gallery/albums/userpics/15719/ECU%20status.pdf#page=2) lists several identifiers against different modules. The VIN shown in that report points to a later L322. Its author reports both current and proposed parts. The [jlr-scanner catalogue investigation](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0033-the-software-a-module-carries-against-jlrs-own-catalogue.md#L36-L45) also found that the identifier for a role can vary. In the [SDD 169 installer](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe), the legacy MCP network_results.xml uses F188 for a software part number. The legacy IVS archive directory in this extraction contains a dummy file. This release has no verified compatibility or update database.
+A [published L322 module status report](https://www.fullfatrr.com/gallery/albums/userpics/15719/ECU%20status.pdf#page=2) lists several identifiers against different modules. The VIN shown in that report points to a later L322. Its author reports both current and proposed parts. The [jlr-scanner catalogue investigation](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0033-the-software-a-module-carries-against-jlrs-own-catalogue.md#L36-L45) also found that the identifier for a role can vary. In the [SDD 169 installer](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe), the legacy MCP network_results.xml uses F188 for a software part number. The legacy IVS archive directory in this extraction contains a dummy file. A separate L322 IVS file in COMMON_JLR_SMPACK_XML uses the EXML format and remains outside this reader. This release has no verified compatibility or update database.
 
 | Identifier | Interpretation to check against the actual module | Scope |
 | --- | --- | --- |
@@ -12,6 +12,8 @@ A [published L322 module status report](https://www.fullfatrr.com/gallery/albums
 | F112, F113 | Assembly | Response logs and experimental bench read |
 | F188 | Software strategy | Response logs and experimental bench read |
 | F124 | Calibration | Response logs and experimental bench read |
+| F122 | Software strategy | Response logs only |
+| F125, F126 | Calibration | Response logs only |
 | F108, F120 | Signal configuration | Response logs only |
 
 Each identifier remains a separate observation. Different values for F112 and F113 can coexist. A conflict means different bytes for the same bus, CAN ID with its width and data identifier within one recording. Even padding changes count. No entry gives a software version order or authorizes programming.
@@ -32,3 +34,7 @@ The [UDS read service](https://udsoncan.readthedocs.io/en/latest/_modules/udsonc
 The decoder expects a single identifier per reply. It does not interpret broadcast traffic as diagnostic responses. Text is a candidate when at least three ASCII characters form a token containing a digit, with alphanumeric ends and only hyphen, period or underscore as separators. It ignores trailing spaces, zero and FF padding for display only. Binary, all-zero and unrecognized values remain available as hex. A positive reply alone cannot prove the identity of the sender.
 
 The [software peer](../src/wire/tests/parts_tests.rs) checks 34 simulated conversations across both CAN networks and address widths. The [independent parser check](../tests/verify_parts.py) uses udsoncan 1.26.1 on the [synthetic recording](../tests/fixtures/parts.log). Verification on a 2008 TDV8 still needs actual responses, a matching independent tool report and comparison to the labels on the fitted units. Never infer that a later L322 identifier works on the 2008 model.
+
+### Report format cross-check
+
+The three-page L322 status report linked above contains 148 labelled part rows. For an independent parser check, we joined line breaks after hyphens and selected the first value on each row. We retained only uppercase alphanumeric part tokens with optional internal hyphens and at least one digit. This left 137 entries, including repeated numbers. The 11 excluded rows contained unknown values or non-numeric text. We wrapped each retained value separately in a synthetic positive response with its printed identifier and passed it through MCP. All 137 retained their part text and matched the reported role. No VIN or serial number from the document was used in the test. This checks the display and parser against the report's vocabulary. It supplies no evidence about the wire encoding on the vehicle.

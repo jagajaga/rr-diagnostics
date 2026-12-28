@@ -1022,3 +1022,37 @@ fn module_parts_approval_needs_one_local_vin_and_a_known_route() {
     control.stop();
     assert!(attempt(true).note.contains("Stopped by operator"));
 }
+
+#[test]
+fn module_parts_additional_strategy_and_calibration_are_log_only() {
+    let source = "hs0 18DAF110";
+    let survey = include_str!("survey.log");
+    let review = module_review(survey.to_owned(), source.to_owned());
+    assert!(review.contains("F188"));
+    let mut trace = String::new();
+    for (n, (id, expected)) in [
+        ("F122", "Software strategy"),
+        ("F125", "Calibration"),
+        ("F126", "Calibration"),
+        ("F108", "Signal configuration"),
+        ("F120", "Signal configuration"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(!review.contains(id));
+        trace.push_str(&format!("({n}) {source}#0662{id}413132\n"));
+        let a = analyze(trace.clone());
+        assert_eq!(a.module_parts.len(), n + 1);
+        let p = &a.module_parts[n];
+        assert_eq!(
+            (p.identifier.as_str(), p.role.as_str(), p.value.as_deref()),
+            (id, expected, Some("A12"))
+        );
+        assert!(!p.conflict);
+    }
+    let unknown = analyze(trace.replace("F125", "F127"));
+    assert_eq!(unknown.skipped, 1);
+    assert_eq!(unknown.module_parts.len(), 4);
+    assert!(inspect_log(trace, true).module_parts.is_empty());
+}
