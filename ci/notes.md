@@ -2,8 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**USB devices → Open USBPcap…** inspects [existing Mongoose recordings](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/usb-traces.md) on your Mac. Review board information, save received CAN frames or extract a supported DS2 read after checking the original report. The USB capture stays separate from the current session and MCP.
+**Code index → Services** now searches conditions, symptoms and fault subtypes. Expand a service to check engine conflicts and see which equipment or session conditions still need verification. The [original XML comparison](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#service-references) covered 573 rules and 1,539 links.
 
-The native driver now rejects serial replies that begin before transmission confirmation. The importer was checked against four public Mongoose recordings. DS2 extraction was tested with software peers only.
+Use **Code index → Fault codes → Update library…** with your original SDD 169 installer. Review [MCP library sharing](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#check-service-conditions) before updating and restart the client afterwards. Service lookup is read-only. This release adds no calibration or actuator commands.
 
 **Isolated bench only.** The first check is USB identification with the vehicle end disconnected. Firmware, electrical silence, simultaneous reception and module reads still need physical validation. No ECU writes or tuning. [Bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).

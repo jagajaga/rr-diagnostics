@@ -1,5 +1,5 @@
-//! Candidate references only. The rule predicates are not evaluated.
-use super::{Document, File, Sdd, applicable, archive};
+//! Preserve the original catalogue separately from profile-specific rule evidence.
+use super::{Document, File, Sdd, ServiceRule, applicable, archive, guidance};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +22,7 @@ struct Candidates {
 struct Group {
     titles: BTreeMap<String, String>,
     candidates: BTreeMap<String, Candidates>,
+    rules: Vec<ServiceRule>,
 }
 
 impl Group {
@@ -46,7 +47,7 @@ impl Group {
         Ok(())
     }
 
-    fn recommendations(&mut self, source: &str, text: &str) -> Result<(), String> {
+    fn recommendations(&mut self, group: &str, source: &str, text: &str) -> Result<(), String> {
         let doc = Document::parse(text).map_err(|e| e.to_string())?;
         for entry in doc
             .descendants()
@@ -67,6 +68,10 @@ impl Group {
                 || !id.bytes().all(|b| b.is_ascii_digit())
             {
                 return Err("Ambiguous service candidate".into());
+            }
+            if self.titles.contains_key(id) {
+                self.rules
+                    .push(ServiceRule::parse(group, source, id, entry)?);
             }
             let candidate = self.candidates.entry(id.into()).or_default();
             candidate.sources.insert(source.into());
@@ -94,7 +99,7 @@ impl Group {
 
 // Installer and table offsets are fixed by the verified installer digest.
 // Only these recommendation files contain service candidates in this edition.
-pub(super) fn read(f: &mut File) -> Result<Vec<ServiceReference>, String> {
+pub(super) fn read(f: &mut File) -> Result<(Vec<ServiceReference>, Vec<ServiceRule>), String> {
     let folders = [
         "diag_rules",
         "kpmp_rules",
@@ -103,6 +108,12 @@ pub(super) fn read(f: &mut File) -> Result<Vec<ServiceReference>, String> {
         "serviceshortcuts_rules",
     ];
     let mut rows = vec![];
+    let mut rules = vec![];
+    let mut paths = BTreeMap::new();
+    archive(f, 18517..=18517, 1959, |_, text| {
+        paths = guidance::taxonomy(text)?;
+        Ok(())
+    })?;
     for (group, english, indices, expected, count) in [
         ("MY04_5", 18473, [1375, 0, 1378, 1379, 1380], 4, 12),
         ("MY06", 18474, [1390, 1391, 1392, 1394, 1395], 45, 109),
@@ -117,10 +128,22 @@ pub(super) fn read(f: &mut File) -> Result<Vec<ServiceReference>, String> {
         for (index, folder) in indices.into_iter().zip(folders) {
             if index != 0 {
                 archive(f, index..=index, (index - 919) as u16, |_, text| {
-                    data.recommendations(folder, text)
+                    data.recommendations(group, folder, text)
                 })?;
             }
         }
+        let index = 1015 + (english - 18473);
+        archive(f, index..=index, (index - 865) as u16, |_, text| {
+            let expressions = Document::parse(text).map_err(|e| e.to_string())?;
+            for rule in &mut data.rules {
+                rule.resolve(&expressions, &paths)?;
+            }
+            Ok(())
+        })?;
+        if data.rules.len() != count as usize {
+            return Err(format!("Missing {group} rules"));
+        }
+        rules.append(&mut data.rules);
         let matches = data.matched(group);
         if matches.len() != expected
             || matches.iter().map(|x| x.candidate_count).sum::<u32>() != count
@@ -129,9 +152,23 @@ pub(super) fn read(f: &mut File) -> Result<Vec<ServiceReference>, String> {
         }
         rows.extend(matches);
     }
-    Ok(rows)
+    Ok((rows, rules))
 }
 
+pub(super) fn normalize(query: &str) -> String {
+    if super::heater_alias(query) || query.trim().eq_ignore_ascii_case("AHCM") {
+        "heater".into()
+    } else {
+        query.trim().to_ascii_lowercase()
+    }
+}
+impl ServiceReference {
+    pub(super) fn matches(&self, q: &str) -> bool {
+        self.procedure_id.starts_with(q)
+            || self.title.to_ascii_lowercase().contains(q)
+            || self.sources.iter().any(|source| source.contains(q))
+    }
+}
 #[uniffi::export]
 impl Sdd {
     pub fn has_services(&self) -> bool {
@@ -144,19 +181,10 @@ impl Sdd {
         let Some((groups, _)) = applicable(year, &engine) else {
             return vec![];
         };
-        let q = if super::heater_alias(&query) || query.trim().eq_ignore_ascii_case("AHCM") {
-            "heater".into()
-        } else {
-            query.trim().to_ascii_lowercase()
-        };
+        let q = normalize(&query);
         self.services
             .iter()
-            .filter(|row| {
-                groups.contains(&row.group.as_str())
-                    && (row.procedure_id.starts_with(&q)
-                        || row.title.to_ascii_lowercase().contains(&q)
-                        || row.sources.iter().any(|source| source.contains(&q)))
-            })
+            .filter(|row| groups.contains(&row.group.as_str()) && row.matches(&q))
             .cloned()
             .collect()
     }
@@ -166,7 +194,10 @@ impl Sdd {
 mod tests {
     use super::*;
     const XML: &str = r#"<data>
+    <FORD-SYMPTOM-MAP-RULE id="test">
+    <FORD-SYMPTOM-MAP-TERM><Properties><symptom><VDATA-DTC moduleId="TEST" id="P0001"/></symptom></Properties></FORD-SYMPTOM-MAP-TERM>
     <PAGMCP-SERVICEFN-CANDIDATE id="123"><Properties><procref proc-uid-ref="123"/></Properties></PAGMCP-SERVICEFN-CANDIDATE>
+    </FORD-SYMPTOM-MAP-RULE>
     <PAGMCP-SERVICEFN-CANDIDATE id="456"><Properties><procref proc-uid-ref="456"/></Properties></PAGMCP-SERVICEFN-CANDIDATE>
     </data>"#;
     #[test]
@@ -180,7 +211,7 @@ mod tests {
         )
         .unwrap();
         for src in ["pdi_rules", "diag_rules", "diag_rules"] {
-            data.recommendations(src, XML).unwrap();
+            data.recommendations("MY07", src, XML).unwrap();
         }
         let mut db = Sdd::invalid(String::new());
         assert!(!db.has_services());
@@ -210,7 +241,7 @@ mod tests {
         ] {
             assert!(
                 Group::default()
-                    .recommendations("diag_rules", &bad)
+                    .recommendations("MY07", "diag_rules", &bad)
                     .is_err()
             );
         }

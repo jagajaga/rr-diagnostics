@@ -957,6 +957,7 @@ dependencies = [
  "flate2",
  "libc",
  "nusb",
+ "percent-encoding",
  "rmcp",
  "roxmltree",
  "serde",

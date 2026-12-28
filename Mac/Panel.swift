@@ -436,7 +436,7 @@ struct Desk: View {
         HStack {
           Label("SDD 169  /  L322", systemImage: "books.vertical").font(.headline)
           Spacer()
-          if let db = s.sdd, (!db.hasGuidance() || !db.hasServices() || !db.hasWorkshop()) && !s.importing {
+          if let db = s.sdd, (!db.hasGuidance() || !db.hasServiceRules() || !db.hasWorkshop()) && !s.importing {
             Button("Update library…") { s.selectInstaller() }
           } else if s.sdd != nil && !s.importing {
             Text("IMPORTED").tagText()

@@ -46,7 +46,7 @@ For each eligible definition the importer resolves the fault-type link first and
 
 For a response log the automatic link requires a recognized profile outside the ambiguous model-year breakpoints, the exact module candidate and fault suffix, a UDS fault response and a VIN response on that source. Confirm the adapter routing and physical module before using a reference. A match does not prove a cause, a safe procedure or actuator support.
 
-To check a private export, run `python3 tools/check_workshop.py /path/to/english/rds-dtc-help /path/to/SDD169.json`. The independent XML reader compares every linked screen, reference, text line and logger flag. The genuine 169 import and independent reconstruction both produced 16,836,171 bytes with SHA-256 `5f50dfb558f16d50e397321ed3cc6b87080c2865c1846c4bf5d13aacc4782353`. Four previous verified cache formats remain readable. The private checks on the Mac use `RR_SDD_TEST_INDEX` with `out/render --workshop` and `RR_MCP_WORKSHOP_ONLY=1 python3 tests/mcp.py`. Set `RR_SDD_LEGACY_INDEX` to verify upgrade behavior.
+To check a private export, run `python3 tools/check_workshop.py /path/to/english/rds-dtc-help /path/to/SDD169.json`. The independent XML reader compares every linked screen, reference, text line and logger flag. The earlier workshop-only extension and its independent reconstruction both produced 16,836,171 bytes with SHA-256 `5f50dfb558f16d50e397321ed3cc6b87080c2865c1846c4bf5d13aacc4782353`. The current index also contains [service rules](#service-references). The private checks on the Mac use `RR_SDD_TEST_INDEX` with `out/render --workshop` and `RR_MCP_WORKSHOP_ONLY=1 python3 tests/mcp.py`. Set `RR_SDD_LEGACY_INDEX` to verify upgrade behavior.
 
 ## Symptom and test reference matching
 
@@ -58,9 +58,29 @@ To compare every imported rule against a separately extracted authorized install
 
 ## Service references
 
-The verified SDD importer intersects each group’s 441 English service IDs with candidate procedure IDs found in its recommendation tables. It checks matching IDs, titles and expected row counts before exporting a deterministic index. See the [underlying data survey](reports/L322%20legacy%20networks%20and%20SDD%20tables.md#a-shared-service-catalogue-overstates-usable-coverage). The four groups have 4, 45, 55 and 108 matched references. The 212 entries count the same reference again if it occurs in another group. The 2006 profile deliberately includes both MY06 and MY07. Profiles are validated. Engine, equipment, permission and session predicates for these service recommendations are unresolved.
+The verified SDD importer intersects each group’s 441 English service IDs with candidate procedure IDs found in its recommendation tables. It checks matching IDs, titles and expected row counts before exporting a deterministic index. See the [underlying data survey](reports/L322%20legacy%20networks%20and%20SDD%20tables.md#a-shared-service-catalogue-overstates-usable-coverage). The four groups have 4, 45, 55 and 108 matched references. The 212 entries count the same reference again if it occurs in another group. The 2006 profile deliberately includes both MY06 and MY07. The catalogue remains searchable with older verified indexes. Importing the original installer again adds the conditions behind the year-group entries.
 
-The genuine installer import on Apple Silicon matched an independent extraction of the source XML byte for byte. Older verified indexes remain readable. Reimport to add services. Run `python3 tests/services.py /path/to/rr-mcp /private/new-index.json /private/old-index.json` to check availability, pagination and refusal of execution. A catalogue ID cannot be sent to a vehicle.
+The rule reader resolves service references within their original recommendation folder, group and rule. It reads L322 expression tables at installer descriptors 1015–1018 and the English symptom taxonomy at 18517. The shortcut path identifies a symptom, even where the shortcut number differs from its final path segment. A decimal failure byte becomes a two-digit hexadecimal suffix. An absent suffix stays absent. Procedure 73510 has no corresponding English catalogue entry in MY07 or MY10, so those four rule mentions are excluded.
+
+| Group | Entries | Rules | Conditions | Symptom and DTC links |
+|---|---:|---:|---:|---:|
+| MY04_5 | 4 | 12 | 22 | 26 |
+| MY06 | 45 | 109 | 220 | 236 |
+| MY07 | 55 | 142 | 265 | 268 |
+| MY10 | 108 | 310 | 671 | 1,009 |
+| Total | 212 | 573 | 1,178 | 1,539 |
+
+These totals include repeated references in separate rules. Of the 1,539 links, 463 refer to faults and 38 of those omit the failure byte. The reader retains term order, polarity and individual expression links in the private index. Each linked expression row in this edition has one leaf. Compound rows, missing paths or ambiguous definitions cause the import to fail. The [independent XML check](tools/check_service_rules.py) compares every reference, rule, condition and ordered link.
+
+The app and [MCP evidence lookup](MCP.md#check-service-conditions) compare only engine family, displacement and fuel against the selected profile. They keep conflicts visible. Session flags, global values, installed options, symptoms, faults and permissions remain unresolved. The app does not combine these into a pass or fail result. An inverted restriction rule is a separate occurrence, never an authorization. For MY07, reference 64310 includes both a diesel engine condition and a heater equipment check. The MY10 link from RLM C1A03-1C to height calibration 66030 is absent in MY07. The catalogue supplies no safe execution sequence or calibration values.
+
+The original installer on Apple Silicon and an independent reconstruction using the previously verified workshop index both produced a 17,140,725-byte index with SHA-256 `480e236a5891936ec561bf7b1e628f54dbeeba511b84de8b4a270290e316b42f`. All five earlier cache formats remain readable. To verify a private installation on the build Mac, run the focused checks below with authorized local copies. The installer, XML and generated index stay outside the release.
+
+```sh
+SDD_FILE=/private/SDD_169.00.001_FULL.exe SDD_INDEX=/private/new-index.json cargo test --locked --lib sdd::tests::genuine -- --ignored
+python3 tools/check_service_rules.py /private/extracted /private/new-index.json
+python3 tests/services.py /path/to/rr-mcp /private/new-index.json /private/old-index.json
+```
 
 In MY07, the ABS search includes VDM, the vehicle dynamics controller. See the [L322 network table](https://www.blackbox-solutions.com/site/product?sku=SM131) and the MY07 VDM definition for C1A99-01 in SDD 169. This alias changes search and display only. The 2008 TDV8 group returns 144 VDM code definitions. The [heater guide](docs/ahcm.md) explains the separate AHCM and FBH terminology and diagnostic path.
 

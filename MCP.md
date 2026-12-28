@@ -202,6 +202,20 @@ After importing SDD 169 in **Code index**, enable **Allow lookups in the importe
 
 With `coverage.pinpoint_library` enabled, **list_pinpoints** searches symptom rules. To update an older import use **Code index → Fault codes → Update library** and restart the helper. Session analysis adds up to eight exact-code references per fault under the same VIN and year limits. Verify the reporting module independently. A missing suffix never selects a subtype automatically for these references. Searching a base prefix manually can show other subtypes. `linked` means an English catalogue ID exists. Check `unresolved` and the symptom path before considering any candidate. No tool can run a referenced procedure.
 
+### Check service conditions
+
+When `coverage.service_library` is true, use `list_services` to find catalogue entries by title, procedure ID prefix or source folder. The default result lists up to 50 references for the year group. Start at offset zero and increase the offset by the number returned until you reach `total`. Keep the group with the ID, especially when a model year spans two groups.
+
+If `coverage.service_rules` is also true, add `"evidence":true` to search conditions, linked symptoms and DTCs. Use up to 160 UTF-8 bytes of plain text. An empty query lists all references. Each page returns up to five complete entries. Repeat with `next_offset` until it is null. To focus on one service, use its exact procedure ID and reset the offset. For example, these arguments look up the height calibration entry for a 2008 diesel.
+
+```json
+{"year":2008,"engine":"3.6 TDV8","query":"66030","offset":0,"evidence":true}
+```
+
+Read each `reference` alongside its `branches`. Each branch identifies a source and rule. The `checks` and `conflicts` compare the selected engine profile with conditions in that branch. Verify `unresolved` items such as installed equipment and session restrictions separately. A `links` match may come from a negated condition. Preserve the module and fault suffix. A matching rule cannot establish a fault, confirm eligibility or authorize a procedure. No service is executed.
+
+Older indexes can provide the catalogue without the rules. Requests for evidence then fail. To add rules, reimport SDD 169 and restart the helper. Existing library access extends to newly imported data, so review that permission before updating.
+
 ### Workshop lookup
 
 With a shared library, use `search_workshop` to investigate symptoms without a known code. Supply `year`, `engine`, `query` and `offset` starting at zero. Add `logger_only` to limit matches to screens that mention a data logger. Each word must match within a single linked screen or its module, code or description. Use up to 160 UTF-8 bytes of plain text. An empty query lists all matching definitions. Follow `next_offset` for additional pages. Search returns up to 50 references and descriptions per page, without the linked instructions.
@@ -272,7 +286,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | compare_scans | before and after logs, with changed fault records, indexed snapshot comparisons, module part comparisons and responder coverage |
 | lookup_code | year, engine as listed by coverage, and prefix |
 | list_configuration | Requires --ccf. Use query up to 256 UTF-8 bytes and zero-based offset. Optional filter of all, differences or unavailable. Search setting identifiers, labels, groups, scopes, values and active, differing or unavailable source names. |
-| list_services | With service_library enabled, use year, engine, query and numeric offset. Up to 50 references per page. Older imports require an update. No service execution. |
+| list_services | With service_library enabled, use year, engine, query and offset. With service_rules enabled, add [evidence](#check-service-conditions) for engine checks and linked symptoms and faults. |
 | compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean recording, clip or candump log. |
 | compare_display | Raw CAN only. Provide 5–16 ordered observations with seconds and label, plus radius_ms from 1 to 2,000. Use disjoint windows, three different labels, a return to a previous label and an empty control. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |

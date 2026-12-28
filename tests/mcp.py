@@ -59,6 +59,9 @@ def check_catalog():
     assert sorted(t['name'] for t in tools) == sorted(read_only | requests)
     for t in tools:
         assert t['annotations']['readOnlyHint'] is (t['name'] in read_only), t['name']
+    services, = [t['inputSchema'] for t in tools if t['name'] == 'list_services']
+    assert set(services['required']) == {'year', 'engine', 'query', 'offset'}
+    assert set(services['properties']) == set(services['required']) | {'evidence'}
     return tools
 
 
@@ -180,6 +183,12 @@ try:
         assert json.loads(call('list_services', **profile, query='66030'))['total']==1
     else:
         rejected('list_services', **profile, query='')
+    if json.loads(call('coverage'))['service_rules']:
+        page = json.loads(call('list_services', **profile, query='66030', evidence=True))
+        assert page['total'] == 1 and page['next_offset'] is None
+        assert len(page['entries'][0]['branches']) == 4
+    else:
+        rejected('list_services', **profile, query='66030', evidence=True)
     guidance = json.loads(call('coverage'))['pinpoint_library']
     if guidance:
         for label in ('AHCM','webasto','FBH','vebasko'):

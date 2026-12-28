@@ -41,7 +41,8 @@ params!(ServiceQuery {
     year: u16,
     engine: String,
     query: String,
-    offset: usize
+    offset: usize,
+    evidence: Option<bool>
 });
 params!(GuidanceQuery{year:u16,engine:String,query:String,module:Option<String>,offset:usize});
 params!(WorkshopSearch {
@@ -421,7 +422,7 @@ impl Diagnostics {
         }).to_string())
     }
     #[tool(
-        description = "Search shared SDD service references by English title, procedure ID prefix or source folder. Use an empty query for all. Up to 50 entries per page. References by year group only. No procedure execution.",
+        description = "Search shared SDD services by English title, procedure ID prefix or source folder. An empty query lists all (50 per page). If coverage.service_rules is true, set evidence=true to search conditions, symptoms and DTCs too. Follow next_offset for up to five complete references per page. Use the exact procedure ID to inspect all branches. No procedure execution.",
         annotations(read_only_hint = true)
     )]
     fn list_services(&self, Parameters(p): Parameters<ServiceQuery>) -> Result<String, String> {
@@ -436,6 +437,33 @@ impl Diagnostics {
                 .any(|v| v.year == p.year && v.engine == p.engine)
         {
             return Err("No SDD group for this profile".into());
+        }
+        if p.evidence.unwrap_or(false) {
+            if !db.has_service_rules() {
+                return Err("Reimport SDD 169 for service rules and restart the helper.".into());
+            }
+            if p.query.len() > 160 || p.query.chars().any(char::is_control) {
+                return Err("Search with up to 160 UTF-8 bytes of plain text.".into());
+            }
+            let rows = db.service_evidence(p.year, p.engine, p.query);
+            let mut entries = Vec::new();
+            let mut bytes = 0;
+            for row in rows.iter().skip(p.offset).take(5) {
+                // Preserve all branches of a service, including conflicting ones.
+                bytes += serde_json::to_vec(row).map_err(|e| e.to_string())?.len();
+                if !entries.is_empty() && bytes > 16 * 1024 {
+                    break;
+                }
+                entries.push(row);
+            }
+            let next = p.offset.saturating_add(entries.len());
+            return Ok(json!({
+                "breakpoint_note": breakpoint_note(p.year),
+                "note": "Search the exact procedure ID at offset 0 to review its branches. Checks and conflicts compare only the selected engine profile. Verify unresolved conditions separately. Links can include negated terms. A match does not establish a fault, eligibility or authorization. No service execution.",
+                "total": rows.len(),
+                "next_offset": (next < rows.len()).then_some(next),
+                "entries": entries,
+            }).to_string());
         }
         let rows = db.services(p.year, p.engine, p.query);
         Ok(json!({
@@ -675,7 +703,23 @@ impl Diagnostics {
     )]
     fn coverage(&self, Parameters(_): Parameters<NoArguments>) -> String {
         let view = self.snapshot();
-        json!({"usb_identification":self.usb,"app_session":view.status,"scope":SCOPE,"profiles":profiles(),"operator_capture":view.capture.is_some(),"configuration_summary":self.configuration.is_some(),"raw_can":view.raw,"sdd169":self.sdd.is_some(),"service_library":self.sdd.as_ref().is_some_and(|db|db.has_services()),"pinpoint_library":self.sdd.as_ref().is_some_and(|db|db.has_guidance()),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"workshop_library":self.sdd.as_ref().is_some_and(|db|db.has_workshop()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
+        json!({
+            "usb_identification": self.usb,
+            "app_session": view.status,
+            "scope": SCOPE,
+            "profiles": profiles(),
+            "operator_capture": view.capture.is_some(),
+            "configuration_summary": self.configuration.is_some(),
+            "raw_can": view.raw,
+            "sdd169": self.sdd.is_some(),
+            "service_library": self.sdd.as_ref().is_some_and(|db| db.has_services()),
+            "service_rules": self.sdd.as_ref().is_some_and(|db| db.has_service_rules()),
+            "pinpoint_library": self.sdd.as_ref().is_some_and(|db| db.has_guidance()),
+            "measurement_library": self.sdd.as_ref().is_some_and(|db| db.has_measurements()),
+            "workshop_library": self.sdd.as_ref().is_some_and(|db| db.has_workshop()),
+            "reference": "https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"
+        })
+        .to_string()
     }
 
     #[tool(

@@ -25,10 +25,10 @@ struct Rule {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Condition {
-    key: String,
-    value: String,
-    negated: bool,
+pub(super) struct Condition {
+    pub(super) key: String,
+    pub(super) value: String,
+    pub(super) negated: bool,
 }
 
 #[derive(Clone, Debug, Serialize, uniffi::Record)]
@@ -48,7 +48,7 @@ pub struct Pinpoint {
 }
 
 impl Condition {
-    fn check(&self, kind: &str, engine: &str) -> Option<bool> {
+    pub(super) fn check(&self, kind: &str, engine: &str) -> Option<bool> {
         let actual = match self.key.as_str() {
             "CM_TYPE" | "TYPE" => kind,
             "CM_QUAL_FUEL" => {
@@ -70,12 +70,12 @@ impl Condition {
     }
 }
 
-fn attr<'a>(n: Node<'a, '_>, key: &str) -> Result<&'a str, String> {
+pub(super) fn attr<'a>(n: Node<'a, '_>, key: &str) -> Result<&'a str, String> {
     n.attribute(key)
         .ok_or_else(|| format!("Missing {key} in {}", n.tag_name().name()))
 }
 
-fn one<'a, 'b>(n: Node<'a, 'b>, tag: &str) -> Result<Node<'a, 'b>, String> {
+pub(super) fn one<'a, 'b>(n: Node<'a, 'b>, tag: &str) -> Result<Node<'a, 'b>, String> {
     let mut matches = n.descendants().filter(|x| x.has_tag_name(tag));
     let found = matches.next().ok_or_else(|| format!("Missing {tag}"))?;
     if matches.next().is_some() {
@@ -84,7 +84,7 @@ fn one<'a, 'b>(n: Node<'a, 'b>, tag: &str) -> Result<Node<'a, 'b>, String> {
     Ok(found)
 }
 
-fn taxonomy(text: &str) -> Result<BTreeMap<String, String>, String> {
+pub(super) fn taxonomy(text: &str) -> Result<BTreeMap<String, String>, String> {
     let doc = Document::parse(text).map_err(|e| e.to_string())?;
     let mut paths = BTreeMap::new();
     for item in doc

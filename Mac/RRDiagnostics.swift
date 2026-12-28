@@ -57,9 +57,35 @@ import SwiftUI
       session.page = .library
       session.libraryTab = .services
       let refs = db.services(year: 2008, engine: "3.6 TDV8", query: "")
+      let evidence = db.serviceEvidence(year: 2008, engine: "3.6 TDV8", query: "")
       guard refs.count == 55, refs.contains(where: { $0.procedureId == "66030" })
+        && evidence.map(\.reference) == refs
+        && evidence.allSatisfy({ row in
+          row.branches.count == (db.hasServiceRules() ? Int(row.reference.candidateCount) : 0)
+        })
       else { exit(1) }
+      if db.hasServiceRules() {
+        let petrol = db.serviceEvidence(year: 2008, engine: "4.2 V8 SC", query: "64310")
+        guard let heater = evidence.first(where: { $0.reference.procedureId == "64310" }),
+          heater.branches.contains(where: {
+            !$0.checks.isEmpty && $0.conflicts.isEmpty && !$0.unresolved.isEmpty
+          }),
+          petrol.contains(where: { row in
+            row.reference.procedureId == "64310" && row.branches.contains { !$0.conflicts.isEmpty }
+          }),
+          evidence.contains(where: { $0.branches.contains { !$0.links.isEmpty } })
+        else { exit(1) }
+        print("SDD · packaged service rules, engine conflicts and links verified")
+      }
       print("SDD · packaged service references verified")
+    }
+    if let query = ServiceReferences.previewQuery {
+      guard let db = session.sdd, db.hasServices(),
+        !db.serviceEvidence(year: session.profile.year, engine: session.profile.engine, query: query).isEmpty
+      else { exit(1) }
+      session.discardCapture()
+      session.page = .library
+      session.libraryTab = .services
     }
     if let path = ProcessInfo.processInfo.environment["RR_SURVEY_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)

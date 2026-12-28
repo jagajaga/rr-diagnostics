@@ -36,7 +36,9 @@ Each result retains the reporting module, symptom path, reference ID and conditi
 
 ### Find a service reference
 
-Choose **Code index → Services** and search by title, ID or recommendation folder. An older library can be upgraded from **Fault codes → Update library**. The MY07 group covering 2008 has 55 distinct references, including suspension calibration and heater priming. Equipment, build and procedure conditions still require verification. These entries cannot run a service.
+Choose **Code index → Services**. Search by title, procedure ID, condition, symptom or fault code. Expand a result to see the SDD rules that mention it. A five-digit ID selects one procedure within each matching year group. With an older library, use **Code index → Fault codes → Update library…** and select the original installer again. Review [library sharing](MCP.md#check-service-conditions) before updating. Restart the MCP client after the import.
+
+The MY07 group covering 2008 lists 55 references. Searching for “automatic adjustment inoperative” finds suspension diagnostic references through a linked symptom. An engine conflict means that the selected profile contradicts a rule. Even with an engine match, the car’s equipment, current faults and SDD session state remain unverified. Separate rules can target opposite session states. These links help locate relevant checks and cannot run a service.
 
 ### Explore measurements
 

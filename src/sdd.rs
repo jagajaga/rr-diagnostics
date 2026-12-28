@@ -4,7 +4,10 @@ mod guidance;
 mod measurements;
 #[cfg(test)]
 pub(crate) use measurements::test_monitor_library;
+mod service_rules;
 mod services;
+use service_rules::ServiceRule;
+pub use service_rules::{ServiceBranch, ServiceEvidence};
 mod workshop;
 use flate2::read::DeflateDecoder;
 use guidance::Guidance;
@@ -31,6 +34,7 @@ const GUIDANCE_SHA: &str = "699bbddbc3908b939d99fb07e04df4ac7541a0dc46bc1569eaae
 const MEASUREMENTS_SHA: &str = "5cf576ee66c346129cc2fbb0bee1662afb5a830c94cfb5abb5eaf48806686663";
 const SERVICES_SHA: &str = "f690140431503291ee3329565636f2222c6fbf1b9f37cd5bf348dd7db749e548";
 const WORKSHOP_SHA: &str = "5f50dfb558f16d50e397321ed3cc6b87080c2865c1846c4bf5d13aacc4782353";
+const RULES_SHA: &str = "480e236a5891936ec561bf7b1e628f54dbeeba511b84de8b4a270290e316b42f";
 const MAX_CACHE: u64 = 48 * 1024 * 1024;
 const EXPECTED: usize = 11524;
 const HELP: std::ops::RangeInclusive<usize> = 11646..=17816;
@@ -56,6 +60,8 @@ pub struct Sdd {
     services: Vec<ServiceReference>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     workshop: Vec<WorkshopScreen>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    service_rules: Vec<ServiceRule>,
     #[serde(skip)]
     error: String,
     #[serde(skip)]
@@ -151,13 +157,15 @@ fn load(path: &Path) -> Result<Sdd, String> {
             entries.len()
         ));
     }
+    let (services, service_rules) = services::read(&mut f)?;
     Ok(Sdd {
         source: SHA.into(),
         verified: true,
         entries,
         tables: Tables::read(&mut f)?,
         guidance: Guidance::read(&mut f)?,
-        services: services::read(&mut f)?,
+        services,
+        service_rules,
         workshop,
         error: String::new(),
     })
@@ -403,6 +411,7 @@ impl Sdd {
             tables: Tables::default(),
             guidance: Guidance::default(),
             services: vec![],
+            service_rules: vec![],
             workshop: vec![],
             source: String::new(),
             error,
@@ -423,6 +432,7 @@ impl Sdd {
             GUIDANCE_SHA,
             SERVICES_SHA,
             WORKSHOP_SHA,
+            RULES_SHA,
         ]
         .contains(&hash.as_str())
         {
@@ -537,6 +547,7 @@ mod tests {
             tables: Tables::default(),
             guidance: Guidance::default(),
             services: vec![],
+            service_rules: vec![],
             workshop: vec![],
             error: String::new(),
         };
@@ -623,6 +634,10 @@ mod tests {
                 .count(),
             387
         );
+        service_rules::verify(&loaded);
+        loaded.service_rules.clear();
+        let older = Sdd::from_bytes(&loaded.export_index()).unwrap();
+        assert!(older.has_workshop() && !older.has_service_rules());
         loaded.workshop.clear();
         let services = Sdd::from_bytes(&loaded.export_index()).unwrap();
         assert!(!services.has_workshop() && services.has_services());

@@ -260,16 +260,23 @@ struct TestReferences: View {
 struct ServiceReferences: View {
   @ObservedObject var s: Session
   let db: Sdd
-  @State private var query = ""
+  static var previewQuery: String? {
+    guard CommandLine.arguments.contains("--verify-package") else { return nil }
+    return ProcessInfo.processInfo.environment["RR_SERVICE_QUERY"]
+  }
+  @State private var query = ServiceReferences.previewQuery ?? ""
+
   var body: some View {
-    let results = db.services(year: s.profile.year, engine: s.profile.engine, query: query)
+    let rules = db.hasServiceRules()
+    let results = db.serviceEvidence(year: s.profile.year, engine: s.profile.engine, query: query)
     VStack(alignment: .leading, spacing: 12) {
-      Text(
-        "SDD lists these services for the model-year group. Check the engine, fitted equipment and procedure conditions separately. RR Diagnostics cannot run these procedures."
-      )
-      .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(rules
+        ? "Only engine conditions are checked against the selected profile. Verify equipment and session rules separately. These references cannot run a procedure."
+        : "This library lists services by year group only. Reimport SDD 169 to see conditions, symptoms and fault links.")
+        .foregroundStyle(rules ? Color.secondary : amber).fixedSize(horizontal: false, vertical: true)
       HStack {
-        TextField("Service title or procedure ID", text: $query).textFieldStyle(.roundedBorder)
+        TextField(rules ? "Service, ID, condition, symptom or fault code" : "Service title or procedure ID",
+          text: $query).textFieldStyle(.roundedBorder)
         Text(results.count == 1 ? "1 reference" : "\(results.count) references").tagText()
       }
       ScrollView {
@@ -282,22 +289,107 @@ struct ServiceReferences: View {
             .foregroundStyle(.secondary)
           }
           ForEach(results.indices, id: \.self) { i in
-            let ref = results[i]
-            VStack(alignment: .leading, spacing: 8) {
-              HStack {
-                Text(ref.procedureId).font(.system(.headline, design: .monospaced))
-                Text(ref.group).tagText()
-                Spacer()
-                Text(ref.candidateCount == 1 ? "1 mention" : "\(ref.candidateCount) mentions")
-                  .font(.callout).foregroundStyle(.secondary)
-              }
-              Text(ref.title).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
-              Text(ref.sources.joined(separator: "  ·  ")).font(.caption.monospaced())
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }.textSelection(.enabled).card()
+            ServiceCard(result: results[i], query: query, expanded: i == 0 && Self.previewQuery != nil)
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.id(s.title + query)
+    }
+  }
+}
+
+private struct ServiceCard: View {
+  let result: ServiceEvidence
+  let query: String
+  @State var expanded: Bool
+
+  private var matchingLink: String? {
+    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !term.isEmpty else { return nil }
+    return result.branches.lazy.flatMap(\.links).first { $0.localizedCaseInsensitiveContains(term) }
+  }
+
+  var body: some View {
+    let ref = result.reference
+    let branches = result.branches
+    let conflicts = branches.filter { !$0.conflicts.isEmpty }.count
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text(ref.procedureId).font(.system(.headline, design: .monospaced))
+        Text(ref.group).tagText()
+        Spacer()
+        if branches.isEmpty {
+          Text(ref.candidateCount == 1 ? "1 mention" : "\(ref.candidateCount) mentions")
+            .font(.callout).foregroundStyle(.secondary)
+        } else if conflicts == branches.count {
+          Text(branches.count == 1 ? "Engine conflict" : "Engine conflict in all rules").tagText(amber)
+        } else if conflicts > 0 {
+          Text("Engine conflict in \(conflicts) of \(branches.count) rules").tagText(amber)
+        }
+      }
+      Text(ref.title).fontWeight(.medium)
+      if let link = matchingLink {
+        Text("Linked entry   ·   " + link).font(.callout).foregroundStyle(.secondary)
+      }
+      if branches.isEmpty {
+        Text(ref.sources.joined(separator: "  ·  ")).font(.caption.monospaced())
+          .foregroundStyle(.secondary)
+      } else {
+        DisclosureGroup(branches.count == 1 ? "1 SDD rule" : "\(branches.count) SDD rules",
+          isExpanded: $expanded) {
+          VStack(alignment: .leading, spacing: 10) {
+            ForEach(branches.indices, id: \.self) { i in
+              Divider()
+              rule(branches[i])
+            }
+          }.padding(.top, 6)
+        }.tint(mint)
+      }
+    }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled).card()
+  }
+
+  private func rule(_ branch: ServiceBranch) -> some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Text(branch.source + "  ·  " + branch.rule).font(.callout.monospaced().bold())
+      terms("Engine match", branch.checks, mint)
+      terms("Engine conflict", branch.conflicts, amber)
+      terms("Unverified", branch.unresolved, .secondary)
+      if !branch.links.isEmpty {
+        DisclosureGroup("Symptom and fault links (\(branch.links.count))") {
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(branch.links.indices, id: \.self) { i in
+              Text(branch.links[i])
+            }
+          }.font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        }.tint(mint)
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder private func terms(_ title: String, _ values: [String], _ color: Color) -> some View {
+    if !values.isEmpty {
+      HStack(alignment: .firstTextBaseline, spacing: 10) {
+        Text(title).font(.callout.weight(.medium)).foregroundStyle(color)
+          .frame(width: 105, alignment: .leading)
+        VStack(alignment: .leading, spacing: 5) {
+          ForEach(values.indices, id: \.self) { i in
+            let parts = values[i].components(separatedBy: " · ")
+            if parts.count == 2 {
+              ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                  Text(parts[0]).font(.callout)
+                  Text(parts[1]).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }.fixedSize()
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(parts[0]).font(.callout)
+                  Text(parts[1]).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+              }
+            } else {
+              Text(values[i]).font(.callout.monospaced())
+            }
+          }
+        }
+      }
     }
   }
 }
