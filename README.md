@@ -16,7 +16,17 @@ On Apple Silicon with macOS 14 or newer, expand RRDiagnostics-arm64.zip and drag
 
 In **Code index**, choose **Import installer** and select your authorized copy of [SDD_169.00.001_FULL.exe](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe) from [JLR](https://topix.jaguar.jlrext.com/topix/ui/mylinks). The app checks the full file hash without launching the installer. It saves a private English index at `~/Library/Application Support/RRDiagnostics/SDD169.json`. To remove it, turn off library sharing in connected clients, quit the app and clients, and delete that file.
 
-Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 candidate records before checking equipment. Expand possible causes where available. Always verify the module, fault suffix and actual build. The separate workshop references include related models. No SDD group is available for 2002–03. Check midyear applicability for 2004 and the two candidate groups for 2006. See the [coverage audit](reports/L322%20diagnostic%20evidence%20and%20gaps.md) and [legacy networks and SDD tables](reports/L322%20legacy%20networks%20and%20SDD%20tables.md).
+Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 candidate records before checking equipment. Expand possible causes where available. Always verify the module, fault suffix and actual build. The separate chart links at the bottom of the index include related models. No SDD group is available for 2002–03. Check midyear applicability for 2004 and the two candidate groups for 2006. See the [coverage audit](reports/L322%20diagnostic%20evidence%20and%20gaps.md) and [legacy networks and SDD tables](reports/L322%20legacy%20networks%20and%20SDD%20tables.md).
+
+### Find workshop checks
+
+For an existing SDD installation, choose **Code index → Fault codes → Update library** and select the original installer again. The new **Workshop** tab searches English fault help by symptom words, module or code. You can use it without a recording. **Data logger only** narrows the search to checks that mention a logger. No command or signal availability is inferred.
+
+From a recorded fault, open **Workshop checks…** in the matching SDD card. Automatic links require the module's own VIN and fault reply and an exact code including the suffix. When the evidence is insufficient, use the manual index and verify the vehicle and controller independently.
+
+Check the group, engine, module, suffix and full sequence, including warnings. The [linked DTC help screens](TECHNICAL.md#linked-workshop-checks) are reference material. Always verify applicability and safety requirements in the complete workshop manual. The app does not perform the listed actions.
+
+**Library sharing includes these references.** If an AI client already has access to the SDD index, it can read the updated library when it restarts. Remove that grant before importing if the client should not receive this text. See [MCP access](MCP.md#workshop-lookup).
 
 ### Find a test reference
 

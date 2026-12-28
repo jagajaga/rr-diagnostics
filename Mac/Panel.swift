@@ -361,16 +361,18 @@ struct Desk: View {
         HStack {
           Picker("Library", selection: $s.libraryTab) {
             Text("Fault codes").tag(Session.LibraryTab.faults)
+            if db.hasWorkshop() { Text("Workshop").tag(Session.LibraryTab.workshop) }
             if db.hasGuidance() { Text("Test references").tag(Session.LibraryTab.pinpoints) }
             Text("Measurements").tag(Session.LibraryTab.measurements)
             if db.hasServices() { Text("Services").tag(Session.LibraryTab.services) }
-          }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 480)
+          }.pickerStyle(.segmented).labelsHidden().fixedSize()
           if s.libraryTab == .measurements {
             Spacer()
             Toggle("L322 only", isOn: $s.specificFields)
           }
         }
         switch s.libraryTab {
+        case .workshop: workshop(db)
         case .measurements: RecordedMeasurements(s: s, db: db)
         case .pinpoints: TestReferences(s: s, db: db)
         case .services: ServiceReferences(s: s, db: db)
@@ -381,6 +383,34 @@ struct Desk: View {
       }
     }
   }
+  private func workshop(_ db: Sdd) -> some View {
+    let tooLong = s.workshopQuery.utf8.count > 160
+    let rows = db.searchWorkshop(year: s.profile.year, engine: s.profile.engine,
+      query: s.workshopQuery, loggerOnly: s.loggerOnly)
+    return VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        TextField("Symptom, component, module or code", text: $s.workshopQuery)
+          .textFieldStyle(.roundedBorder)
+        Text(rows.count == 1 ? "1 match" : "\(rows.count) matches").tagText()
+        Toggle("Data logger only", isOn: $s.loggerOnly)
+          .help("Limit results to references that mention a data logger.")
+      }
+      Text("Search the imported English fault checks. A data logger mention does not confirm that a signal is available.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      if rows.isEmpty {
+        Text(tooLong ? "Shorten the search to 160 UTF-8 bytes."
+          : "No matching workshop checks for this profile and search.")
+          .foregroundStyle(amber)
+      } else {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 13) {
+            ForEach(rows.indices, id: \.self) { i in definition(rows[i]) }
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }.id(s.title + s.workshopQuery + String(s.loggerOnly))
+      }
+    }
+  }
+
   var faults: some View {
     let rows = s.sdd?.search(year: s.profile.year, engine: s.profile.engine, query: s.query) ?? []
     return VStack(alignment: .leading, spacing: 15) {
@@ -388,7 +418,7 @@ struct Desk: View {
         HStack {
           Label("SDD 169  /  L322", systemImage: "books.vertical").font(.headline)
           Spacer()
-          if let db = s.sdd, (!db.hasGuidance() || !db.hasServices()) && !s.importing {
+          if let db = s.sdd, (!db.hasGuidance() || !db.hasServices() || !db.hasWorkshop()) && !s.importing {
             Button("Update library…") { s.selectInstaller() }
           } else if s.sdd != nil && !s.importing {
             Text("IMPORTED").tagText()
@@ -404,7 +434,7 @@ struct Desk: View {
         }
         Text(
           s.sdd == nil
-            ? "Select your licensed SDD_169.00.001_FULL.exe to index English faults, tests, service references and measurements locally. The installer will never run."
+            ? "Select your licensed SDD_169.00.001_FULL.exe to index English faults, workshop checks, tests, service references and measurements locally. The installer will never run."
             : (s.profile.year < 2004
               ? "No year group mapped for this profile. Check the vehicle build date and workshop documentation."
               : "Filtered by year group and engine family. Confirm the responding module and fault suffix before using a match.")
@@ -414,7 +444,7 @@ struct Desk: View {
       HStack {
         TextField(s.sdd == nil ? "Code or prefix" : "Code or module prefix", text: $s.query)
           .textFieldStyle(.roundedBorder)
-        if s.sdd != nil { Text("\(rows.count) matches").tagText() }
+        if s.sdd != nil { Text(rows.count == 1 ? "1 match" : "\(rows.count) matches").tagText() }
       }
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 13) {
@@ -436,6 +466,7 @@ struct Desk: View {
           .font(.caption.monospaced()).foregroundStyle(.secondary)
       }
       Text(d.description).fixedSize(horizontal: false, vertical: true)
+      WorkshopLink(s: s, definition: d)
       if !d.possibleCauses.isEmpty {
         DisclosureGroup("Possible causes (\(d.possibleCauses.count))") {
           VStack(alignment: .leading, spacing: 6) {

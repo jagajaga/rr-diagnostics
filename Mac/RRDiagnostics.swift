@@ -261,6 +261,35 @@ import SwiftUI
       session.page = .configuration
       print("SDD · packaged synthetic configuration summary opened")
     }
+    var workshopPreview: WorkshopSelection?
+    if let view = ProcessInfo.processInfo.environment["RR_WORKSHOP_VIEW"] {
+      guard let db = session.sdd, db.hasWorkshop() else { exit(1) }
+      session.query = "P132B-22"
+      session.libraryTab = .faults
+      let hits = db.search(year: session.profile.year, engine: session.profile.engine, query: session.query)
+      guard let d = hits.first(where: { $0.code == session.query && $0.module == "PCM" }),
+        session.workshopSelection(d)?.logger == true
+      else { exit(1) }
+      if view == "index" || view == "search" {
+        session.discardCapture()
+        if view == "search" {
+          session.workshopQuery = "turbocharger actuator"
+          session.loggerOnly = true
+          session.libraryTab = .workshop
+          let found = db.searchWorkshop(year: session.profile.year, engine: session.profile.engine,
+            query: session.workshopQuery, loggerOnly: true)
+          guard found.contains(d) else { exit(1) }
+        }
+        session.page = .library
+      } else {
+        guard session.example, let fault = session.capture?.faults.first,
+          let match = session.workshopSelection(d, fault: fault),
+          match.screens.contains(where: { $0.screenId == "34773" }) else { exit(1) }
+        session.page = .faults
+        if view == "1" { workshopPreview = match }
+      }
+      print("SDD · packaged workshop reference verified")
+    }
     if let screen = ProcessInfo.processInfo.environment["RR_SCREEN"],
       let page = Page(rawValue: screen)
     {
@@ -319,6 +348,10 @@ import SwiftUI
               ?? .bench,
             initialClient: ProcessInfo.processInfo.environment["RR_CODEX_VIEW"] == "1" ? .codex : .persist,
             initialUSB: true)
+          if let workshopPreview {
+            Color.black.opacity(0.45)
+            WorkshopSheet(s: session, selection: workshopPreview).clipShape(RoundedRectangle(cornerRadius: 12))
+          }
           if let previewReview {
             Color.black.opacity(0.45)
             MeasurementConfirmation(s: session, review: previewReview).clipShape(RoundedRectangle(cornerRadius: 12))

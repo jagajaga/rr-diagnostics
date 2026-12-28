@@ -651,6 +651,143 @@ struct SystemsView: View {
   }
 }
 
+// Index lookups use the selected profile. From a capture, require an exact
+// fault on the matching UDS source with that source's own VIN evidence.
+struct WorkshopSelection: Identifiable {
+  let id = UUID()
+  let db: Sdd
+  let definition: Definition
+  let screens: [WorkshopScreen]
+  let source: String?
+  let year: UInt16
+  let engine: String
+  let revision: UUID
+
+  var logger: Bool { screens.contains { $0.lines.contains(where: \.logger) } }
+
+  @MainActor func current(in s: Session) -> Bool {
+    s.sdd === db && s.profile.year == year && s.profile.engine == engine
+      && s.captureRevision == revision
+  }
+}
+
+extension Session {
+  func workshopSelection(_ d: Definition, fault: Fault? = nil) -> WorkshopSelection? {
+    guard let db = sdd, db.hasWorkshop() else { return nil }
+    if let fault {
+      guard eligibleReferences, !raw, fault.service == 0x59, fault.code == d.code,
+        let row = sourceIndex.uds[fault.source], row.moduleCandidate == d.module, row.vinReply,
+        row.faultReplyCount > 0, capture?.faults.contains(fault) == true
+      else { return nil }
+    }
+    let screens = db.workshop(
+      year: profile.year, engine: profile.engine, module: d.module, code: d.code
+    ).filter {
+      $0.group == d.group && $0.engine == d.engine && $0.module == d.module
+        && $0.code == d.code && !$0.lines.isEmpty
+    }
+    guard !screens.isEmpty else { return nil }
+    return WorkshopSelection(
+      db: db, definition: d, screens: screens, source: fault?.source, year: profile.year,
+      engine: profile.engine, revision: captureRevision)
+  }
+}
+
+struct WorkshopLink: View {
+  @ObservedObject var s: Session
+  let definition: Definition
+  var fault: Fault? = nil
+  @State private var presented: WorkshopSelection?
+
+  var body: some View {
+    if let match = s.workshopSelection(definition, fault: fault) {
+      HStack(spacing: 10) {
+        Button {
+          presented = match
+        } label: {
+          Label("Workshop checks…", systemImage: "book.pages")
+        }
+        if match.logger {
+          Label("Data logger", systemImage: "waveform.path.ecg").font(.caption)
+            .foregroundStyle(mint).help("The reference mentions a data logger. Signal availability is unknown.")
+        }
+      }.sheet(item: $presented) { WorkshopSheet(s: s, selection: $0) }
+    }
+  }
+}
+
+struct WorkshopSheet: View {
+  @ObservedObject var s: Session
+  let selection: WorkshopSelection
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    let d = selection.definition
+    VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Text(d.code).font(.system(.title2, design: .monospaced).bold())
+        Text(d.module).tagText()
+        Text("SDD 169 · Workshop checks").foregroundStyle(.secondary)
+        Spacer()
+        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+      }
+      if selection.current(in: s) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(d.description).font(.headline).fixedSize(horizontal: false, vertical: true)
+          Text("\(selection.year) · \(selection.engine) · \(d.group) · "
+            + (d.engine.isEmpty ? "No engine qualifier" : d.engine)
+            + (selection.source.map { " · Candidate from " + $0 } ?? " · Manual lookup"))
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        VStack(alignment: .leading, spacing: 5) {
+          let note = breakpointNote(year: selection.year)
+          if !note.isEmpty { Text(note) }
+          Text("Reference only. Verify fitment, conditions and safety steps in the workshop manual. This view cannot run procedures or confirm live signal support.")
+        }.foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            ForEach(selection.screens.indices, id: \.self) { i in
+              screen(selection.screens[i])
+            }
+          }.textSelection(.enabled).padding(.trailing, 7)
+        }
+      } else {
+        Text("The profile, library or session changed. Reopen this reference from the current fault.")
+          .foregroundStyle(amber)
+        Spacer()
+      }
+    }.padding(22).frame(width: 710, height: 566)
+      .background(base).environment(\.colorScheme, .dark)
+  }
+
+  private func screen(_ page: WorkshopScreen) -> some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack {
+        Text(page.link == "fault type" ? "Fault type" : "Base code").font(.headline)
+        Spacer()
+        Text("SDD " + page.screenId).tagText()
+      }
+      Divider()
+      ForEach(page.lines.indices, id: \.self) { i in
+        let line = page.lines[i]
+        let heading = line.reference.hasPrefix("J_I_")
+        let warning = ["WARN", "CAUTION", "NOTE"].contains { line.reference.contains($0) }
+        VStack(alignment: .leading, spacing: 4) {
+          if line.logger {
+            Label("Data logger", systemImage: "waveform.path.ecg").font(.caption.bold())
+              .foregroundStyle(mint)
+          }
+          Text(verbatim: line.text).font(heading ? .headline : .body)
+            .foregroundStyle(warning ? amber : Color.primary)
+            .fixedSize(horizontal: false, vertical: true)
+        }.padding(.leading, line.reference.contains("_CHILD_") ? 18 : 0)
+          .padding(.top, heading && i > 0 ? 6 : 0)
+          .help(line.reference)
+      }
+    }.card()
+  }
+}
+
 struct FaultsView: View {
   @ObservedObject var s: Session
   @State private var search = ""
@@ -768,6 +905,7 @@ struct FaultsView: View {
             Text("SDD candidate · " + d.group + " · " + d.module).font(.headline).foregroundStyle(
               mint)
             Text(d.description).fixedSize(horizontal: false, vertical: true)
+            WorkshopLink(s: s, definition: d, fault: f)
             if !d.possibleCauses.isEmpty {
               Divider()
               Text("Possible causes").font(.headline)

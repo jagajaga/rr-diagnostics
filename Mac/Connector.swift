@@ -629,7 +629,7 @@ struct ConnectionView: View {
             ? "Share this exact configuration summary at every launch, even with the app closed. Settings may contain private information. Remove access in setup and restart the client to revoke. "
             : "")
           + (!removing && shareSDD
-            ? "The AI provider may receive fault and measurement data. Share only if authorized."
+            ? "The AI provider may receive fault definitions, workshop text and measurements from the library, including future imports. Share only if authorized."
             : ""))
     }.onChange(of: client) { _, _ in
         status = ""

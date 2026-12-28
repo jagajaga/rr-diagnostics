@@ -5,6 +5,7 @@ mod measurements;
 #[cfg(test)]
 pub(crate) use measurements::test_monitor_library;
 mod services;
+mod workshop;
 use flate2::read::DeflateDecoder;
 use guidance::Guidance;
 pub use guidance::Pinpoint;
@@ -20,6 +21,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+pub use workshop::{WorkshopLine, WorkshopScreen};
 
 const SIZE: u64 = 3_497_211_865;
 const SHA: &str = "b56b0d8426f532f3c217d3d481aa97a218c0b902c77b986fedf561df3ef48cb8";
@@ -28,6 +30,7 @@ const CACHE_SHA: &str = "6c95deb177eda8296788a287aa90dc58894711b8b20c4602f55cbe8
 const GUIDANCE_SHA: &str = "699bbddbc3908b939d99fb07e04df4ac7541a0dc46bc1569eaae01f8c3c84bdd";
 const MEASUREMENTS_SHA: &str = "5cf576ee66c346129cc2fbb0bee1662afb5a830c94cfb5abb5eaf48806686663";
 const SERVICES_SHA: &str = "f690140431503291ee3329565636f2222c6fbf1b9f37cd5bf348dd7db749e548";
+const WORKSHOP_SHA: &str = "5f50dfb558f16d50e397321ed3cc6b87080c2865c1846c4bf5d13aacc4782353";
 const MAX_CACHE: u64 = 48 * 1024 * 1024;
 const EXPECTED: usize = 11524;
 const HELP: std::ops::RangeInclusive<usize> = 11646..=17816;
@@ -51,6 +54,8 @@ pub struct Sdd {
     guidance: Guidance,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     services: Vec<ServiceReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workshop: Vec<WorkshopScreen>,
     #[serde(skip)]
     error: String,
     #[serde(skip)]
@@ -120,15 +125,26 @@ fn load(path: &Path) -> Result<Sdd, String> {
         return Err("Installer SHA-256 mismatch. No data imported.".into());
     }
     let mut entries = Vec::new();
+    let mut workshop = Vec::new();
     archive(&mut f, HELP, 1947, |index, text| {
         if text.contains("L322") {
-            parse_help(text, &mut entries).map_err(|e| format!("Help entry {index} · {e}"))?;
+            parse_help(text, &mut entries, &mut workshop)
+                .map_err(|e| format!("Help entry {index} · {e}"))?;
         }
         Ok(())
     })?;
     entries.sort_by(|a, b| {
         (&a.code, &a.module, &a.group, &a.engine).cmp(&(&b.code, &b.module, &b.group, &b.engine))
     });
+    workshop.sort_by(|a, b| {
+        (&a.code, &a.module, &a.group, &a.engine).cmp(&(&b.code, &b.module, &b.group, &b.engine))
+    });
+    if workshop.len() != 8450 || workshop.iter().map(|s| s.lines.len()).sum::<usize>() != 70671 {
+        return Err(format!(
+            "Incomplete SDD workshop index · {} linked screens",
+            workshop.len()
+        ));
+    }
     if entries.len() != EXPECTED {
         return Err(format!(
             "Incomplete SDD index · {} of {EXPECTED} definitions",
@@ -142,6 +158,7 @@ fn load(path: &Path) -> Result<Sdd, String> {
         tables: Tables::read(&mut f)?,
         guidance: Guidance::read(&mut f)?,
         services: services::read(&mut f)?,
+        workshop,
         error: String::new(),
     })
 }
@@ -198,7 +215,11 @@ fn qualification<'a>(n: Node<'a, '_>) -> Option<(&'a str, &'a str)> {
     Some((group, engine))
 }
 
-fn parse_help(text: &str, entries: &mut Vec<Definition>) -> Result<(), String> {
+fn parse_help(
+    text: &str,
+    entries: &mut Vec<Definition>,
+    workshop: &mut Vec<WorkshopScreen>,
+) -> Result<(), String> {
     let doc = Document::parse(text).map_err(|e| e.to_string())?;
     let root = doc.root_element();
     if !root.has_tag_name("dtcHelp") {
@@ -213,6 +234,7 @@ fn parse_help(text: &str, entries: &mut Vec<Definition>) -> Result<(), String> {
     let mut descriptions = BTreeMap::new();
     let mut words = BTreeMap::new();
     let mut screens = BTreeMap::new();
+    let mut unambiguous = true;
     let mut links = BTreeMap::<_, Vec<_>>::new();
     for x in root.descendants().filter(Node::is_element) {
         match x.tag_name().name() {
@@ -220,10 +242,16 @@ fn parse_help(text: &str, entries: &mut Vec<Definition>) -> Result<(), String> {
                 descriptions.insert(x.attribute("id"), x.text().unwrap_or("").trim());
             }
             "mnemonic" => {
-                words.insert(x.attribute("name"), x.text().unwrap_or("").trim());
+                let name = x.attribute("name");
+                let value = x.text().unwrap_or("").trim();
+                if words.insert(name, value).is_some() || x.children().any(|n| n.is_element()) {
+                    unambiguous = false;
+                }
             }
             "helpScreen" => {
-                screens.insert(x.attribute("id"), x);
+                if screens.insert(x.attribute("id"), x).is_some() {
+                    unambiguous = false;
+                }
             }
             "helpScreenDataName" => {
                 let Some(id) = x.attribute("id") else {
@@ -261,20 +289,44 @@ fn parse_help(text: &str, entries: &mut Vec<Definition>) -> Result<(), String> {
             let label = descriptions
                 .get(&sel.attribute("dtcDescriptionId"))
                 .ok_or("Missing description")?;
+            let code = match sel.attribute("faultType") {
+                Some(v) => format!(
+                    "{code}-{:02X}",
+                    v.parse::<u8>().map_err(|_| "Invalid fault type")?
+                ),
+                None => code.into(),
+            };
             let mut possible_causes = Vec::new();
-            for key in ["faultTypeHelpScreenDataNameId", "helpScreenDataNameId"] {
+            for (key, link) in [
+                ("faultTypeHelpScreenDataNameId", "fault type"),
+                ("helpScreenDataNameId", "base"),
+            ] {
                 let Some(id) = sel.attribute(key) else {
                     continue;
                 };
                 let Some(ids) = links.get(&(id, (group, engine))) else {
                     continue;
                 };
-                if ids.len() != 1 {
-                    continue;
-                }
-                let Some(screen) = screens.get(&ids[0]) else {
+                let [Some(screen_id)] = ids.as_slice() else {
                     continue;
                 };
+                let Some(screen) = screens.get(&Some(*screen_id)) else {
+                    continue;
+                };
+                if unambiguous
+                    && !screen_id.is_empty()
+                    && let Some(lines) = workshop::lines(*screen, &words)
+                {
+                    workshop.push(WorkshopScreen {
+                        group: group.into(),
+                        engine: engine.into(),
+                        module: module.into(),
+                        code: code.clone(),
+                        link: link.into(),
+                        screen_id: (*screen_id).into(),
+                        lines,
+                    });
+                }
                 for item in screen
                     .children()
                     .filter(|n| n.has_tag_name("helpScreenItem"))
@@ -293,13 +345,6 @@ fn parse_help(text: &str, entries: &mut Vec<Definition>) -> Result<(), String> {
                     }
                 }
             }
-            let code = match sel.attribute("faultType") {
-                Some(v) => format!(
-                    "{code}-{:02X}",
-                    v.parse::<u8>().map_err(|_| "Invalid fault type")?
-                ),
-                None => code.into(),
-            };
             entries.push(Definition {
                 group: group.into(),
                 module: module.into(),
@@ -358,6 +403,7 @@ impl Sdd {
             tables: Tables::default(),
             guidance: Guidance::default(),
             services: vec![],
+            workshop: vec![],
             source: String::new(),
             error,
             verified: false,
@@ -371,7 +417,15 @@ impl Sdd {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        if ![CACHE_SHA, MEASUREMENTS_SHA, GUIDANCE_SHA, SERVICES_SHA].contains(&hash.as_str()) {
+        if ![
+            CACHE_SHA,
+            MEASUREMENTS_SHA,
+            GUIDANCE_SHA,
+            SERVICES_SHA,
+            WORKSHOP_SHA,
+        ]
+        .contains(&hash.as_str())
+        {
             return Err("Invalid or outdated library. Reimport SDD 169.".into());
         }
         let mut value: Self = serde_json::from_slice(data).map_err(|e| e.to_string())?;
@@ -475,7 +529,7 @@ mod tests {
         assert!(Sdd::from_bytes(b"{}").is_err());
         let xml = r#"<dtcHelp><dtcCode>P0001</dtcCode><dtcDescriptionSelection dtcDescriptionId="1" faultType="34"><dtcQualifier module="TEST" model="L322" year="MY07"><qual type="TYPE" value="V8DIESEL"/></dtcQualifier><dtcQualifier module="IGNORED" model="L319" year="MY07"/></dtcDescriptionSelection><dtcDescription id="1">synthetic</dtcDescription></dtcHelp>"#;
         let mut entries = vec![];
-        parse_help(xml, &mut entries).unwrap();
+        parse_help(xml, &mut entries, &mut vec![]).unwrap();
         let db = Sdd {
             source: String::new(),
             verified: false,
@@ -483,6 +537,7 @@ mod tests {
             tables: Tables::default(),
             guidance: Guidance::default(),
             services: vec![],
+            workshop: vec![],
             error: String::new(),
         };
         assert_eq!(
@@ -541,6 +596,36 @@ mod tests {
             loaded.services(2008, "3.6 TDV8".into(), "".into()).len(),
             55
         );
+        assert!(loaded.has_workshop());
+        let target = loaded.workshop(2008, "3.6 TDV8".into(), "PCM".into(), "P132B-22".into());
+        assert_eq!(target.len(), 1);
+        assert_eq!(target[0].screen_id, "34773");
+        assert!(
+            target[0]
+                .lines
+                .iter()
+                .any(|l| l.reference == "H_ACTION_286" && l.logger)
+        );
+        assert_eq!(
+            loaded
+                .workshop
+                .iter()
+                .filter(|s| s.group == "MY07" && matches!(s.engine.as_str(), "" | "V8DIESEL"))
+                .count(),
+            1079
+        );
+        assert_eq!(
+            loaded
+                .workshop
+                .iter()
+                .flat_map(|s| &s.lines)
+                .filter(|l| l.logger)
+                .count(),
+            387
+        );
+        loaded.workshop.clear();
+        let services = Sdd::from_bytes(&loaded.export_index()).unwrap();
+        assert!(!services.has_workshop() && services.has_services());
         loaded.services.clear();
         let previous = Sdd::from_bytes(&loaded.export_index()).unwrap();
         assert!(!previous.has_services() && previous.has_guidance());

@@ -3,6 +3,11 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.contains("--workshop") {
+      let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"]!
+      try testWorkshop(Sdd.open(path: path))
+      return
+    }
     if CommandLine.arguments.contains("--measurements") {
       let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"]!
       testGroupedMeasurements(Sdd.open(path: path))
@@ -113,6 +118,7 @@ import SwiftUI
       precondition(attrs[.posixPermissions] as? Int == 0o600)
       s.sdd = Sdd.open(path: file.path)
       precondition(s.sdd?.search(year: 2008, engine: "3.6 TDV8", query: "").count == 2337)
+      if db.hasWorkshop() { try testWorkshop(db) }
       if db.hasMeasurements() {
         testGroupedMeasurements(db)
         monitor.sdd = db
@@ -454,6 +460,58 @@ import SwiftUI
       }
     }
   }
+}
+
+@MainActor private func testWorkshop(_ db: Sdd) throws {
+  let s = Session(loadLibrary: false)
+  let d = db.search(year: 2008, engine: "3.6 TDV8", query: "P132B-22").first!
+  precondition(s.workshopSelection(d) == nil)
+  s.sdd = db
+  let manual = s.workshopSelection(d)!
+  let all = db.searchWorkshop(year: 2008, engine: "3.6 TDV8", query: "", loggerOnly: false)
+  let logged = db.searchWorkshop(year: 2008, engine: "3.6 TDV8", query: "", loggerOnly: true)
+  precondition(all.count == 1077 && logged.count == 105)
+  precondition(db.searchWorkshop(year: 2008, engine: "3.6 TDV8", query: "PCM turbo actuator",
+    loggerOnly: true).contains(d))
+  precondition(db.searchWorkshop(year: 2008, engine: "3.6 TDV8", query: "P132B-21",
+    loggerOnly: true).contains(d) == false)
+  precondition(manual.source == nil && manual.current(in: s) && manual.logger)
+  let lines = manual.screens.first { $0.screenId == "34773" && $0.link == "fault type" }!.lines
+  precondition(lines.firstIndex(where: { $0.reference == "H_ACTION_280" })!
+    < lines.firstIndex(where: { $0.reference == "H_ACTION_286" && $0.logger })!)
+  precondition(lines.last?.reference == "H_ACTION_5")
+  let log = try String(contentsOfFile: "tests/survey.log", encoding: .utf8)
+  let recorded = analyze(log: log)
+  let fault = recorded.faults.first!
+  s.adopt(recorded, rawMode: false, synthetic: true)
+  let automatic = s.workshopSelection(d, fault: fault)!
+  precondition(!manual.current(in: s) && automatic.current(in: s))
+  precondition(automatic.source == fault.source && automatic.screens == manual.screens)
+  let different = db.search(year: 2008, engine: "3.6 TDV8", query: "P132B-21").first!
+  precondition(s.workshopSelection(different, fault: fault) == nil)
+  var wrong = d
+  wrong.module = "TCM"
+  precondition(s.workshopSelection(wrong, fault: fault) == nil)
+  wrong = d
+  wrong.group = "MY10"
+  precondition(s.workshopSelection(wrong, fault: fault) == nil)
+  wrong = d
+  wrong.engine = "V8SC"
+  precondition(s.workshopSelection(wrong, fault: fault) == nil)
+  s.choose(s.options.first { $0.year == 2008 && $0.engine == "4.2 V8 SC" }!)
+  precondition(!automatic.current(in: s) && s.workshopSelection(d, fault: fault) == nil)
+  s.choose(s.options.first { $0.year == 2008 && $0.engine == "3.6 TDV8" }!)
+  s.sdd = nil
+  precondition(!automatic.current(in: s) && s.workshopSelection(d) == nil)
+  s.sdd = db
+  // Other modules still report a matching VIN. The PCM no longer does.
+  let noPcmVIN = log.split(separator: "\n").dropFirst(3).joined(separator: "\n")
+  s.adopt(analyze(log: noPcmVIN), rawMode: false, synthetic: true)
+  precondition(s.eligibleReferences && s.workshopSelection(d, fault: fault) == nil)
+  precondition(s.workshopSelection(d) != nil)
+  s.discardCapture()
+  precondition(!automatic.current(in: s) && s.workshopSelection(d, fault: fault) == nil)
+  print("SDD · workshop ordering, logger, suffix, module, group, engine, VIN and stale checks passed")
 }
 
 @MainActor private func testGroupedMeasurements(_ db: Sdd) {

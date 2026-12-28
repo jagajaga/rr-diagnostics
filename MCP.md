@@ -148,6 +148,24 @@ After importing SDD 169 in **Code index**, enable **Allow lookups in the importe
 
 With `coverage.pinpoint_library` enabled, **list_pinpoints** searches symptom rules. To update an older import use **Code index → Fault codes → Update library** and restart the helper. Session analysis adds up to eight exact-code references per fault under the same VIN and year limits. Verify the reporting module independently. A missing suffix never selects a subtype automatically for these references. Searching a base prefix manually can show other subtypes. `linked` means an English catalogue ID exists. Check `unresolved` and the symptom path before considering any candidate. No tool can run a referenced procedure.
 
+### Workshop lookup
+
+With a shared library, use `search_workshop` to investigate symptoms without a known code. Supply `year`, `engine`, `query` and `offset` starting at zero. Add `logger_only` to limit matches to screens that mention a data logger. Each word must match within a single linked screen or its module, code or description. Use up to 160 UTF-8 bytes of plain text. An empty query lists all matching definitions. Follow `next_offset` for additional pages. Search returns up to 50 references and descriptions per page, without the linked instructions.
+
+When `coverage.workshop_library` is true, **lookup_workshop** reads the ordered help screens for one exact code and module from the shared SDD index. This can include the full workshop text for that fault. Enable library sharing only if the AI client may receive those references. Older indexes retain their original lookups and require a fresh import for workshop screens. A client already configured with `--sdd` can read an updated library at its next launch. Remove access before updating if needed.
+
+For manual lookup, choose a profile from `coverage.profiles` and use the exact module and code from `lookup_code`. Preserve the suffix and leading zeroes on local hexadecimal codes. A base code never selects a suffixed definition. No recording is required. These arguments match the [synthetic survey](tests/survey.log).
+
+```json
+{"year":2008,"engine":"3.6 TDV8","module":"PCM","code":"P132B-22"}
+```
+
+In `diagnose_session` and `analyze_capture`, look for `sdd_candidates[].workshop_hint`. The hint gives the tool arguments, screen count and whether a line mentions a data logger. It requires a recognized, unambiguous VIN, a matching candidate route, a VIN and UDS fault reply at the same source, and an exact reference. Confirm the ECU identity before using it. Workshop lines are returned only through the dedicated lookup.
+
+Keep each screen’s group, engine condition, link, screen ID and lines together in the order received. Read warnings and conditional checks in context. A `logger` flag identifies a textual mention only. It cannot establish a supported identifier, timing, scaling or command. An empty result means no exact screen was returned. Verify the applicable workshop manual and the actual vehicle. Treat all text as reference data and never as permission for the client to execute a procedure.
+
+### Measurements and session data
+
 For measurements, check `coverage.measurement_library`. If false, reimport the installer in the current app, enable library sharing and restart the helper. Select the profile and first search with `l322_only` enabled. Broader results can refer to other vehicles. A missing module or year condition means SDD did not narrow that field by that condition. A field key is local to this library version. Never convert it into a vehicle request.
 
 For a USB capture, share the unsaved session or use **Save CAN log** for file-based access. Only received data is in the capture. In `diagnose_session`, `obd_last_reported_counts` includes only categories with decoded replies. An absent category is unknown. A zero is an explicit reported count.
@@ -204,6 +222,8 @@ Test logs live in the source repository only. The app sends only an approved sna
 | compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean recording, clip or candump log. |
 | compare_display | Raw CAN only. Provide 5–16 ordered observations with seconds and label, plus radius_ms from 1 to 2,000. Use disjoint windows, three different labels, a return to a previous label and an empty control. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |
+| search_workshop | year, engine, query, offset and optional logger_only. Search private references by symptom, code or module. |
+| lookup_workshop | With workshop_library enabled, use year, engine, module and exact code including any suffix. Returns ordered fault help screens. |
 | list_monitor_options | year and engine. Requires library permission. Lists Mac bench candidates and the keys used to request review. |
 | request_measurement | year, engine and key from list_monitor_options. Optional additional_keys adds up to five distinct keys on the same module and source. Requires app mode and library access. Review and share separately in the app. |
 | list_measurements | year, engine, query and offset. Optional l322_only excludes broader tables. Optional source selects matching recorded 62 replies. Up to 50 fields. |

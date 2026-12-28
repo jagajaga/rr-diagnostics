@@ -379,7 +379,9 @@ struct TimelineShare: Identifiable {
     stopping = true
   }
   @Published var unsavedLog: String?
-  enum LibraryTab { case faults, pinpoints, measurements, services }
+  enum LibraryTab { case faults, workshop, pinpoints, measurements, services }
+  @Published var workshopQuery = ""
+  @Published var loggerOnly = false
   @Published var libraryTab = LibraryTab.faults
   @Published var measureRecorded = false
   @Published var specificFields = false

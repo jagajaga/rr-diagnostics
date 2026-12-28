@@ -11,7 +11,6 @@ helper = sys.argv[1] if len(sys.argv)>1 else 'out/RRDiagnostics.app/Contents/Hel
 fixture = Path('tests/sample.log')
 index = os.getenv('RR_SDD_TEST_INDEX')
 args = [helper, '--capture', str(fixture)] + (['--sdd', index] if index else [])
-proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 counter = 0
 
 
@@ -36,16 +35,111 @@ def call(name, **args):
 
 def rejected(name, **args):
     row = rpc('tools/call', dict(name=name, arguments=args))
-    assert 'error' in row or row.get('result', {}).get('isError'), row
+    assert 'error' in row or row.get('result', {}).get('isError'), f"Unexpected success for {name}"
 
 
+def check_workshop(enabled, session=False):
+    params = dict(year=2008, engine='3.6 TDV8', module='PCM', code='P132B-22')
+    tools = rpc('tools/list',{})['result']['tools']
+    tool, = [t for t in tools if t['name']=='lookup_workshop']
+    assert tool['annotations']['readOnlyHint'] and set(tool['inputSchema']['required']) == set(params)
+    assert json.loads(call('coverage'))['workshop_library'] is enabled
+    for bad in (dict(year=2003, engine='3.0 Td6'), dict(year=2011),
+                dict(module=''), dict(module='PCM*'), dict(module=['PCM']),
+                dict(code='P132'), dict(code='P132B-'), dict(code='P132B-2G'),
+                dict(code='P132B-22*'), dict(code='0x'), dict(code='0x123'),
+                dict(code='0x12345678'), dict(code='£123'), dict(execute=True)):
+        rejected('lookup_workshop', **dict(params, **bad))
+    scan = Path('tests/survey.log').read_text()
+    report = json.loads(call('diagnose_session') if session else call('analyze_capture', log=scan))
+    assert 'H_ACTION_' not in json.dumps(report)
+    search = dict(year=2008, engine="3.6 TDV8", query="", offset=0)
+    if not enabled:
+        rejected('search_workshop', **search)
+        rejected('lookup_workshop', **params)
+        assert 'workshop_hint' not in json.dumps(report)
+        return
+    first = json.loads(call("search_workshop", **search))
+    assert first['total'] == 1077 and first['next_offset'] == 50 and len(first['entries']) == 50
+    assert all(set(row) == {'group','engine_condition','module','code','description'} for row in first['entries'])
+    final = json.loads(call("search_workshop", **dict(search, logger_only=True, offset=100)))
+    assert final['total'] == 105 and final['next_offset'] is None and len(final['entries']) == 5
+    results = json.loads(call("search_workshop", **dict(search, query="pCm TURBO actuator", logger_only=True)))
+    assert any(r['code']=='P132B-22' and r['module']=='PCM' for r in results['entries'])
+    rejected("search_workshop", **dict(search, query="A"*161))
+    rejected("search_workshop", **dict(search, query="A\nB"))
+    rejected("search_workshop", **dict(search, year=2003))
+    rejected("search_workshop", **dict(search, execute=True))
+    record, = report['sdd_candidates']
+    hint = record['workshop_hint']
+    assert hint['arguments'] == params and hint['tool'] == 'lookup_workshop'
+    assert hint['mentions_logger'] and record['source'] == 'hs0 18DAF110'
+    result = json.loads(call(hint['tool'], **hint['arguments']))
+    assert result['total'] == hint['screen_count'] == len(result['screens'])
+    assert 'Reference data only' in result['note'] and not result['breakpoint_note']
+    screen, = [s for s in result['screens'] if s['screen_id'] == '34773']
+    assert (screen['module'],screen['code'],screen['group'],screen['engine'],screen['link']) == (
+        'PCM','P132B-22','MY07','V8DIESEL','fault type')
+    lines = screen['lines']
+    # Check order and context using references only. Never print the private text.
+    assert all(line['text'] for line in lines)
+    assert [line['reference'] for line in lines if line['logger']] == ['H_ACTION_286']
+    assert [line['reference'] for line in lines if line['reference'].startswith('H_ACTION_')] == [
+        'H_ACTION_280', 'H_ACTION_286', 'H_ACTION_287', 'H_ACTION_288',
+        'H_ACTION_289', 'H_ACTION_290', 'H_ACTION_5']
+    def lookup(**changes):
+        return json.loads(call('lookup_workshop', **dict(params, **changes)))
+    assert lookup(module='pcm',code='p132b-22') == result
+    alternate = {s['screen_id'] for s in lookup(code='P132B-21')['screens']}
+    assert '34772' in alternate and '34773' not in alternate
+    for other in (dict(code='P132B'), dict(code='P132B-00'), dict(module='TCM'),
+                  dict(engine='4.2 V8 SC')):
+        assert lookup(**other)['screens'] == []
+    assert 'MY07' in lookup(year=2006, engine='4.2 V8 SC')['breakpoint_note']
+    direct = call('lookup_code',year=2008,engine='3.6 TDV8',prefix='P132B-22')
+    assert 'H_ACTION_' not in direct and 'screens' not in json.loads(direct)
+    for unrelated in (
+        scan.replace('18DAF110','18DAF118'),  # wrong module for this code
+        scan.replace('18DAF110#0759','18DAF118#0759'),  # no VIN on the fault source
+        scan.replace('075902AF132B2209','044301132B000000'),  # OBD base code
+        scan + fixture.read_text(),  # conflicting VIN
+    ):
+        assert 'workshop_hint' not in call('analyze_capture',log=unrelated)
+    print('Exact workshop lookup, logger context, suffix and same-source VIN checks passed')
+
+
+if os.getenv('RR_MCP_WORKSHOP_ONLY') == '1':
+    # A private index is optional. Include the previous cache to test migration.
+    cases = [(None, False)]
+    if os.getenv('RR_SDD_LEGACY_INDEX'):
+        cases.append((os.environ['RR_SDD_LEGACY_INDEX'], False))
+    if index:
+        cases.append((index, True))
+    for path, enabled in cases:
+        launch = [helper, '--capture', 'tests/survey.log'] + (['--sdd', path] if path else [])
+        with subprocess.Popen(launch, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+            rpc('notifications/initialized',{},True)
+            check_workshop(enabled,session=True)
+            print('Workshop policy verified', 'current' if enabled else 'legacy' if path else 'no grant')
+    if index:
+        with subprocess.Popen([helper, '--sdd', index], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+            rpc('notifications/initialized',{},True)
+            assert not json.loads(call('coverage'))['operator_capture']
+            check_workshop(True)
+    sys.exit(0)
+
+
+proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 try:
     intro = rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
     assert 'tools' in intro['result']['capabilities']
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==23 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
+    assert len(tools)==25 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
+    check_workshop(json.loads(call('coverage'))['workshop_library'])
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
     assert not json.loads(call('coverage'))['configuration_summary']
     rejected('list_configuration', query='', offset=0)
