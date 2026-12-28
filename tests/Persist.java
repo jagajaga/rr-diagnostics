@@ -31,22 +31,33 @@ public final class Persist {
                     || !usb.getText().contains("\"vehicle_verified\":false")
                     || usb.getText().contains("/dev/")) throw new AssertionError("Unexpected USB report");
             System.out.println("Claude Persist desktop USB metadata check passed");
-            var board = call(client, "request_session", "board");
-            if (!board.contains("\"waiting\"")) throw new AssertionError(board);
-            Files.writeString(home.toPath().resolve("board.json"), board);
             boolean closed = false;
-            for (int i = 0; i < 100; i++) {
-                var state = call(client, "coverage", null);
-                if (state.contains("\"operator_capture\":true") || state.contains("\"board\":"))
-                    throw new AssertionError("Unexpected data on pending or declined request");
-                if (state.contains("\"closed\"")) {
-                    closed = true;
-                    break;
+            if (!usb.getText().contains("reference_layout_only")) {
+                var denied = client.call(NAME, "request_session", new JsonObject(
+                    Map.of("action", JsonElementKt.JsonPrimitive("board"))), () -> false);
+                if (!denied.getError() || !denied.getText().contains("collect_usb"))
+                    throw new AssertionError("Missing inventory guard: " + denied.getText());
+                if (!call(client, "coverage", null).contains("\"state\":\"idle\""))
+                    throw new AssertionError("Unexpected local request");
+                Files.createFile(home.toPath().resolve("board-denied"));
+                System.out.println("Claude Persist rejected board request without a matching adapter");
+            } else {
+                var board = call(client, "request_session", "board");
+                if (!board.contains("\"waiting\"")) throw new AssertionError(board);
+                Files.writeString(home.toPath().resolve("board.json"), board);
+                for (int i = 0; i < 100; i++) {
+                    var state = call(client, "coverage", null);
+                    if (state.contains("\"operator_capture\":true") || state.contains("\"board\":"))
+                        throw new AssertionError("Unexpected data on pending or declined request");
+                    if (state.contains("\"closed\"")) {
+                        closed = true;
+                        break;
+                    }
+                    Thread.sleep(50);
                 }
-                Thread.sleep(50);
+                if (!closed) throw new AssertionError("Mac did not decline the matching board request");
+                System.out.println("Claude Persist board request and decline with no log access passed");
             }
-            if (!closed) throw new AssertionError("Mac did not decline the matching board request");
-            System.out.println("Claude Persist board request and decline with no log access passed");
             var recording = call(client, "request_session", "timeline");
             if (!recording.contains("\"waiting\"")) throw new AssertionError(recording);
             Files.writeString(home.toPath().resolve("timeline.json"), recording);

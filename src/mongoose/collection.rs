@@ -130,7 +130,60 @@ fn advise(report: &mut Value, stable: bool) {
 }
 
 static WATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// Kept in this process only. Neither the enumeration key nor a path goes
+// over MCP. The app still has to review its own device before opening it.
+pub struct BoardObservation {
+    item: Item<nusb::DeviceId>,
+    metadata: Value,
+    at: Instant,
+}
+
+fn matches_observation<K: Eq>(
+    item: &Item<K>,
+    metadata: &Value,
+    current: &Item<K>,
+    observed: &Value,
+    age: Duration,
+) -> bool {
+    age < Duration::from_secs(60)
+        && item == current
+        && (item.vid, item.pid) == (0x18e1, 0x0104)
+        && item.candidate
+        && metadata["status"] == "reference_layout_only"
+        && metadata == observed
+}
+
+impl BoardObservation {
+    pub fn recheck(self) -> Result<(), String> {
+        let changed = "USB observation expired or changed. Run collect_usb again.";
+        if self.at.elapsed() >= Duration::from_secs(60) {
+            return Err(changed.into());
+        }
+        let mut candidates = scan()?.into_iter().filter(|(item, _)| item.candidate);
+        let Some((current, info)) = candidates.next() else {
+            return Err(changed.into());
+        };
+        if candidates.next().is_some()
+            || self.item != current
+            || !matches_observation(
+                &self.item,
+                &self.metadata,
+                &current,
+                &inspect(&info),
+                self.at.elapsed(),
+            )
+        {
+            return Err(changed.into());
+        }
+        Ok(())
+    }
+}
+
 pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
+    watch_usb(wait_seconds).map(|(report, _)| report)
+}
+
+pub fn watch_usb(wait_seconds: u8) -> Result<(String, Option<BoardObservation>), String> {
     if wait_seconds > 90 {
         return Err("Wait must be 0 to 90 seconds".into());
     }
@@ -158,13 +211,21 @@ pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
             let mut report = describe(&selected);
             report["elapsed_ms"] = json!(start.elapsed().as_millis());
             report["stable_samples"] = json!(stable);
+            let mut observation = None;
             if let [only] = selected.as_slice()
                 && let Some((_, info)) = rows.iter().find(|(d, _)| d.key == only.key)
             {
                 report["metadata"] = inspect(info);
                 advise(&mut report, stable);
+                if stable && report["metadata"]["status"] == "reference_layout_only" {
+                    observation = Some(BoardObservation {
+                        item: (**only).clone(),
+                        metadata: report["metadata"].clone(),
+                        at: Instant::now(),
+                    });
+                }
             }
-            return Ok(report.to_string());
+            return Ok((report.to_string(), observation));
         }
         last = Some(keys);
         std::thread::sleep(Duration::from_millis(500));
@@ -175,6 +236,54 @@ pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn board_observation_requires_same_device_revision_layout_and_freshness() {
+        let item = Item {
+            key: 12,
+            vid: 0x18e1,
+            pid: 0x0104,
+            revision: 0x100,
+            candidate: true,
+        };
+        let metadata = json!({"status":"reference_layout_only","endpoints":[1,130]});
+        let accepts = |now: &Item<i32>, observed: &Value, age| {
+            matches_observation(&item, &metadata, now, observed, Duration::from_secs(age))
+        };
+        assert!(accepts(&item, &metadata, 59));
+        assert!(!accepts(&item, &metadata, 60));
+        for other in [
+            Item {
+                key: 13,
+                ..item.clone()
+            },
+            Item {
+                revision: 0x101,
+                ..item.clone()
+            },
+            Item {
+                pid: 0x22,
+                ..item.clone()
+            },
+            Item {
+                candidate: false,
+                ..item.clone()
+            },
+        ] {
+            assert!(!accepts(&other, &metadata, 0));
+        }
+        for other in [
+            json!({"status":"reference_layout_only","endpoints":[1,131]}),
+            json!({"status":"different_layout"}),
+            json!({"status":"unstable_observation"}),
+        ] {
+            assert!(!accepts(&item, &other, 0));
+            assert!(
+                !matches_observation(&item, &other, &item, &other, Duration::ZERO)
+                    || other["status"] == "reference_layout_only"
+            );
+        }
+    }
+
     #[test]
     fn usb_watch_requires_two_matching_samples_for_board_advice() {
         for (status, stable, recommend) in [

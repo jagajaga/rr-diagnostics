@@ -29,6 +29,10 @@ import Foundation
     var approved = false
     while process.isRunning && Date() < until {
       s.refreshRequest()
+      if !declined, fm.fileExists(atPath: home.appendingPathComponent("board-denied").path) {
+        precondition(s.request?.board != true && !s.busy && !s.adapterActive && s.unsavedLog == log)
+        declined = true
+      }
       if !declined, let r = s.request, r.board,
         let data = try? Data(contentsOf: home.appendingPathComponent("board.json")),
         let message = try? JSONSerialization.jsonObject(with: data) as? [String: String],

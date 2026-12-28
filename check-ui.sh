@@ -1,4 +1,5 @@
 #!/bin/bash
 set -eu
+/usr/bin/python3 tests/build_usb_peer.py
 swiftc -parse-as-library -target arm64-apple-macos14.0 -I out out/Bindings.swift Mac/{Panel,Session,Connector,Measurements,Diagnostics,Configuration,Snapshots}.swift tests/{Connection,Render}.swift target/release/librrdiagnostics.a -framework IOKit -framework CoreFoundation -o out/render
 out/render

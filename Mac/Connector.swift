@@ -51,7 +51,7 @@ struct Connection {
       + ". Check coverage.usb_identification. If disabled, stop and explain how to enable it. "
       + "Tell me to wait five seconds for the watch to start, then plug only the Mongoose USB cable into the Mac with the vehicle end disconnected. "
       + "Immediately call collect_usb with wait_seconds 90. Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. "
-      + "Stop unless metadata.status is reference_layout_only. Only with me present and the vehicle end still disconnected, call request_session with action board. "
+      + "Stop unless metadata.status is reference_layout_only. Only with me present and the vehicle end still disconnected, call request_session with action board within 60 seconds of the result. Stop if the watch expires, the device changes or the request fails. "
       + "Show me the code. Wait for my approval in RR Diagnostics. Read coverage.app_session.board only when that code is ready. "
       + "Report any mismatch or uncertainty. Release only this request with request_session action release. Do not request vehicle access or repeat the test."
   }

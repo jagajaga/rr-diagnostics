@@ -91,6 +91,8 @@ func testConnection() throws {
   p.executableURL = URL(
     fileURLWithPath: ProcessInfo.processInfo.environment["RR_HELPER"] ?? bundled)
   if boardOnly {
+    try Data().write(to: root.appendingPathComponent("rr-test-usb-peer"))
+    p.executableURL = URL(fileURLWithPath: fm.currentDirectoryPath + "/out/usb_peer")
     p.arguments = ["--app", "--usb"]
   } else if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
     let db = Sdd.open(path: path)
@@ -1365,7 +1367,7 @@ func testConnection() throws {
   }
   if boardOnly {
     let prompt = Connection(client: .persist, helper: bundled, args: ["--app", "--usb"]).usbPrompt
-    for term in ["reference_layout_only", "vehicle end", "action board", "coverage.app_session.board"] {
+    for term in ["reference_layout_only", "within 60 seconds", "vehicle end", "action board", "coverage.app_session.board"] {
       precondition(prompt.contains(term))
     }
     for client in Client.allCases where client != .persist {
@@ -1377,6 +1379,8 @@ func testConnection() throws {
     let revision = s.captureRevision
     let originalUSB = s.usb
     _ = call("request_session", ["action": "board", "serial": true], reject: true)
+    _ = call("request_session", ["action": "board"], reject: true)
+    precondition(call("collect_usb", ["wait_seconds": 90])["synthetic"] as? Bool == true)
     let id = ask("board")
     precondition(s.boardRequestCurrent(id, serial: false))
     precondition(!s.canShare && s.requestedCapture == nil && s.sharedBoardSummary == nil)
@@ -1398,6 +1402,8 @@ func testConnection() throws {
     _ = call("request_session", ["action": "release"])
     waitFor("idle")
     precondition(!s.boardRequestCurrent(id, serial: true))
+    _ = call("request_session", ["action": "board"], reject: true)
+    precondition(call("collect_usb", ["wait_seconds": 90])["synthetic"] as? Bool == true)
     let next = ask("board")
     precondition(next != id && !s.boardRequestCurrent(id, serial: true))
     s.decline(next)

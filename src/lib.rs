@@ -24,7 +24,9 @@ pub fn freeze_log(log: String) -> bool {
     capture::freeze_log(&log)
 }
 
-pub use mongoose::{BoardCheck, BoardReport, collect_usb, mongoose_bench, review_board};
+pub use mongoose::{
+    BoardCheck, BoardObservation, BoardReport, collect_usb, mongoose_bench, review_board, watch_usb,
+};
 pub use mongoose::{
     VehicleCapture, address_capture, inspection_capture, jlr_capture, jlr_targets, media_capture,
     survey_capture,

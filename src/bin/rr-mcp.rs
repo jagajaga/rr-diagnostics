@@ -127,6 +127,21 @@ params!(Pair {
 params!(Series{reference:Vec<f64>,observed:Vec<f64>});
 
 params!(Page { offset: usize });
+// Only a completed watch can offer one local review. A release or a
+// newer watch invalidates a late result, even if its worker is still running.
+#[derive(Default)]
+struct Inventory {
+    generation: Arc<()>,
+    observation: Option<BoardObservation>,
+}
+impl Inventory {
+    fn reset(&mut self) -> Arc<()> {
+        self.observation = None;
+        self.generation = Arc::new(());
+        self.generation.clone()
+    }
+}
+
 #[derive(Clone)]
 struct Diagnostics {
     capture: Option<Arc<Analysis>>,
@@ -137,6 +152,7 @@ struct Diagnostics {
     configuration: Option<Arc<ConfigurationReport>>,
     app: Option<Arc<AppClient>>,
     usb: bool,
+    inventory: Arc<std::sync::Mutex<Inventory>>,
 }
 
 fn short_log(log: String) -> Result<Analysis, String> {
@@ -726,16 +742,23 @@ impl Diagnostics {
         Ok(correlations([p.off_1, p.on_1, p.off_2, p.on_2])?.to_string())
     }
     #[tool(
-        description = "With --app --usb, watch this Mac for up to 90 seconds for a possible adapter or one new USB device. Zero for an immediate check. Returns numeric metadata only. Ask the owner to insert only the cable. No interface claim, firmware commands or vehicle traffic.",
+        description = "With --app --usb, watch this Mac for up to 90 seconds for a possible adapter or one new USB device. Zero returns a snapshot only. For board review use a 90-second watch before insertion. Returns numeric metadata only. Ask the owner to insert only the cable. No interface claim, firmware commands or vehicle traffic.",
         annotations(read_only_hint = true)
     )]
     async fn collect_usb(&self, Parameters(p): Parameters<UsbWatch>) -> Result<String, String> {
         if !self.usb {
             return Err("USB metadata disabled. Enable USB identification during setup.".into());
         }
-        tokio::task::spawn_blocking(move || rrdiagnostics::collect_usb(p.wait_seconds))
+        let generation = self.inventory.lock().unwrap().reset();
+        let (report, observation) = tokio::task::spawn_blocking(move || watch_usb(p.wait_seconds))
             .await
-            .map_err(|_| "USB collection interrupted".to_string())?
+            .map_err(|_| "USB collection interrupted".to_string())??;
+        let mut inventory = self.inventory.lock().unwrap();
+        if !Arc::ptr_eq(&generation, &inventory.generation) {
+            return Err("USB watch superseded or released. Run collect_usb again.".into());
+        }
+        inventory.observation = observation;
+        Ok(report)
     }
     #[tool(
         description = "Ask the Mac operator to review one isolated bench recording. Use year, engine and key from list_monitor_options. Optionally add up to five additional_keys in polling order. All keys must be distinct and share one module and source. Reads are sequential. Requires --app and shared SDD. Show the code to the operator. Approve recording and sharing separately in the app. Wait for coverage.app_session.state ready before diagnose_session. Release via request_session.",
@@ -762,17 +785,26 @@ impl Diagnostics {
         )
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 (freeze), a Mode 09 calibration ID and CVN read on 11-bit CAN (calibration) or 29-bit CAN (cal29), a 29-bit Mode 01 emissions read with per-source PID support recheck (obd29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh 11-bit Mode 01 OBD recording (telemetry), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 (freeze), a Mode 09 calibration ID and CVN read on 11-bit CAN (calibration) or 29-bit CAN (cal29), a 29-bit Mode 01 emissions read with per-source PID support recheck (obd29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh 11-bit Mode 01 OBD recording (telemetry), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, within 60 seconds of a stable collect_usb result with reference_layout_only, board rechecks USB metadata once and asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release clears access and pending USB evidence. Only local approval permits board commands.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
         if p.action == "board" && !self.usb {
             return Err("Board requests require --app --usb and Mac operator approval.".into());
         }
-        self.app
+        let app = self
+            .app
             .as_ref()
-            .ok_or("App requests disabled. Configure with --app.")?
-            .request(p.action)
+            .ok_or("App requests disabled. Configure with --app.")?;
+        let mut inventory = self.inventory.lock().unwrap();
+        if p.action == "release" {
+            inventory.reset();
+        } else if p.action == "board" {
+            let observation = inventory.observation.take()
+                .ok_or("Run collect_usb with wait_seconds 90 first. A stable matching adapter is required for each board request.")?;
+            observation.recheck()?;
+        }
+        app.request(p.action)
     }
     #[tool(
         description = "Start here. Coverage, supported profiles, limits, app_session state and any approved board identity result. No direct ECU access or writes.",
@@ -1128,6 +1160,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         configuration,
         app,
         usb,
+        inventory: Default::default(),
     }
     .serve(rmcp::transport::stdio())
     .await?

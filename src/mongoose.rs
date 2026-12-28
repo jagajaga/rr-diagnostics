@@ -8,7 +8,7 @@ pub use trace::{UsbTraceReview, inspect_usb_trace};
 mod collection;
 pub use board::{BoardCheck, BoardReport, review_board};
 mod serial;
-pub use collection::collect_usb;
+pub use collection::{BoardObservation, collect_usb, watch_usb};
 #[cfg(test)]
 pub(crate) use serial::serial_survey_test;
 pub(crate) fn serial_status() -> String {

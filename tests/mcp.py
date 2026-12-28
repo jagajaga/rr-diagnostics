@@ -831,7 +831,8 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/archive.log'], stdin
 # Archive end
 
 # Board start
-# Only the Unix relay is simulated. The packaged MCP helper runs over stdio.
+# The packaged helper runs over stdio against a simulated Unix relay.
+# Positive board approvals additionally use the isolated USB test peer.
 import socket
 import time
 
@@ -842,8 +843,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     listener.settimeout(3)
     listener.listen(1)
 
-    def launch_board_helper(*options):
-        return subprocess.Popen([helper, '--app', *options], env=dict(os.environ, HOME=home),
+    def launch_board_helper(*options, executable=helper):
+        return subprocess.Popen([executable, '--app', *options], env=dict(os.environ, HOME=home),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def initialize_board():
@@ -865,6 +866,9 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             time.sleep(.01)
 
     def ask_board(action="board"):
+        if action == "board":
+            inventory = json.loads(call("collect_usb", wait_seconds=90))
+            assert inventory["synthetic"] and inventory["metadata"]["status"] == "reference_layout_only"
         request = json.loads(call("request_session", action=action))
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
@@ -1746,6 +1750,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             wait_board("closed")
         print("VIN search grant, release and rejection of unrelated or incomplete logs passed")
 
+    # USB inventory start
     with launch_board_helper("--usb") as proc:
         initialize_board()
         for key in ["serial", "confirmed", "command", "transport", "execute"]:
@@ -1759,6 +1764,55 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             rejected("request_session", action="board")
             release_board()
 
+        rejected("request_session", action="board")
+        rejected("collect_usb", wait_seconds=91)
+        rejected("request_session", action="board")
+        wait_board("idle")
+        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "obd29", "fault29", "cal29",
+                       "telemetry", "timeline", "heater", "parking", "body"]:
+            with ask_board(action) as peer:
+                reply_board(peer, good)
+                wait_board("closed")
+        print("Packaged helper rejects board requests before valid USB evidence")
+
+    # The positive path requires a USB device. Use a separate test-only
+    # Cargo target which replaces enumeration and no other server behavior.
+    subprocess.run([sys.executable, "tests/build_usb_peer.py"], check=True)
+    usb_peer = "out/usb_peer"
+    (Path(home) / "rr-test-usb-peer").touch()
+    with launch_board_helper("--usb", executable=usb_peer) as proc:
+        initialize_board()
+        rejected("request_session", action="board")
+        # Race release against a real stdio request with a delayed test inventory.
+        counter += 1
+        delayed = counter
+        print(json.dumps(dict(jsonrpc="2.0", id=delayed, method="tools/call",
+            params=dict(name="collect_usb", arguments=dict(wait_seconds=4)))),
+            file=proc.stdin, flush=True)
+        deadline = time.monotonic() + 3
+        while not (Path(home) / "watch-started").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+        release_board()
+        (Path(home) / "finish-watch").touch()
+        late = json.loads(proc.stdout.readline())
+        assert late["id"] == delayed and ("error" in late or late["result"].get("isError"))
+        assert "superseded" in str(late)
+        rejected("request_session", action="board")
+        wait_board("idle")
+        print("Release invalidates late USB results")
+        for seconds in (0, 1, 2, 3, 91):
+            call("collect_usb", wait_seconds=90)
+            if seconds == 91:
+                rejected("collect_usb", wait_seconds=seconds)
+            else:
+                call("collect_usb", wait_seconds=seconds)
+            rejected("request_session", action="board")
+            wait_board("idle")
+        call("collect_usb", wait_seconds=90)
+        release_board()
+        rejected("request_session", action="board")
+        wait_board("idle")
         with ask_board() as peer:
             rejected("request_session", action="current")
             assert "No operator-selected log" in call("diagnose_session")
@@ -1774,15 +1828,11 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             assert "No operator-selected log" in call("read_events", offset=0)
             rejected("inspect_packets", offset=0)
         wait_board("closed")  # Mac revoked access after sharing.
+        rejected("request_session", action="board")  # Single-use observation.
         with ask_board():
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "obd29", "fault29", "cal29",
-                       "telemetry", "timeline", "heater", "parking", "body"]:
-            with ask_board(action) as peer:
-                reply_board(peer, good)
-                wait_board("closed")
         for flags, data in [
             (0, fixture.read_bytes()), (1, good), (2, good), (3, good), (5, good),
             (4, good[:-1]), (4, good + b"x"), (4, b"\x02" + good[1:]),

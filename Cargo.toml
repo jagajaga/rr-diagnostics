@@ -28,3 +28,9 @@ tokio = { version="1", features=["rt","macros"], optional=true }
 [[bin]]
 name="rr-mcp"
 required-features=["mcp"]
+
+# Stdio test peer only. Never linked into the application or bundled helper.
+[[test]]
+name = "usb_peer"
+harness = false
+required-features = ["mcp"]
