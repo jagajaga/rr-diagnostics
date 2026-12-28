@@ -587,6 +587,21 @@ impl Diagnostics {
         Ok(json!({"breakpoint_note":breakpoint_note(p.year),"total":series.len(),"source":p.source,"field":m,"note":MEASUREMENT_NOTE,"capture_incomplete":capture.damaged>0 || capture.truncated || capture.sequence_gaps>0,"points":series.iter().skip(p.offset).take(500).collect::<Vec<_>>()}).to_string())
     }
     #[tool(
+        description = "Compare two inline raw CAN recordings (before and after, up to 256 KiB each) for the same repeated L322 VIN block source. Returns zero-based candidate byte offsets and excluded one-based slots. No settings, identification guarantee or vehicle access.",
+        annotations(read_only_hint = true)
+    )]
+    fn compare_broadcasts(&self, Parameters(p): Parameters<Pair>) -> Result<String, String> {
+        if p.before.len().max(p.after.len()) > 262144 {
+            return Err("Each inline recording must be 256 KiB or smaller".into());
+        }
+        let result = rrdiagnostics::compare_broadcasts(p.before, p.after);
+        if !result.error.is_empty() {
+            return Err(result.error);
+        }
+        Ok(json!(result).to_string())
+    }
+
+    #[tool(
         description = "Discover candidate signals by comparing four independent off/on raw candump logs. At least three samples per bus, ID and length in every log. Correlation only.",
         annotations(read_only_hint = true)
     )]

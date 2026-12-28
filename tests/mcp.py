@@ -42,7 +42,7 @@ def check_catalog():
     tools = rpc('tools/list', {})['result']['tools']
     requests = {'request_session', 'request_measurement'}
     read_only = {
-        'analyze_capture', 'collect_usb', 'compare_clock', 'compare_display',
+        'analyze_capture', 'collect_usb', 'compare_broadcasts', 'compare_clock', 'compare_display',
         'compare_scans', 'compare_series', 'compare_states', 'coverage',
         'diagnose_session', 'extract_field', 'identify_vehicle', 'inspect_packets',
         'list_configuration', 'list_measurements', 'list_monitor_options',
@@ -363,6 +363,16 @@ try:
     assert d['signed_peak']==-30 and d['mean_absolute_error']==15
     off='(1) can0 234#00\n'*3
     on='(1) can0 234#80\n'*3
+    raw = Path('tests/fixtures/configuration-can.log').read_text()
+    diff = call('compare_broadcasts', before=raw, after=raw.replace('401#0415','401#04FF'))
+    primary, companion = json.loads(diff)['blocks']
+    assert primary['changed_offsets']==[21] and primary['compared_bytes']==196
+    assert companion['compared_bytes']==245 and companion['excluded_slots']==[2]
+    assert 'SALLM' not in diff and '53414C4C' not in diff
+    for other in (raw.replace('30303030303014','30303030303114'),raw.replace('ms0','hs0'),
+                  'x'*262145, 'tests/fixtures/configuration-can.log', fixture.read_text()):
+        rejected('compare_broadcasts', before=raw, after=other)
+    rejected('compare_broadcasts', before=raw, after=raw, execute=True)
     assert json.loads(call('compare_states',off_1=off,on_1=on,off_2=off,on_2=on))['candidates'][0]['bit_lsb0']==7
     assert all(t['name']!='simulate_change' for t in tools)
     rejected('compare_series',reference=[100],observed=[])
@@ -384,6 +394,9 @@ if os.getenv('RR_2010_CSV'):
         rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
         rpc('notifications/initialized',{},True)
         sample = json.loads(call('diagnose_session'))
+        primary, companion = sample['configuration_broadcasts']
+        assert primary['year']==2010 and primary['repeated']==28 and primary['complete_cycles']==0
+        assert companion['conflicts']==[2] and companion['repeated']==35
         heater, = sample['heater_can_candidates']
         assert (heater['paired'],heater['requests'],heater['replies'])==(313,379,382)
         assert (heater['conflicts'],heater['sdd_high'],heater['monitor_high'])==(28,93,65)

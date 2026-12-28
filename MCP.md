@@ -130,6 +130,12 @@ Check `snapshot_coverage` for the first 20 sources. Each shows how many unique l
 
 For two single-module collections with the same VIN, source and status availability, `compare_scans` returns `snapshot_comparison`. Compare the full payload, identifier count and status by DTC including suffix and record number. A record seen on one side only may have expired or been overwritten. Even the same slot can hold a different event.
 
+## Compare raw configuration blocks
+
+For a shared raw recording, inspect `diagnose_session.configuration_broadcasts`. Review the profile hypothesis, source, ordered cycles, repeated slots, missing slots, single observations, conflicts and recording gaps. These are passive observations. The raw recording can contain private identifiers. The summaries omit the reconstructed VIN and payload.
+
+Use `compare_broadcasts` with two explicitly supplied raw logs in `before` and `after`. Each inline log is limited to 256 KiB. No paths or USB options are accepted. The tool requires the same single observed VIN block source and matching identifiers. Compare `changed_offsets` only within the returned block, starting at zero. Check `excluded_slots` (starting at one), `compared_bytes` and gap counts before interpreting an empty difference list. Zero recorded gaps cannot rule out lost traffic. [Evidence and limitations](docs/configuration.md#compare-raw-recordings) cover why these results cannot authorize settings changes.
+
 ## Review a configuration summary
 
 Open a populated [SDD summary](docs/configuration.md) in **Configuration**. Go to **AI connection**, select your client and enable **Share this configuration summary**. Choose **No session** for configuration alone. Apply setup and restart the client. The app records the file path and SHA-256 fingerprint in the client settings. A changed file stops helper startup. Reopen, review and approve the new file or remove the grant.
@@ -239,6 +245,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | inspect_packets | offset, optional source and paired from_seconds and to_seconds bounds. Offset counts matching packets only. Up to 50 records with timestamps, length, first 128 payload bytes and available interpretation |
 | extract_field | offset and field definition. Returns up to 500 time and value pairs. Always a hypothesis. |
 | compare_series | reference and observed arrays of 2 to 10,000 aligned measurements in the same units. Returns delta statistics. |
+| compare_broadcasts | before and after raw logs. Returns differences between repeated fragments and excluded slots. |
 | compare_states | off_1, on_1, off_2, on_2 as separate raw candump logs. At least three frames per ID and length per trial. Byte and bit numbering starts at zero. |
 
 The helper can ask the app for review. Only the operator can start a bench scan. No tool installs a tune or modifies a vehicle. An AI client may draft a repair proposal from these results. Human verification is required. See [coverage and references](COVERAGE.md).

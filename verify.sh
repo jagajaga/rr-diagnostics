@@ -25,6 +25,8 @@ RR_PARTS_FIXTURE="$PWD/tests/fixtures/parts.log" "$app/Contents/MacOS/RRDiagnost
 RR_OBD_FREEZE_FIXTURE="$PWD/tests/fixtures/obd-freeze.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_FREEZE_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_SNAPSHOT_FIXTURE="$PWD/tests/fixtures/snapshot.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+sed 's/401#0415/401#04FF/g' tests/fixtures/configuration-can.log > "$dest/changed.log"
+RR_BROADCAST_FIXTURE="$PWD/tests/fixtures/configuration-can.log" RR_BROADCAST_COMPARE="$dest/changed.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package

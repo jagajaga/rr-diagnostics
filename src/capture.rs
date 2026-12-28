@@ -1,3 +1,5 @@
+mod broadcast;
+pub use broadcast::{BlockDifference, BroadcastComparison, ConfigurationBroadcast, compare_broadcasts};
 mod heater_can;
 pub(crate) mod heater_ds2;
 pub use heater_can::HeaterTrace;
@@ -32,6 +34,7 @@ pub struct VinSearchEvidence {
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub configuration_broadcasts: Vec<ConfigurationBroadcast>,
     pub vin_search: Option<VinSearchEvidence>,
     pub snapshot_coverage: Vec<SnapshotCoverage>,
     pub module_parts: Vec<ModulePart>,
@@ -649,6 +652,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     if raw && log.lines().next() == Some(timeline::HEADER) {
         let mut clip = timeline::read(&log);
         time_evidence::detect(&mut clip);
+        broadcast::detect(&mut clip);
         heater_can::detect(&log, &mut clip);
         return clip;
     }
@@ -832,6 +836,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         archive::summarize(&mut out);
     } else {
         time_evidence::detect(&mut out);
+        broadcast::detect(&mut out);
         heater_can::detect(&log, &mut out);
     }
     out

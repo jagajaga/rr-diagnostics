@@ -34,6 +34,10 @@ import SwiftUI
       try testRelay(boardOnly: true)
       return
     }
+    if CommandLine.arguments.contains("--broadcast") {
+      try testBroadcast()
+      return
+    }
     try testObdFrame()
     try testRelay(freezeOnly: true)
     if CommandLine.arguments.contains("--obd-freeze") { return }
@@ -56,6 +60,7 @@ import SwiftUI
     try testRelay(mediaOnly: true)
     try testRelay(timelineOnly: true)
     try testRelay()
+    try testBroadcast()
     let ccf = readConfiguration(path: "tests/fixtures/ccf.xml")
     precondition(ccf.error.isEmpty && ccf.year == 2008 && ccf.active == "IPC_SYSTEM")
     precondition(ccf.sources.count == 3 && !ccf.warnings.isEmpty)
@@ -838,4 +843,70 @@ import SwiftUI
   precondition(s.sourceIndex.obdFrames.isEmpty && !s.diagnosticReport.contains("OBD freeze frame"))
   precondition(s.capture?.samples.first?.value == 1800)
   print("OBD · stored conditions, report isolation and adapter review verified")
+}
+
+@MainActor private func testBroadcast() throws {
+  let s = Session(loadLibrary: false)
+  let summary = readConfiguration(path: "tests/fixtures/ccf.xml")
+  s.configuration = ConfigurationReview(report: summary)
+  let summaryID = s.configuration.id
+  let recording = URL(fileURLWithPath: "tests/fixtures/configuration-can.log")
+  let log = try Session.captureText(recording)
+  let a = inspectLog(log: log, raw: true)
+  guard let primary = a.configurationBroadcasts.first(where: { $0.source == "ms0 401" }),
+    let companion = a.configurationBroadcasts.first(where: { $0.source == "ms0 400" })
+  else { preconditionFailure("Missing synthetic configuration candidates") }
+  precondition(primary.year == 2010 && primary.engine == "5.0 V8 SC" && primary.repeated == 28)
+  precondition(companion.conflicts == [2] && companion.repeated == 35)
+  s.adopt(a, rawMode: true, url: recording, synthetic: true, sourceText: log)
+  precondition(s.configurationSource == .recording && s.configuration.id == summaryID)
+  precondition(s.broadcastInput == log && !primary.matches(s.profile))
+  precondition(s.sourceIndex.identity == nil && a.vins.isEmpty)
+  let report = s.diagnosticReport
+  for phrase in [primary.coverage, primary.detail, primary.vehicle, "Conflicting slots · 2",
+                 ConfigurationBroadcast.caution] {
+    precondition(report.contains(phrase))
+  }
+  precondition(!report.contains("SALLM"))
+  let other = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: other) }
+  let changed = log.replacingOccurrences(of: "401#0415", with: "401#04FF")
+  try changed.write(to: other, atomically: true, encoding: .utf8)
+  func compare() {
+    s.compareRecording(other)
+    precondition(s.broadcastReview.loading)
+    let until = Date().addingTimeInterval(5)
+    while s.broadcastReview.loading && until > Date() {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    precondition(!s.broadcastReview.loading)
+  }
+  compare()
+  guard let comparison = s.broadcastReview.result, comparison.error.isEmpty,
+    let first = comparison.blocks.first(where: { $0.source == primary.source }),
+    let second = comparison.blocks.first(where: { $0.source == companion.source })
+  else { preconditionFailure("Missing synthetic comparison") }
+  precondition(first.changedOffsets == [21] && second.excludedSlots == [2])
+  precondition(first.differenceLines.contains("Changed byte offsets (from 0) · 21"))
+  precondition(second.differenceLines.contains("Excluded slots · 2"))
+  precondition(s.broadcastInput == log && s.configuration.id == summaryID)
+  s.inspect(primary.source)
+  precondition(s.page == .explore && s.selectedSource == primary.source)
+  s.choose(s.options.first { primary.matches($0) }!)
+  precondition(s.broadcastReview.result == nil && primary.matches(s.profile))
+  try Data([0xff]).write(to: other)
+  compare()
+  precondition(s.broadcastReview.result == nil && s.broadcastReview.failure != nil)
+  try changed.write(to: other, atomically: true, encoding: .utf8)
+  s.compareRecording(other)
+  precondition(s.broadcastReview.loading)
+  let pending = s.broadcastReview.id
+  s.discardCapture()
+  let cleared = s.broadcastReview.id
+  RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+  precondition(cleared != pending && s.broadcastReview.id == cleared)
+  precondition(s.broadcastInput == nil && s.broadcastReview.result == nil)
+  s.adopt(analyze(log: log), rawMode: false, synthetic: true, sourceText: log)
+  precondition(s.configurationSource == .summary && s.broadcastInput == nil)
+  print("Configuration · block coverage, comparison, reporting and capture isolation verified")
 }

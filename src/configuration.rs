@@ -363,6 +363,20 @@ fn parse(xml: &str) -> Result<ConfigurationReport> {
     if report.settings.is_empty() {
         return Err(INVALID);
     }
+    // IDS DVD 114 v5, appendix A. Preserve every reported difference.
+    if (2005..=2009).contains(&report.year)
+        && report.settings.iter().any(|s| {
+            !s.differences.is_empty()
+                && [&s.key, &s.title].iter().any(|name| {
+                    name.split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|token| {
+                            token.eq_ignore_ascii_case("LCS") || token.eq_ignore_ascii_case("AZCS")
+                        })
+                })
+        })
+    {
+        report.warnings.push("On 2005–09 Range Rovers, one setting can change several LCS or AZCS values. Check the individual setting before treating any difference as a fault.".into());
+    }
     Ok(report)
 }
 
@@ -388,6 +402,33 @@ mod tests {
         assert_eq!(r.settings[1].value, "BIN 4 · raw 04");
         assert_eq!(r.settings[1].differences.len(), 0);
         assert!(!serde_json::to_string(&r).unwrap().contains("123456"));
+    }
+
+    #[test]
+    fn aggregate_warning_needs_matching_vehicle_and_difference() {
+        for xml in [
+            XML.replace("TEST_AUDIO", "LCS_GM"),
+            XML.replace("Synthetic listening profile", "Azcs SA"),
+        ] {
+            let r = parse(&xml).unwrap();
+            assert!(r.warnings.iter().any(|w| w.contains("AZCS")));
+            assert_eq!(r.settings[0].differences[0].value, "Concert");
+            let later = parse(&xml.replace("SALLMAM738A", "SALLMAME4AA")).unwrap();
+            assert_eq!(later.year, 2010);
+            assert!(!later.warnings.iter().any(|w| w.contains("AZCS")));
+        }
+        for xml in [
+            XML.replace("TEST_COUNT", "LCS"),
+            XML.replace("TEST_AUDIO", "ALCS"),
+        ] {
+            assert!(
+                !parse(&xml)
+                    .unwrap()
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("AZCS"))
+            );
+        }
     }
 
     #[test]

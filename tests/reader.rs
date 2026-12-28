@@ -1608,3 +1608,142 @@ fn obd_freeze_grant_requires_clean_exact_read_and_window_counts() {
         assert!(!freeze_log(wrong.clone()), "{wrong}");
     }
 }
+
+const BROADCAST: &str = include_str!("fixtures/configuration-can.log");
+
+#[test]
+fn broadcast_candidates_only_in_raw_recordings() {
+    let a = inspect_log(BROADCAST.into(), true);
+    assert!(a.vins.is_empty() && a.faults.is_empty() && a.responders.is_empty());
+    assert!(
+        analyze(BROADCAST.into())
+            .configuration_broadcasts
+            .is_empty()
+    );
+    let blocks = &a.configuration_broadcasts;
+    assert_eq!(blocks.len(), 2);
+    let primary = &blocks[0];
+    assert_eq!((primary.year, primary.engine.as_str()), (2010, "5.0 V8 SC"));
+    assert_eq!(
+        (
+            primary.repeated,
+            primary.minimum_repeats,
+            primary.complete_cycles
+        ),
+        (28, 2, 2)
+    );
+    assert_eq!(blocks[1].conflicts, [2]);
+    assert_eq!(blocks[1].repeated, 35);
+    let result = summary(&a)["configuration_broadcasts"].to_string();
+    assert!(
+        result.contains("ms0 401") && !result.contains("SALLM") && !result.contains("53414C4C")
+    );
+    let diesel = BROADCAST.replace("024D414D45344141", "024D414D32343841");
+    let a = inspect_log(diesel, true);
+    assert_eq!(a.configuration_broadcasts.len(), 1);
+    assert_eq!(a.configuration_broadcasts[0].year, 2008);
+    assert_eq!(a.configuration_broadcasts[0].engine, "3.6 TDV8");
+}
+
+#[test]
+fn broadcast_excludes_dissent_missing_and_singles() {
+    let other = BROADCAST
+        .replace("401#0415", "401#04FF")
+        .replace("400#02FF", "400#0207")
+        .replacen("ms0 401#05", "hs0 411#05", 1)
+        .replace("ms0 401#06", "hs0 411#06");
+    let a = inspect_log(other.clone(), true);
+    let p = &a.configuration_broadcasts[0];
+    assert_eq!(p.singles, [5]);
+    assert_eq!(p.missing, [6]);
+    assert_eq!((p.complete_cycles, p.minimum_repeats), (0, 0));
+    let comparison = compare_broadcasts(BROADCAST.into(), other);
+    assert!(comparison.error.is_empty());
+    let x = &comparison.blocks[0];
+    assert_eq!(x.changed_offsets, [21]);
+    assert_eq!(x.excluded_slots, [5, 6]);
+    assert_eq!(x.compared_bytes, 182);
+    let y = &comparison.blocks[1];
+    assert!(y.changed_offsets.is_empty());
+    assert_eq!(y.excluded_slots, [2]);
+    assert_eq!(y.compared_bytes, 245);
+}
+
+#[test]
+fn broadcast_rejects_mixed_or_unreliable_sources() {
+    for other in [
+        BROADCAST.replace("30303030303014", "30303030303114"),
+        BROADCAST.replacen("30303030303014", "30303030303114", 1),
+        BROADCAST.replace("ms0", "hs0"),
+        BROADCAST.replace("401#", "00000401#"),
+        BROADCAST.replace("401#01", "401#00"),
+        BROADCAST.replacen("401#0415", "401#04", 1),
+        BROADCAST.replace("(0.200)", "(0.000)"),
+        BROADCAST.lines().take(64).collect::<Vec<_>>().join("\n"),
+        format!("{BROADCAST}{}", BROADCAST.replace("ms0", "hs0")),
+        format!("{BROADCAST}broken\n"),
+        "x".repeat(8 * 1024 * 1024 + 1),
+    ] {
+        let c = compare_broadcasts(BROADCAST.into(), other);
+        assert!(c.blocks.is_empty() && !c.error.is_empty() && !c.error.contains("SALLM"));
+    }
+    let other = BROADCAST.replace("ms0 400", "hs0 400");
+    assert_eq!(compare_broadcasts(BROADCAST.into(), other).blocks.len(), 1);
+}
+
+#[test]
+#[ignore = "optional pair of original TERRANZ recordings"]
+fn broadcast_public_2010_pair() {
+    let first = std::fs::read_to_string(std::env::var("RR_2010_EARLY").unwrap()).unwrap();
+    let second = std::fs::read_to_string(std::env::var("RR_2010_CSV").unwrap()).unwrap();
+    for (log, expected) in [
+        (&first, [(407, 8, 28), (422, 9, 36)]),
+        (&second, [(402, 11, 28), (427, 8, 35)]),
+    ] {
+        let a = inspect_log(log.clone(), true);
+        assert_eq!(a.configuration_broadcasts.len(), 2);
+        for (b, counts) in a.configuration_broadcasts.iter().zip(expected) {
+            assert_eq!(b.year, 2010);
+            assert_eq!(b.complete_cycles, 0);
+            assert_eq!((b.frames, b.minimum_repeats, b.repeated), counts);
+        }
+    }
+    let c = compare_broadcasts(first, second);
+    assert_eq!((c.first_gaps, c.second_gaps), (9, 45));
+    assert_eq!(c.blocks.len(), 2);
+    assert_eq!(c.blocks[0].compared_bytes, 196);
+    assert_eq!(c.blocks[1].compared_bytes, 245);
+    assert_eq!(c.blocks[1].excluded_slots, [2]);
+    assert!(c.blocks.iter().all(|b| b.changed_offsets.is_empty()));
+}
+
+#[test]
+fn broadcast_isolates_epochs_and_partial_clips() {
+    let mut logger = String::from("epoch,seq,ms,id,dlc,data\n");
+    let mut timeline = String::from("host_us,adapter_us,bus,id,flags,data\n");
+    for (i, line) in BROADCAST.lines().enumerate() {
+        let (id, hex) = line
+            .split_whitespace()
+            .last()
+            .unwrap()
+            .split_once('#')
+            .unwrap();
+        logger.push_str(&format!("{},{i},{i},00000{id},8,{hex}\n", i / 64));
+        timeline.push_str(&format!("{i},{i},ms0,{id},00000000,{hex}\n"));
+    }
+    assert!(
+        inspect_log(logger, true)
+            .configuration_broadcasts
+            .is_empty()
+    );
+    assert!(
+        inspect_log(timeline.clone(), true)
+            .configuration_broadcasts
+            .is_empty()
+    );
+    timeline.push_str("150,,end,stopped,,\n");
+    assert_eq!(
+        inspect_log(timeline, true).configuration_broadcasts.len(),
+        2
+    );
+}

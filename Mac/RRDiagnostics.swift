@@ -275,6 +275,24 @@ import SwiftUI
       session.page = .configuration
       print("SDD · packaged synthetic configuration summary opened")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_BROADCAST_FIXTURE"] {
+      let log = try Session.captureText(URL(fileURLWithPath: path))
+      let a = inspectLog(log: log, raw: true)
+      session.adopt(a, rawMode: true, synthetic: true, sourceText: log)
+      guard session.configurationSource == .recording, a.configurationBroadcasts.count == 2,
+        a.configurationBroadcasts.contains(where: { $0.repeated == 28 && $0.year == 2010 }),
+        a.configurationBroadcasts.contains(where: { $0.conflicts == [2] }),
+        session.diagnosticReport.contains(ConfigurationBroadcast.caution), a.vins.isEmpty
+      else { exit(1) }
+      if let other = ProcessInfo.processInfo.environment["RR_BROADCAST_COMPARE"] {
+        let second = try Session.captureText(URL(fileURLWithPath: other))
+        let result = compareBroadcasts(first: log, second: second)
+        guard result.error.isEmpty, !result.blocks.isEmpty else { exit(1) }
+        session.broadcastReview = BroadcastReview(result: result)
+      }
+      session.page = .configuration
+      print("Configuration · packaged synthetic broadcast evidence verified")
+    }
     var workshopPreview: WorkshopSelection?
     if let view = ProcessInfo.processInfo.environment["RR_WORKSHOP_VIEW"] {
       guard let db = session.sdd, db.hasWorkshop() else { exit(1) }

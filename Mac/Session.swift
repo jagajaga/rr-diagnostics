@@ -275,10 +275,13 @@ struct TimelineShare: Identifiable {
 @MainActor final class Session: ObservableObject {
   let options = profiles()
   @Published var configuration = ConfigurationReview()
+  @Published var configurationSource = ConfigurationTab.summary
+  @Published var broadcastReview = BroadcastReview()
   @Published var profile: Profile {
     didSet {
       if oldValue.year != profile.year || oldValue.engine != profile.engine {
         configuration = ConfigurationReview()
+        broadcastReview = BroadcastReview()
       }
     }
   }
@@ -396,6 +399,10 @@ struct TimelineShare: Identifiable {
   @Published private(set) var requestedCapture: UUID?
   @Published private(set) var sharedBoardSummary: String?
   private var originalLog: String?
+  var broadcastInput: String? {
+    guard raw, capture?.configurationBroadcasts.isEmpty == false else { return nil }
+    return originalLog
+  }
   var gatewayReviewText: String? { serialReview(.parking) }
   func serialReview(_ action: AdapterAction) -> String? {
     guard action.usesDS2 else { return nil }
@@ -529,7 +536,12 @@ struct TimelineShare: Identifiable {
     focusSystem = nil
     focusMeasurement = nil
   }
-  @Published var captureRevision = UUID()
+  @Published var captureRevision = UUID() {
+    didSet {
+      broadcastReview = BroadcastReview()
+      configurationSource = raw ? .recording : .summary
+    }
+  }
   @Published var query = ""
   @Published var sdd: Sdd? {
     didSet { monitorKey = nil }
@@ -898,19 +910,25 @@ struct TimelineShare: Identifiable {
       busy = false
     }
   }
+  nonisolated static func captureText(_ url: URL) throws -> String {
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    let bytes = try file.read(upToCount: 8_388_609) ?? Data()
+    guard bytes.count <= 8_388_608, let text = String(data: bytes, encoding: .utf8) else {
+      throw CaptureFileError()
+    }
+    return text
+  }
+  private struct CaptureFileError: LocalizedError {
+    var errorDescription: String? { "Select a UTF-8 capture up to 8 MiB." }
+  }
   func read(_ url: URL, rawMode: Bool = false) {
     guard !busy && unsavedLog == nil else { return }
     busy = true
     Task {
       defer { busy = false }
       do {
-        let f = try FileHandle(forReadingFrom: url)
-        defer { try? f.close() }
-        let bytes = try f.read(upToCount: 8_388_609) ?? Data()
-        guard bytes.count <= 8_388_608, let str = String(data: bytes, encoding: .utf8) else {
-          notice = "Select a UTF-8 capture up to 8 MiB."
-          return
-        }
+        let str = try Self.captureText(url)
         let db = sdd
         let result = await Task.detached {
           if !rawMode, str.hasPrefix("# rr-scan-v1 "), let db {

@@ -1,6 +1,6 @@
 # Review an SDD car configuration summary
 
-Open **Configuration → Open summary…** and select a populated SDD `ccf_summary` XML file from a trusted diagnostic session. No connection or SDD installation is required. The summary describes what the diagnostic session recorded. It cannot restore a module.
+Open **Configuration → SDD summary → Open summary…** and select a populated SDD `ccf_summary` XML file from a trusted diagnostic session. No connection or SDD installation is required. The summary describes what the diagnostic session recorded. It cannot restore a module.
 
 1. Check the original VIN, date, session and vehicle outside the app. A recognized L322 VIN yields a model year and a masked identifier. The sidebar profile does not select or authenticate the source vehicle.
 2. Expand **Source details**. Check the active source, roles, upload and validity codes against SDD. Review warnings before comparing values. A source may be an ECU, an as-built file or another file.
@@ -13,7 +13,35 @@ In [JLR SDD 169.00.001](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169
 
 The 201000 group instead names the BCM as master and divides the data differently. Equal lengths do not establish interchangeable layouts. The headers are templates, with no vehicle payload, readable settings or verified diagnostic protocol. They cannot establish which modules or settings a specific L322 has. The app takes roles and values exclusively from the opened session. No field or control for the clock, instrument display or any other feature is inferred from those headers.
 
-## Reader evidence and limits
+[JLR IDS DVD114 V5, Appendix A](https://topix.landrover.jlrext.com/topix/service/procedure/117581/PDF/be19f1d2-4b30-4f0f-800f-aa87d13e9d28/en_GB?page=1&uid=be19f1d2-4b30-4f0f-800f-aa87d13e9d28#page=12) explains why one setting can change several LCS and AZCS entries on the 2005–09 full-size Range Rover. When a matching file has an explicit difference in a parameter whose name or title includes either token, the app adds a warning and keeps all rows. Review the individual setting before drawing conclusions. Dates and checksums can also differ from factory records after normal updates. The document gives 12/24-hour preference as an example of a possible customer override. It supplies no method for adjusting the clock through OBD.
+
+The installer includes `ccf_data.xsd` and `sdd-ccf-data.xslt` under `CURRENT_JLR_MCP_XML_XML/Xml`. The schema describes optional read identifiers and parameter masks. The transform matches group and parameter names across configuration data and summaries. A populated, authorized export and a trace of a known session are still needed to verify any 2008 mapping. [Jaguar X250 read offsets](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/adr/ADR-0028-the-car-configuration-file-read-as-sdd-reads-it.md) do not establish an L322 read.
+
+## Compare raw recordings
+
+1. Open **Configuration → Raw CAN → Open raw CAN…**. This replaces the current recording. An existing raw session also opens this tab automatically. Check the source, observed profile and any warnings. The observed profile comes from repeated fragments and does not change the selected vehicle.
+2. Select **Inspect frames** to see the underlying packets. Recordings can contain the full VIN. Keep them private.
+3. Choose **Compare recording…** and select a second capture from the same vehicle. Each file can be up to 8 MiB. The comparison lists zero-based byte offsets in the assembled payload. The sequence byte is omitted. Slot numbers start at one. A missing, single or conflicting slot excludes all seven of its bytes from comparison, even when most observations agree.
+4. Use **Clear comparison** to discard the result. Changing the selected vehicle or recording also clears it. The second file stays outside the session report and sharing grant. The [MCP tools](../MCP.md#compare-raw-configuration-blocks) use their own inputs.
+
+A change only locates a difference between the two recordings. It cannot identify a setting or a defective module. Never use these blocks as backups or programming data.
+
+### What two 2010 recordings show
+
+The [TERRANZ logger](https://github.com/TERRANZ/l322FBHMonitor/tree/61aebe29bad2ae7d113c274dc76019fa5395c731) recorded a 2010 L322 on a 125 kbit/s bus. [Jaguar CCF research](https://github.com/5555l/ccf_parser/blob/479ac82672cf85291834cc1586331590fcc2cdba/README.md) suggested looking for numbered fragments at numeric ID `401` in hex. The Jaguar companion ID is different. The observations below come from the L322 files.
+
+| Recording | Sequence gaps | 401 frames | 400 frames | Slots repeated without conflict |
+| --- | ---: | ---: | ---: | --- |
+| [17:27](https://raw.githubusercontent.com/TERRANZ/l322FBHMonitor/61aebe29bad2ae7d113c274dc76019fa5395c731/tools/captures/can_20261225_172701.csv) | 9 | 407 | 422 | 28 of 28 and 36 of 36 |
+| [19:50](https://raw.githubusercontent.com/TERRANZ/l322FBHMonitor/61aebe29bad2ae7d113c274dc76019fa5395c731/tools/captures/can_20261225_195036.csv) | 45 | 402 | 427 | 28 of 28 and 35 of 36 |
+
+Each eight-byte frame contains a possible slot number followed by seven bytes. All 196 comparable bytes at 401 match, including a recognizable L322 VIN at offsets 3–19. At 400 the second recording contains two versions of slot 2. The remaining 245 bytes match. Neither recording contains a complete ordered run for either ID. The lengths resemble two areas in the 201000 BCM template, but the recordings establish neither ownership nor the meaning of individual bytes. There is no equivalent 2008 TDV8 observation.
+
+The reader checks 401 for a repeated, recognized VIN across the first three slots and at least one more repeated slot. Only for a 2010 profile does it show 400 as a possible companion, requiring all 36 slots, at least one stable repeat and overlapping observation times on the same source bus with the same ID format. It withholds candidates on damaged or truncated inputs, invalid slot numbers, wrong lengths or non-increasing timestamps on that source. It limits analysis to 32 potential sources. A comparison requires one 401 source in each recording, matching full observed identifiers and source keys. Logger CSV padding leaves ID width unknown. The reader keeps logger epochs separate. A complete ordered cycle only counts a run from slot 1 to the last slot in the observed stream. Missing traffic and changes between frames remain unknown.
+
+To reproduce the recording check, set `RR_2010_EARLY` and `RR_2010_CSV` to the respective local files. Run `cargo test --locked --test reader broadcast_public_2010_pair -- --ignored`. CI uses synthetic fragments and never needs these private recordings.
+
+## XML reader evidence and limits
 
 Both `CURRENT_JLR_MCP_XML_XML/Xml` and `LEGACY_JLR_MCP_XML_XML/Xml` contain byte-identical copies of the following files in that installer.
 
@@ -25,6 +53,6 @@ Both `CURRENT_JLR_MCP_XML_XML/Xml` and `LEGACY_JLR_MCP_XML_XML/Xml` contain byte
 
 An explicit mismatch identifies a source with a different value. In the absence of that mismatch, upload code 2 marks the whole source unavailable. Upload 0 alone leaves its state unknown. The reader also shows explicit per-parameter unavailability. Conflicting active sources, unknown sources, duplicated keys and contradictory row entries stop import. The app neither fetches referenced stylesheets nor executes XML instructions.
 
-Supported input is one regular file of up to 8 MiB, UTF-8 or UTF-16 with a byte order mark for UTF-16. The reader limits the XML to 300,000 nodes, 16 sources, 4,096 settings and 32 warnings. Names and attributes are limited to 128 UTF-8 bytes, text fields to 512 and combined values to 1,024. DTDs, namespaced elements, HTML, VBF headers, as-built ZIPs and encrypted definition files are unsupported.
+Supported input is one regular file of up to 8 MiB, UTF-8 or UTF-16 with a byte order mark for UTF-16. The reader limits the XML to 300,000 nodes, 16 sources, 4,096 settings and 32 warnings from the source checks. The model-specific advisory can add one further warning. Names and attributes are limited to 128 UTF-8 bytes, text fields to 512 and combined values to 1,024. DTDs, namespaced elements, HTML, VBF headers, as-built ZIPs and encrypted definition files are unsupported.
 
 The [fixture](../tests/fixtures/ccf.xml) uses invented values for testing the reader, Swift interface and MCP. No original session from a physical L322 has been verified. A populated summary and the matching SDD view would allow comparison of all sources, status codes and settings. A separate verified procedure, full restorable backups, safe recovery and explicit operator approval would be required for changes. This feature has no vehicle write path.

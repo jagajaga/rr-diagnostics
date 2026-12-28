@@ -214,6 +214,13 @@ extension Session {
     ]
     if let mediaNote { lines.append(mediaNote) }
     lines += a.calendarLines
+    if raw, !a.configurationBroadcasts.isEmpty {
+      lines.append(ConfigurationBroadcast.caution)
+      for block in a.configurationBroadcasts {
+        lines += ["\(block.source) · \(block.kind) · \(block.vehicle)", block.coverage, block.detail]
+        lines += block.excluded
+      }
+    }
     lines += a.events.filter { $0.hasPrefix("AHCM candidate") }
     for heater in a.heaterTraces {
       lines.append(

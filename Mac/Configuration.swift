@@ -68,15 +68,26 @@ struct ConfigurationView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Label("SDD car configuration summary", systemImage: "doc.text").font(.headline)
+        Picker("Configuration source", selection: $s.configurationSource) {
+          ForEach(ConfigurationTab.allCases, id: \.self) { Text($0.rawValue) }
+        }.pickerStyle(.segmented).labelsHidden().fixedSize()
         Spacer()
-        if s.configuration.report != nil || s.configuration.loading {
-          Button("Clear") { s.configuration = ConfigurationReview() }
+        if s.configurationSource == .recording {
+          Button("Open raw CAN…") { s.open(rawMode: true) }
+            .disabled(s.busy || s.unsavedLog != nil)
+          Button("Compare recording…") { s.chooseComparison() }
+            .disabled(s.busy || s.broadcastInput == nil || s.broadcastReview.loading)
+        } else {
+          if s.configuration.report != nil || s.configuration.loading {
+            Button("Clear") { s.configuration = ConfigurationReview() }
+          }
+          Button("Open summary…") { s.openConfiguration() }
+            .disabled(s.configuration.loading)
         }
-        Button("Open summary…") { s.openConfiguration() }
-          .disabled(s.configuration.loading)
       }
-      if s.configuration.loading {
+      if s.configurationSource == .recording {
+        BroadcastView(s: s)
+      } else if s.configuration.loading {
         ProgressView("Opening summary…").controlSize(.small)
       } else if let report = s.configuration.report, report.error.isEmpty {
         review(report).id(s.configuration.id)
@@ -190,5 +201,178 @@ private struct ConfigurationRow: View {
       Text(value.isEmpty ? "Unknown value" : value)
         .fontWeight(.medium).multilineTextAlignment(.trailing)
     }
+  }
+}
+
+enum ConfigurationTab: String, CaseIterable {
+  case summary = "SDD summary"
+  case recording = "Raw CAN"
+}
+
+// A new comparison, capture or profile invalidates any pending result.
+// Only the comparison survives here. The other recording never enters the session relay.
+struct BroadcastReview {
+  let id = UUID()
+  var loading = false
+  var result: BroadcastComparison?
+  var failure: String?
+}
+
+private func numbers(_ values: [UInt32]) -> String {
+  values.map { String($0) }.joined(separator: ", ")
+}
+
+extension ConfigurationBroadcast {
+  static let caution = "These blocks may contain configuration data. Their purpose and individual settings are unverified."
+  var vehicle: String { "\(year) · \(engine)" }
+  var coverage: String { "\(repeated) of \(slots) slots repeated consistently" }
+  var detail: String {
+    let cycles = completeCycles == 1 ? "1 ordered cycle" : "\(completeCycles) ordered cycles"
+    let minimum = minimumRepeats > 0 ? " · Minimum frames per slot · \(minimumRepeats)" : ""
+    return "\(frames) frames · \(cycles)" + minimum
+  }
+  var excluded: [String] {
+    var lines = [String]()
+    if !conflicts.isEmpty { lines.append("Conflicting slots · " + numbers(conflicts)) }
+    if !singles.isEmpty { lines.append("Seen once · " + numbers(singles)) }
+    if !missing.isEmpty { lines.append("Missing slots · " + numbers(missing)) }
+    return lines
+  }
+  func matches(_ profile: Profile) -> Bool { year == profile.year && engine == profile.engine }
+}
+
+extension BlockDifference {
+  var differenceLines: [String] {
+    var lines = ["\(comparedBytes) bytes compared"]
+    if !excludedSlots.isEmpty { lines.append("Excluded slots · " + numbers(excludedSlots)) }
+    if !changedOffsets.isEmpty {
+      lines.append("Changed byte offsets (from 0) · " + numbers(changedOffsets))
+    } else if comparedBytes > 0 {
+      lines.append("No differences in compared bytes")
+    }
+    return lines
+  }
+}
+
+extension Session {
+  func chooseComparison() {
+    let id = broadcastReview.id
+    let picker = NSOpenPanel()
+    picker.title = "Compare a second raw CAN recording from the same vehicle"
+    picker.prompt = "Compare"
+    guard picker.runModal() == .OK, let url = picker.url, broadcastReview.id == id else { return }
+    compareRecording(url)
+  }
+
+  func compareRecording(_ url: URL) {
+    guard !busy, !broadcastReview.loading, let first = broadcastInput else { return }
+    broadcastReview = BroadcastReview(loading: true)
+    let id = broadcastReview.id
+    Task {
+      do {
+        let comparison = try await Task.detached(priority: .userInitiated) {
+          let second = try Self.captureText(url)
+          return compareBroadcasts(first: first, second: second)
+        }.value
+        guard id == broadcastReview.id else { return }
+        broadcastReview = BroadcastReview(result: comparison)
+      } catch {
+        guard id == broadcastReview.id else { return }
+        broadcastReview = BroadcastReview(failure: error.localizedDescription)
+      }
+    }
+  }
+}
+
+private struct BroadcastView: View {
+  @ObservedObject var s: Session
+  var blocks: [ConfigurationBroadcast] { s.raw ? s.capture?.configurationBroadcasts ?? [] : [] }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        if blocks.isEmpty {
+          VStack(alignment: .leading, spacing: 10) {
+            if s.raw {
+              Text("No matching blocks found").font(.headline)
+              Text("The recording may be incomplete or use a different format.")
+              if !s.sourceIndex.warnings.isEmpty {
+                Text(s.sourceIndex.warnings.joined(separator: " · ")).foregroundStyle(amber)
+              }
+            } else {
+              Text("Compare recordings from the same vehicle").font(.headline)
+              Text("Open a raw CAN recording to look for repeated blocks. With a second recording you can check which bytes changed.")
+            }
+            if s.unsavedLog != nil {
+              Text("Save or discard the current session before opening another recording.").foregroundStyle(amber)
+            }
+          }.card()
+        } else {
+          HStack {
+            Text("Possible configuration blocks").font(.headline)
+            if s.example { Text("SYNTHETIC CAPTURE").tagText(amber) }
+            Spacer()
+            if s.broadcastReview.loading {
+              ProgressView().controlSize(.small)
+            } else if s.broadcastReview.result != nil || s.broadcastReview.failure != nil {
+              Button("Clear comparison") { s.broadcastReview = BroadcastReview() }
+            }
+          }
+          Text(ConfigurationBroadcast.caution)
+          if s.broadcastReview.result?.error.isEmpty != true && !s.sourceIndex.warnings.isEmpty {
+            Text(s.sourceIndex.warnings.joined(separator: " · ")).foregroundStyle(amber)
+          }
+          if let failure = s.broadcastReview.failure {
+            Text(failure).foregroundStyle(amber)
+          } else if let result = s.broadcastReview.result {
+            if !result.error.isEmpty {
+              Text(result.error).foregroundStyle(amber)
+            } else if result.firstGaps > 0 || result.secondGaps > 0 {
+              Text("Logged sequence gaps · Current \(result.firstGaps) · Second \(result.secondGaps)")
+                .foregroundStyle(amber)
+            } else {
+              Text("Only slots repeated consistently in both recordings are compared.")
+                .foregroundStyle(.secondary)
+            }
+          } else {
+            Text("Compare with the same vehicle and CAN source. Only consistently repeated slots are compared.")
+              .foregroundStyle(.secondary)
+          }
+          ForEach(blocks, id: \.source) { block in
+            blockView(block)
+          }
+        }
+      }.textSelection(.enabled)
+    }
+  }
+
+  private func blockView(_ block: ConfigurationBroadcast) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text(block.source).tagText()
+        Text(block.kind).font(.headline)
+        Spacer()
+        Button("Inspect frames") { s.inspect(block.source) }
+      }
+      if block.kind == "VIN block" {
+        HStack {
+          Text("Recorded · " + block.vehicle)
+          if !block.matches(s.profile) {
+            Text("Differs from selected profile").foregroundStyle(amber)
+          }
+        }
+      }
+      Text(block.coverage).fontWeight(.medium)
+      Text(block.detail).foregroundStyle(.secondary)
+      ForEach(block.excluded, id: \.self) { Text($0).foregroundStyle(amber) }
+      if let comparison = s.broadcastReview.result, comparison.error.isEmpty {
+        Divider()
+        if let match = comparison.blocks.first(where: { $0.source == block.source && $0.kind == block.kind }) {
+          ForEach(match.differenceLines, id: \.self) { Text($0) }
+        } else {
+          Text("No comparable block in the second recording").foregroundStyle(amber)
+        }
+      }
+    }.fixedSize(horizontal: false, vertical: true).card()
   }
 }
