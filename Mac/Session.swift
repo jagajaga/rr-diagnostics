@@ -9,7 +9,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, uds, survey, obd, scan, monitor, parking, heater
+  case bench, board, pin8, listen, timeline, identify, uds, survey, obd, scan, monitor, parking, heater
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -20,17 +20,19 @@ enum AdapterAction: String, CaseIterable {
     case .timeline: return "Record both CAN buses"
     case .listen: return "Record CAN traffic"
     case .uds: return "Discover UDS responders"
+    case .identify: return "Identify vehicle by VIN"
     case .survey: return "Scan both CAN buses"
     case .obd: return "Read OBD identity"
     case .scan: return "Scan OBD responses"
     case .monitor: return "Record OBD telemetry"
     }
   }
+  var usesSurveyControl: Bool { self == .identify || self == .survey }
   var selectable: Bool { self == .listen || self == .uds }
   var usesDS2: Bool { self == .parking || self == .heater }
   var replacesSession: Bool { usesCAN || usesDS2 }
   var usesCAN: Bool {
-    selectable || self == .survey || self == .obd || self == .scan || self == .monitor
+    selectable || usesSurveyControl || self == .obd || self == .scan || self == .monitor
   }
   func operation(_ route: CanRoute) -> String {
     if self == .listen && route == .hs11 { return "listen" }
@@ -58,6 +60,9 @@ enum AdapterAction: String, CaseIterable {
     case .listen:
       return
         "Request listen-only mode for four seconds. No diagnostic requests. Electrical silence is unverified."
+    case .identify:
+      return
+        "Search both CAN buses for a VIN (22 F1 90) with ISO-TP flow control. Stop at the first VIN and select the profile on a clean L322 match. No fault queries."
     case .survey:
       return
         "Check VIN (22 F1 90) at each candidate address. Read faults (19 02 AF) only after a matching VIN. Includes ISO-TP flow control."
@@ -86,6 +91,15 @@ enum AdapterAction: String, CaseIterable {
     if self == .timeline {
       return (serial ? "USB serial · " : "Direct USB · ") + detail
         + " Isolated bench only. HS 500 kbit/s on pins 6/14, MS 125 kbit/s on pins 3/11. This may start the firmware. Simultaneous reception and electrical silence are unverified. Close other tools. Logs can contain private vehicle data."
+    }
+    if self == .identify {
+      let steps = vinSearchRoutes().map { r in
+        (r.source.hasPrefix("ms0 ") ? "MS " : "HS ") + r.requestId
+      }
+      let order = [steps.prefix(5), steps.dropFirst(5)].map { $0.joined(separator: "  ·  ") }
+      return (serial ? "USB serial" : "Direct USB") + " · " + detail
+        + "\n\n11-bit   " + order[0] + "\n29-bit   " + order[1]
+        + "\n\nIsolated bench only. HS 500 kbit/s on 6/14 and MS 125 kbit/s on 3/11. This may start the firmware, wake modules and replace the open session. Logs can contain the VIN. Close other tools. Hardware and routes are unverified."
     }
     if self == .survey {
       let candidates = surveyRoutes(year: year)
@@ -200,7 +214,7 @@ struct BoardReview: Identifiable {
     guard let sdd, !busy, !importing, unsavedLog == nil, !monitorMismatch else { return nil }
     let key: UInt32
     if let requestID {
-      guard let request, request.id == requestID, !request.shared, !request.survey,
+      guard let request, request.id == requestID, !request.shared, !request.survey, !request.vinSearch,
         requestedCapture == nil, let m = request.measurement, m.year == profile.year,
         m.engine == profile.engine
       else { return nil }
@@ -248,6 +262,7 @@ struct BoardReview: Identifiable {
     activeHeater?.stop()
     stopping = true
   }
+  private(set) var surveyAction = AdapterAction.survey
   @Published var activeSurvey: SurveyControl?
   @Published var surveyStep = 0
   @Published var stopping = false
@@ -298,7 +313,8 @@ struct BoardReview: Identifiable {
       }
       sharedBoardSummary = nil
       requestedCapture =
-        next?.survey == false && next?.board == false && next?.measurement == nil && originalLog != nil
+        next?.survey == false && next?.board == false && next?.vinSearch == false
+          && next?.measurement == nil && originalLog != nil
         ? captureRevision : nil
     }
     if next != request { request = next }
@@ -316,7 +332,7 @@ struct BoardReview: Identifiable {
   func boardRequestCurrent(_ id: UInt64, serial: Bool) -> Bool {
     refreshRequest()
     guard let r = request else { return false }
-    return r.id == id && r.board && !r.shared && !r.survey && r.measurement == nil
+    return r.id == id && r.board && !r.shared && !r.survey && !r.vinSearch && r.measurement == nil
       && requestedCapture == nil && serial == transportSerial && !busy && !adapterActive
   }
   func prepareBoard(_ id: UInt64) async -> BoardReview? {
@@ -371,7 +387,11 @@ struct BoardReview: Identifiable {
     }
     refreshRequest()
   }
+  private func clearSearchVIN() {
+    if let capture, capture.vinSearch != nil, capture.vins.contains(vin) { vin = "" }
+  }
   func discardCapture() {
+    clearSearchVIN()
     if let request, requestedCapture != nil { decline(request.id) }
     originalLog = nil
     example = false
@@ -515,11 +535,15 @@ struct BoardReview: Identifiable {
         year: m.year, engine: m.engine, key: m.option.key, serial: m.serial, confirmed: true,
         control: c)
     },
+    runIdentification: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
+      serial, control in
+      vehicleSearch(serial: serial, confirmed: true, control: control)
+    },
     runSurvey: @escaping SurveyRunner = { year, engine, serial, control in
       surveyCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     }
   ) {
-    guard !busy && (!action.replacesSession || unsavedLog == nil) else { return }
+    guard !busy && !adapterActive && (!action.replacesSession || unsavedLog == nil) else { return }
     if let measurement {
       guard action == .monitor, requestID == measurement.requestID, serial == measurement.serial,
         stillCurrent(measurement)
@@ -543,7 +567,8 @@ struct BoardReview: Identifiable {
     if let requestID {
       refreshRequest()
       guard let request, request.id == requestID, !request.shared, requestedCapture == nil,
-        (request.survey && action == .survey && !surveyRoutes(year: profile.year).isEmpty)
+        (request.vinSearch && action == .identify)
+          || (request.survey && action == .survey && !surveyRoutes(year: profile.year).isEmpty)
           || (request.measurement != nil && action == .monitor
             && measurement.map(stillCurrent) == true)
       else {
@@ -555,7 +580,7 @@ struct BoardReview: Identifiable {
     busy = true
     let year = profile.year
     let engine = profile.engine
-    let survey = action == .survey ? SurveyControl() : nil
+    let survey = action.usesSurveyControl ? SurveyControl() : nil
     let recording = action == .monitor ? MonitorControl() : nil
     activeMeasurement = measurement?.option
     activeMonitor = recording
@@ -566,6 +591,7 @@ struct BoardReview: Identifiable {
     }
     let heater = action == .heater ? SurveyControl() : nil
     activeHeater = heater
+    if survey != nil { surveyAction = action }
     activeSurvey = survey
     surveyStep = 0
     stopping = false
@@ -614,6 +640,7 @@ struct BoardReview: Identifiable {
           return responses(result)
         }
         if let survey {
+          if action == .identify { return responses(runIdentification(serial, survey)) }
           let result = runSurvey(year, engine, serial, survey)
           return responses(result)
         }
@@ -628,9 +655,36 @@ struct BoardReview: Identifiable {
           pendingReadings.append(contentsOf: recording.drain())
           result.samples = pendingReadings
         }
-        adopt(result, rawMode: action == .listen, log: log)
-        sessionJournal = report
-        if recording != nil {
+        var savedLog = log
+        if action == .identify && stopping && result.scanOutcome?.operatorStop != true,
+          let frames = log.split(separator: "\n", maxSplits: 1).last, frames.first == "("
+        {
+          // Stop may arrive after USB cleanup while the reply is being decoded.
+          usb = "Incomplete session · Stopped by operator\n" + report
+          savedLog = annotateScan(log: String(frames), note: usb, operation: "identify", year: year)
+          result = inspectLog(log: savedLog, raw: false)
+        }
+        adopt(result, rawMode: action == .listen, log: savedLog)
+        sessionJournal = usb
+        if action == .identify {
+          // A log opened from disk must never change the selected profile.
+          if let matched = result.vinSearch?.profile, !stopping,
+            let number = result.vins.first, result.vins.count == 1
+          {
+            monitorKey = nil
+            profile = matched
+            vin = number
+          } else {
+            vin = ""
+            if sourceIndex.identity != nil {
+              sourceIndex.identity = nil
+              sourceIndex.warnings.append("VIN search unconfirmed")
+            }
+            if let requestID { decline(requestID) }
+            notice = "VIN search unconfirmed. The selected profile is unchanged. Check the adapter output."
+          }
+          page = .reader
+        } else if recording != nil {
           page = .signals
         } else if action == .survey || action == .uds || action == .scan || action.usesDS2 {
           page = .systems
@@ -644,6 +698,11 @@ struct BoardReview: Identifiable {
           decline(requestID)
           notice = "No new data to share. Review USB devices for details."
         }
+        if action == .identify {
+          vin = ""
+          notice = "No VIN data. The previous session and selected profile are unchanged. Check USB devices."
+          page = .adapter
+        }
         if recording != nil { page = .adapter }
         usb += "\nNo data captured. The open session is unchanged."
       }
@@ -654,6 +713,7 @@ struct BoardReview: Identifiable {
     sourceText: String? = nil
   ) {
     if let request, requestedCapture != nil { decline(request.id) }
+    clearSearchVIN()
     originalLog = log ?? sourceText
     sourceIndex = SourceIndex(result)
     sessionJournal = result.scanOutcome == nil ? "" : result.events.first ?? ""

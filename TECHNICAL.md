@@ -151,6 +151,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | --- | --- | --- |
 | Record both CAN buses | Request listen-only on 0501 and 1501 together, wildcard filters for each width. No diagnostic transmission or flow control. | Up to 15, 60 or 180 seconds in separate 90,000-frame clips |
 | Record CAN traffic | Channel 0501 or 1501, listen flag and wildcard pass filter. Electrical silence unverified. | Four seconds, up to 50,000 nonempty classic data frames of the selected width |
+| Identify vehicle by VIN | Up to ten physical 22 F1 90 reads with ISO-TP flow control | First VIN candidate, no fault request |
 | Discover UDS responders | Fixed physical addresses, 22 F1 90 and conditional 19 02 AF with host ISO-TP flow control | VIN candidate and status-filtered fault records on the chosen bus |
 | Scan both CAN buses | Year-specific HS then MS candidates with per-target VIN and gated fault reads | One log and an adapter journal, including incomplete operations |
 | Record SDD measurement | One candidate route, VIN check and a selected 22 read | Up to 30 replies and all eligible fields in that identifier |
@@ -218,6 +219,29 @@ This is an isolated bench experiment. The design combines [UDS ReadDataByIdentif
 | 2010–12 5.0 V8 | 31 | 50 | 8 |
 
 With `RR_SDD_TEST_INDEX` pointing to the private verified cache, run `cargo test --locked --lib measurement -- --ignored --nocapture` on the build Mac. Across the individual years, the software peer exercised 589 profile and route choices, 17,670 polls and 27,030 synthetic samples. It compares all reopened sample times, labels, sources and values with the stream. Unit tests omit the poll delay. [The synthetic log](tests/fixtures/measurement.log) is an offline regression fixture.
+
+### VIN search
+
+**Isolated bench only.** The [SDD search description](https://github.com/Oleg-mk/jlr-scanner/blob/a751a2d438af193c726f319b2630f07dabae486c/docs/adr/ADR-0049-a-car-that-names-itself.md) and its [address list](https://github.com/Oleg-mk/jlr-scanner/blob/a751a2d438af193c726f319b2630f07dabae486c/fixtures/knowledge/documented/car_number_addresses.json) describe a search across multiple vehicle programmes. The module names are hints. They cannot establish fitment or identify the responding ECU on an L322.
+
+| Step | Bus | Candidate | Request | Reply |
+| --- | --- | --- | --- | --- |
+| 1 | HS | PBM | 7B4 | 7BC |
+| 2 | HS | PBM | 756 | 75E |
+| 3 | HS | BCM | 726 | 72E |
+| 4 | MS | BCM | 726 | 72E |
+| 5 | HS | PCM | 7E0 | 7E8 |
+| 6 | HS | PBM | 18DA2AF1 | 18DAF12A |
+| 7 | MS | BCM | 18DA52F1 | 18DAF152 |
+| 8 | HS | PCM | 18DA10F1 | 18DAF110 |
+| 9 | MS | ACM | 18DA80F1 | 18DAF180 |
+| 10 | MS | GWM | 18DAD8F1 | 18DAF1D8 |
+
+The reader closes the channel before changing bus or identifier width. It filters for one reply ID at a time and sends only UDS 22 F1 90 and required ISO-TP flow control. Silence for 1.1 seconds or 7F 22 31 advances the search. A first pending 7F 22 78 starts a five-second deadline. Other refusals, malformed replies, an unanswered pending reply, unexpected traffic, power or cleanup errors and operator cancellation stop the search. A first positive reply ends the search even if the VIN is unrecognized.
+
+Only an uninterrupted new search can select a profile. The catalogue must match the 17 characters and the expected addressing group (2005–09 extended or 2010–12 standard). There is no 2002–04 legacy fallback. Reopened logs retain the previous profile. An advisory `identify` header, matching count of silent windows, ordered refusal and pending records and one final VIN response are needed for a candidate. This cannot authenticate a file or prove vehicle identity. Fault surveys still require their own operator review and a VIN from each target.
+
+The [software peer](src/wire/tests/vin_tests.rs) tests request order and interruptions. To compare the 60 reference records, download the pinned address list above and run `RR_VIN_ROUTES=/path/to/car_number_addresses.json cargo test --locked --test reader vin_search_manifest -- --ignored`. No physical VIN exchange has been validated.
 
 ### Two-bus survey
 

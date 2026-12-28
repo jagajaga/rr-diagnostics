@@ -31,22 +31,11 @@ impl Bus {
             .join(", ")
     }
     fn targets(self) -> Vec<Target> {
-        // Candidate VIN responders from the published SDD search order.
-        match self {
-            Self::Hs11 => vec![
-                Target(0x7b4, 0x7bc),
-                Target(0x756, 0x75e),
-                Target(0x726, 0x72e),
-                Target(0x7e0, 0x7e8),
-            ],
-            Self::Ms11 => vec![Target(0x726, 0x72e)],
-            Self::Hs29 => vec![Target::fixed(0x2a), Target::fixed(0x10)],
-            Self::Ms29 => vec![
-                Target::fixed(0x52),
-                Target::fixed(0x80),
-                Target::fixed(0xd8),
-            ],
-        }
+        super::vin::SEARCH
+            .iter()
+            .filter(|r| r.bus == self)
+            .map(|r| r.target)
+            .collect()
     }
     pub(super) fn filter(self, target: Option<Target>) -> Vec<u8> {
         let mut bytes = vec![0; 4];

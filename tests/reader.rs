@@ -1133,3 +1133,98 @@ fn archive_groups_by_source_and_requires_both_rechecks() {
         "only_after"
     );
 }
+
+#[test]
+fn vin_search_requires_consistent_complete_evidence() {
+    let log = include_str!("fixtures/identify.log");
+    let a = analyze(log.into());
+    let p = vehicle_match(log.into()).unwrap();
+    assert_eq!((p.year, p.engine.as_str(), p.dpf), (2008, "3.6 TDV8", true));
+    let report = summary(&a);
+    assert_eq!(report["vin_search"]["step"], 8);
+    assert_eq!(report["vin_search"]["source"], "hs0 18DAF110");
+    assert_eq!(report["profile_candidates"][0]["year"], 2008);
+    assert!(a.faults.is_empty());
+    assert!(inspect_log(log.into(), true).vin_search.is_none());
+    let bare = log.split_once('\n').unwrap().1;
+    assert!(vehicle_match(bare.into()).is_none());
+    let annotated = annotate_scan(
+        bare.into(),
+        format!("6 received frames\n{}", "No response in window\n".repeat(5)),
+        "identify".into(),
+        2005,
+    );
+    assert_eq!(vehicle_match(annotated).unwrap().year, 2008);
+    for bad in [
+        log.replace("7BC", "123"),
+        log.replace("7BC", "75E").replace("ms0 72E", "hs0 7BC"),
+        log.replace("2231", "2222"),
+        log.replace("2231", "2278"),
+        log.replace("hs0 18DAF110#037F2278", "ms0 18DAF152#037F2278"),
+        log.replace("hs0 18DAF110", "hs0 7E8"),
+        log.replace("373338", "373341"),
+        log.replace("53414C", "534149"),
+        log.replace("2.550", "NaN"),
+        log.replace("windows\":5", "windows\":6"),
+        log.replace("incomplete\":false", "incomplete\":true"),
+        log.replace("uncertain\":false", "uncertain\":true"),
+        log.lines().take(6).collect::<Vec<_>>().join("\n"),
+        format!("{log}(3.0) hs0 18DAF110#035902FF\n"),
+        format!("{log}{bare}"),
+        format!("{log}{}", "\n".repeat(65536)),
+    ] {
+        let a = analyze(bad.clone());
+        assert!(vehicle_match(bad.clone()).is_none(), "{bad}");
+        assert!(a.vin_search.as_ref().unwrap().profile.is_none());
+        assert_eq!(summary(&a)["profile_candidates"], serde_json::json!([]));
+    }
+}
+
+// External evidence is intentionally kept out of the shipped application.
+#[test]
+#[ignore = "set RR_VIN_ROUTES to the pinned jlr-scanner car_number_addresses.json"]
+fn vin_search_manifest() {
+    let path = std::env::var("RR_VIN_ROUTES").unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let rows = file["records"].as_array().unwrap();
+    let routes = vin_search_routes();
+    assert_eq!(routes.len(), 10);
+    assert_eq!(rows.len(), routes.len() * 6);
+    for (i, (r, g)) in routes.iter().zip(rows.chunks_exact(6)).enumerate() {
+        let prefix = format!("car-number-{:02}-{}.", i + 1, r.module.to_lowercase());
+        for item in g {
+            assert!(item["id"].as_str().unwrap().starts_with(&prefix));
+        }
+        for item in &g[..5] {
+            assert_eq!(item["entity"]["id"], r.module);
+        }
+        assert_eq!(g[5]["entity"]["id"], "DID-0xF190");
+        let address = &g[0]["value"];
+        let request = u32::from_str_radix(&r.request_id, 16).unwrap();
+        let (bus, id) = r.source.split_once(' ').unwrap();
+        assert_eq!(address["request_id"], request);
+        assert_eq!(address["response_id"], u32::from_str_radix(id, 16).unwrap());
+        assert_eq!(
+            address["can_id_format"],
+            if request > 0x7ff {
+                "extended29_bit"
+            } else {
+                "standard11_bit"
+            }
+        );
+        let name = match bus {
+            "hs0" => "CAN_HS",
+            "ms0" => "CAN_MS",
+            _ => panic!("unknown bus"),
+        };
+        assert_eq!(g[1]["value"]["logical_name"], name);
+        assert_eq!(g[2]["value"]["value"], name);
+        assert_eq!(g[3]["value"]["name"], "ISO14229");
+        assert_eq!(
+            g[4]["value"]["name"],
+            "uds.service22.read_data_by_identifier.read_only"
+        );
+        assert_eq!(g[4]["value"]["supported"], true);
+        assert_eq!(g[5]["value"]["identifier"], "0xF190");
+    }
+}

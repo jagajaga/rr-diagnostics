@@ -20,8 +20,17 @@ use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 use std::collections::{BTreeSet, HashMap};
 pub use uds::{FreezeFrame, UdsSource};
 
+#[derive(uniffi::Record, serde::Serialize, Debug)]
+pub struct VinSearchEvidence {
+    pub profile: Option<crate::Profile>,
+    pub step: Option<u8>,
+    pub source: Option<String>,
+    pub reason: String,
+}
+
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub vin_search: Option<VinSearchEvidence>,
     pub snapshot_coverage: Vec<SnapshotCoverage>,
     pub module_parts: Vec<ModulePart>,
     pub freeze_frames: Vec<FreezeFrame>,
@@ -379,11 +388,12 @@ impl ScanOutcome {
         let survey = self.operation == "survey";
         let uds = matches!(
             self.operation.as_str(),
-            "uds" | "measurement" | "snapshot" | "parts" | "archive"
+            "identify" | "uds" | "measurement" | "snapshot" | "parts" | "archive"
         );
         if !matches!(
             self.operation.as_str(),
             "survey"
+                | "identify"
                 | "uds"
                 | "obd"
                 | "scan"
@@ -666,6 +676,38 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     out.damaged += pending.len() as u32;
     out.responders = sources.into_iter().collect();
     if !raw {
+        if out
+            .scan_outcome
+            .as_ref()
+            .is_some_and(|s| s.operation == "identify")
+        {
+            let result = if log.len() > 65536 {
+                Err("Oversized identification log")
+            } else {
+                crate::wire::match_search(&out)
+            };
+            let evidence = match result {
+                Ok((p, i)) => VinSearchEvidence {
+                    step: Some((i + 1) as u8),
+                    source: out.packets.last().map(|p| p.source.clone()),
+                    reason: format!(
+                        "Step {} · {} {} candidate · no fault requests",
+                        i + 1,
+                        p.year,
+                        p.engine
+                    ),
+                    profile: Some(p),
+                },
+                Err(message) => VinSearchEvidence {
+                    step: None,
+                    source: None,
+                    profile: None,
+                    reason: format!("No automatic profile · {message}"),
+                },
+            };
+            out.events.push(format!("VIN search · {}", evidence.reason));
+            out.vin_search = Some(evidence);
+        }
         parts::mark_conflicts(&mut out);
         out.uds_sources = uds::summarize(&out);
         archive::summarize(&mut out);

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[derive(Default, uniffi::Object)]
 pub struct SurveyControl {
     stopped: AtomicBool,
-    step: AtomicU32,
+    pub(super) step: AtomicU32,
 }
 #[uniffi::export]
 impl SurveyControl {

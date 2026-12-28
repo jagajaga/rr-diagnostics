@@ -138,6 +138,9 @@ impl Diagnostics {
         }
         if recorded {
             let a = view.capture.as_ref().ok_or("No operator-selected log")?;
+            if a.vin_search.is_some() {
+                return Err("VIN searches contain no recorded measurements".into());
+            }
             if !a.vins.is_empty()
                 && (a.vins.len() != 1
                     || !identify(a.vins[0].clone())
@@ -150,6 +153,9 @@ impl Diagnostics {
     }
     fn report(&self, a: &Analysis) -> serde_json::Value {
         let mut result = summary(a);
+        if a.vin_search.is_some() {
+            return result;
+        }
         if let Some(db) = &self.sdd {
             if !a.truncated
                 && a.damaged == 0
@@ -491,7 +497,7 @@ impl Diagnostics {
         })
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current) or to review a fresh isolated two-bus test (survey). With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), or a two-bus fault scan (survey). Identify and survey are separate isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {

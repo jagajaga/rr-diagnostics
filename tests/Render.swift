@@ -3,6 +3,10 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.contains("--identify") {
+      try testRelay(identifyOnly: true)
+      return
+    }
     if CommandLine.arguments.contains("--board") {
       try testRelay(boardOnly: true)
       return
@@ -21,6 +25,7 @@ import SwiftUI
     try testSnapshots()
     try testConnection()
     try testRelay(boardOnly: true)
+    try testRelay(identifyOnly: true)
     try testRelay()
     let ccf = readConfiguration(path: "tests/fixtures/ccf.xml")
     precondition(ccf.error.isEmpty && ccf.year == 2008 && ccf.active == "IPC_SYSTEM")
@@ -370,7 +375,7 @@ import SwiftUI
           s.allowRequests(true, home: home)
           precondition(s.listening)
           s.request = RelayRequest(
-            id: 1, code: "41C59032", survey: true, board: false, measurement: nil, shared: false)
+            id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =

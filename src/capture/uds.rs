@@ -52,7 +52,8 @@ pub(super) fn summarize(a: &Analysis) -> Vec<UdsSource> {
             _ => {}
         }
     }
-    if let [vin] = a.vins.as_slice()
+    if !a.vin_search.as_ref().is_some_and(|r| r.profile.is_none())
+        && let [vin] = a.vins.as_slice()
         && let Some(profile) = crate::identify(vin.clone())
     {
         for route in crate::survey_routes(profile.year) {

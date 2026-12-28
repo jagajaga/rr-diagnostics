@@ -32,13 +32,16 @@ impl Drop for Pending {
         let _ = self.socket.shutdown(Shutdown::Both);
     }
 }
-fn receive(mut socket: UnixStream, board: bool, expires: Instant) -> io::Result<Outcome> {
+fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Outcome> {
     socket.set_read_timeout(Some(REQUEST))?;
     let mut header = [0; 5];
     socket.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+    let board = kind == b'B';
     let valid = if board {
         header[0] == BOARD_REPLY && size == BOARD_BYTES
+    } else if kind == b'V' {
+        matches!(header[0], 0 | 2) && (1..=65536).contains(&size)
     } else {
         header[0] < BOARD_REPLY && (1..=LIMIT).contains(&size)
     };
@@ -59,7 +62,17 @@ fn receive(mut socket: UnixStream, board: bool, expires: Instant) -> io::Result<
         )
     } else {
         let log = String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid encoding"))?;
-        Payload::Capture(Arc::new(inspect_log(log, header[0] & 1 != 0)), header[0])
+        let data = inspect_log(log, header[0] & 1 != 0);
+        if kind == b'V'
+            && data
+                .vin_search
+                .as_ref()
+                .and_then(|v| v.profile.as_ref())
+                .is_none()
+        {
+            return Err(io::Error::other("Expected VIN search log"));
+        }
+        Payload::Capture(Arc::new(data), header[0])
     };
     Ok(Outcome::Ready(payload, Instant::now() + GRANT))
 }
@@ -89,7 +102,7 @@ impl Pending {
         let result = outcome.clone();
         let expires = Instant::now() + REQUEST;
         std::thread::Builder::new().spawn(move || {
-            let value = receive(reader, kind == b'B', expires).unwrap_or(Outcome::Closed);
+            let value = receive(reader, kind, expires).unwrap_or(Outcome::Closed);
             *result.lock().unwrap() = value;
         })?;
         Ok(Self {
@@ -162,13 +175,14 @@ impl AppClient {
         let kind = match action.as_str() {
             "measurement" if selection.is_some() => b'M',
             "current" => b'C',
+            "identify" => b'V',
             "survey" => b'S',
             "board" => b'B',
             "release" => {
                 *current = None;
                 return Ok(json!({"state":"idle"}).to_string());
             }
-            _ => return Err("Expected current, survey, board or release".into()),
+            _ => return Err("Expected current, identify, survey, board or release".into()),
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"

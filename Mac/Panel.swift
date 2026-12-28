@@ -70,6 +70,12 @@ struct Desk: View {
             Button(s.stopping ? "Stopping…" : "Read · Stop") { s.stopRead() }
               .disabled(s.stopping)
           }
+          if s.activeSurvey != nil && s.page != .adapter
+            && !(s.page == .assistant && s.request.map { s.runningRequest($0.id) } == true)
+          {
+            Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }
+              .disabled(s.stopping)
+          }
           if s.activeTimeline != nil && s.page != .adapter {
             Button("Recording · Stop") { s.stopTimeline() }.disabled(s.stopping)
           }
@@ -91,8 +97,8 @@ struct Desk: View {
           case .systems:
             SystemsView(
               s: s,
-              openAdapter: {
-                action = .survey
+              openAdapter: { operation in
+                action = operation
                 s.page = .adapter
               })
           case .signals: TelemetryView(s: s)
@@ -221,11 +227,16 @@ struct Desk: View {
               : "Incomplete clip. Verify the session report."
           ).foregroundStyle(amber)
         }
+        if let search = a.vinSearch {
+          Text("VIN search · " + search.reason)
+            .foregroundStyle(s.sourceIndex.identity == nil ? amber : mint)
+            .fixedSize(horizontal: false, vertical: true)
+        }
         if !a.vins.isEmpty {
           ForEach(a.vins.prefix(2), id: \.self) { vin in
             HStack {
               Text(vin).font(.body.monospaced()).textSelection(.enabled)
-              if let p = identify(vin: vin) {
+              if a.vinSearch == nil, let p = identify(vin: vin) {
                 Text("Candidate · \(String(p.year)) \(p.engine)").foregroundStyle(mint)
               }
             }
@@ -528,6 +539,20 @@ struct Desk: View {
         } else if action == .pin8 {
           Text("An acknowledgement cannot verify the wiring, parity or I-bus access.")
             .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        } else if action == .identify {
+          HStack {
+            Text("No year or engine selection needed").font(.headline)
+            Spacer()
+            if s.activeSurvey != nil && s.surveyAction == action {
+              Text("\(s.surveyStep) of \(vinSearchRoutes().count)").monospacedDigit()
+              Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }
+                .disabled(s.stopping)
+            } else {
+              Text("11-bit → 29-bit").tagText()
+            }
+          }
+          Text("Isolated bench only · HS on 6/14 and MS on 3/11 · Logs can contain the VIN.")
+            .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
         } else if action == .survey {
           if targets.isEmpty {
             Text("Two-bus scan available for 2007–12 only.").foregroundStyle(amber)
@@ -540,7 +565,7 @@ struct Desk: View {
               Text("HS  \(hs)").tagText()
               Text("MS  \(targets.count - hs)").tagText()
               Spacer()
-              if s.activeSurvey != nil {
+              if s.activeSurvey != nil && s.surveyAction == action {
                 Text("\(s.surveyStep) of \(targets.count)").monospacedDigit()
                 Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }.disabled(
                   s.stopping)
@@ -557,8 +582,13 @@ struct Desk: View {
         if s.activeHeater != nil {
           Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopHeater() }.disabled(
             s.stopping)
-        } else if s.activeSurvey != nil && action != .survey {
-          Button("Stop scan after request") { s.stopSurvey() }.disabled(s.stopping)
+        } else if s.activeSurvey != nil && s.surveyAction != action {
+          HStack {
+            Text(s.surveyAction.label)
+            Spacer()
+            Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }
+              .disabled(s.stopping)
+          }
         }
         if s.unsavedLog != nil {
           Button("View and save capture") { s.page = .reader }

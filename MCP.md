@@ -30,6 +30,8 @@ USB access is optional and persists in the client settings. It works while RR Di
 4. Wait for `coverage.app_session.state` to become `ready` with the same code. Use `diagnose_session` and the detail tools below. The synthetic flag reflects the app's example marker. A file without that marker may still contain simulated data.
 5. Choose **Revoke**, turn off the listener or call `request_session` with action `release`. A request expires after five minutes. Sharing expires after 15 minutes. Replacing or discarding a capture closes its grant. Revocation prevents new reads through that helper. It cannot retract data already delivered or stop an in-flight response.
 
+With `--app`, use `request_session` with `{"action":"identify"}` for a [VIN-only search](TECHNICAL.md#vin-search) on isolated test buses. Compare the code, review all destinations on the Mac and approve the search. The new recording includes the VIN. A second approval lets the requesting client read that result. A failed, cancelled or incomplete identification closes the request without sharing the recording. A previous capture cannot satisfy it. When the matching request reaches `ready`, check `diagnose_session.vin_search` for the step, reply source, candidate profile and reason. Compare the VIN to the vehicle and release the grant. Zero fault records are expected because this search never requests fault codes.
+
 A `survey` request asks the operator to review the experimental two-bus test on an isolated bench. The operator chooses model, engine and transport in the app and confirms the displayed addresses. This can wake devices. Review any new recording in **Session** before separately approving sharing. A cancelled test can have partial results. A failed scan with no data never supplies the older log. The helper accepts no bus selection, address, path or diagnostic bytes from the requesting client.
 
 **File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
@@ -154,7 +156,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, survey, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | read_events | offset to a page of interpreted records, potentially including VINs |

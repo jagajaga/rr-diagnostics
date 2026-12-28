@@ -9,6 +9,7 @@ RR_DIAGNOSTICS_SCREENSHOTS="$PWD/out" "$app/Contents/MacOS/RRDiagnostics" --veri
 for screen in Systems "Fault codes"; do
   RR_SCREEN="$screen" RR_SURVEY_FIXTURE="$PWD/tests/survey.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
+RR_IDENTIFY_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CODEX_VIEW=1 RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_ARCHIVE_FIXTURE="$PWD/tests/fixtures/archive.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -18,7 +19,7 @@ RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics"
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-for operation in pin8 parking heater timeline; do
+for operation in identify pin8 parking heater timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package

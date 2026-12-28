@@ -74,7 +74,7 @@ func testConnection() throws {
   print("Settings merge, remove, invalid settings and MCP checks passed")
 }
 
-@MainActor func testRelay(boardOnly: Bool = false) throws {
+@MainActor func testRelay(boardOnly: Bool = false, identifyOnly: Bool = false) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
   let root = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
@@ -157,6 +157,7 @@ func testConnection() throws {
     let r = s.request!
     precondition(reply["code"] as? String == r.code && r.survey == (action == "survey"))
     precondition(r.board == (action == "board") && !s.busy && !s.adapterActive)
+    precondition(r.vinSearch == (action == "identify"))
     return r.id
   }
   _ = rpc(
@@ -175,6 +176,130 @@ func testConnection() throws {
   _ = call("request_session", ["action": "write"], reject: true)
   let fixture = try String(contentsOfFile: "tests/sample.log", encoding: .utf8)
   let survey = try String(contentsOfFile: "tests/survey.log", encoding: .utf8)
+  func finish() {
+    let until = Date().addingTimeInterval(5)
+    while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    precondition(!s.busy)
+  }
+  if identifyOnly {
+    let action = AdapterAction.identify
+    precondition(action.usesCAN && action.usesSurveyControl && !action.selectable)
+    precondition(action.replacesSession && action.rawValue == "identify")
+    let warning = action.warning(.hs29, serial: true)
+    for term in ["6/14", "3/11", "11-bit", "29-bit", "USB serial", "22 F1 90", "No fault queries"] {
+      precondition(warning.contains(term))
+    }
+    precondition(!warning.contains("19 02") && vinSearchRoutes().count == 10)
+    for r in vinSearchRoutes() { precondition(warning.contains(r.requestId)) }
+    precondition(
+      vehicleSearch(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
+    let stop = SurveyControl()
+    stop.stop()
+    precondition(vehicleSearch(serial: true, confirmed: true, control: stop).log.isEmpty)
+    let reply = survey.split(separator: "\n").prefix(3).joined(separator: "\n") + "\n"
+    let note = "Board 5 · status 1 · firmware 1.1.16.0 · 3 received frames\n"
+      + String(repeating: "No response in window\n", count: 7)
+    let saved = annotateScan(log: reply, note: note, operation: "identify", year: 2005)
+    let manual = s.options.first { $0.year == 2005 }!
+    s.choose(manual)
+    s.adopt(analyze(log: saved), rawMode: false, synthetic: true, sourceText: saved)
+    precondition(s.profile == manual && s.vin.isEmpty && vehicleMatch(log: saved)?.year == 2008)
+    let original = s.captureRevision
+    _ = call("request_session", ["action": "identify", "serial": true], reject: true)
+    let stale = ask("identify")
+    precondition(!s.canShare && s.requestedCapture == nil)
+    s.share(stale, revision: original)
+    precondition(!s.notice.isEmpty && s.request?.shared == false)
+    s.notice = ""
+    s.choose(s.options.first { $0.year == 2008 }!)
+    s.runAdapter(.survey, route: .hs11, serial: false, requestID: stale,
+      runSurvey: { _, _, _, _ in fatalError("VIN request must never authorize a survey") })
+    precondition(!s.busy && !s.notice.isEmpty)
+    s.choose(manual)
+    s.notice = ""
+    _ = call("request_session", ["action": "release"])
+    waitFor("idle")
+    s.runAdapter(action, route: .hs11, serial: false, requestID: stale,
+      runIdentification: { _, _ in fatalError("Expired request") })
+    precondition(!s.busy && !s.notice.isEmpty)
+    s.notice = ""
+    let empty = ask("identify")
+    s.runAdapter(action, route: .hs11, serial: false, requestID: empty,
+      runIdentification: { _, _ in VehicleCapture(note: "No adapter", log: "") })
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.captureRevision == original && s.profile == manual)
+    precondition(!s.notice.isEmpty && s.unsavedLog == nil)
+    s.notice = ""
+    s.runAdapter(action, route: .hs11, serial: false,
+      runIdentification: { _, _ in
+        VehicleCapture(note: note + " Cleanup incomplete", log: reply)
+      })
+    finish()
+    precondition(!s.notice.isEmpty && s.profile == manual && s.sourceIndex.identity == nil)
+    precondition(s.captureWarning != nil && s.vin.isEmpty)
+    precondition(s.sourceIndex.warnings.filter { $0 == "VIN search unconfirmed" }.count == 1)
+    let blocked = ask("identify")
+    s.runAdapter(action, route: .hs11, serial: false, requestID: blocked,
+      runIdentification: { _, _ in fatalError("Unsaved session must be protected") })
+    precondition(!s.busy && !s.canShare)
+    s.decline(blocked)
+    waitFor("closed")
+    s.discardCapture()
+    s.notice = ""
+    let cancelled = ask("identify")
+    s.runAdapter(action, route: .hs11, serial: false, requestID: cancelled,
+      runIdentification: { _, _ in
+        VehicleCapture(note: note, log: reply)  // Stop raced with a completed read.
+      })
+    precondition(s.activeSurvey != nil && s.surveyAction == .identify && s.runningRequest(cancelled))
+    _ = call("request_session", ["action": "release"])
+    waitFor("idle")
+    precondition(s.stopping)
+    finish()
+    precondition(s.profile == manual && s.vin.isEmpty && !s.canShare && s.unsavedLog != nil)
+    precondition(s.capture?.scanOutcome?.operatorStop == true)
+    precondition(vehicleMatch(log: s.unsavedLog!) == nil)
+    s.discardCapture()
+    s.notice = ""
+    let interrupted = ask("identify")
+    s.runAdapter(action, route: .hs11, serial: false, requestID: interrupted,
+      runIdentification: { _, _ in VehicleCapture(note: note + " Cleanup uncertain", log: reply) })
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.profile == manual && s.vin.isEmpty)
+    s.discardCapture()
+    s.notice = ""
+    let fresh = ask("identify")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: fresh,
+      runIdentification: { serial, _ in
+        precondition(serial)
+        return VehicleCapture(note: note, log: reply)
+      })
+    finish()
+    precondition(s.canShare && s.page == .reader && s.captureRevision != original)
+    precondition(s.activeSurvey == nil && !s.adapterActive && s.notice.isEmpty)
+    precondition(s.profile.year == 2008 && s.profile.engine == "3.6 TDV8" && s.vehicleMatches)
+    precondition(s.vin == "SALLMAM738A123456" && s.capture?.faults.isEmpty == true)
+    precondition(s.capture?.scanOutcome?.operation == "identify" && s.unsavedLog == saved)
+    precondition(s.capture?.vinSearch?.step == 8 && s.capture?.vinSearch?.source == "hs0 18DAF110")
+    waitFor("waiting")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    s.share(fresh, revision: original)
+    waitFor("waiting")
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    let result = call("diagnose_session")
+    precondition((result["scan_outcome"] as? Object)?["operation"] as? String == "identify")
+    precondition((result["app_session"] as? Object)?["action"] as? String == "identify")
+    precondition(result["fault_count"] as? Int == 0)
+    s.decline(fresh)
+    waitFor("closed")
+    s.discardCapture()
+    precondition(s.vin.isEmpty && !s.vehicleMatches && s.sourceIndex.identity == nil)
+    print("VIN · Mac and MCP approval, automatic profile, cancellation and log isolation passed")
+    return
+  }
   if boardOnly {
     let prompt = Connection(client: .persist, helper: bundled, args: ["--app", "--usb"]).usbPrompt
     for term in ["reference_layout_only", "vehicle end", "action board", "coverage.app_session.board"] {
@@ -246,11 +371,6 @@ func testConnection() throws {
   precondition(call("diagnose_session")["raw_can"] as? Bool == true)
   _ = call("request_session", ["action": "release"])
   waitFor("idle")
-  func finish() {
-    let until = Date().addingTimeInterval(5)
-    while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-    precondition(!s.busy)
-  }
   let empty = ask("survey")
   precondition(!s.canShare)
   s.runAdapter(

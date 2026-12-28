@@ -12,6 +12,7 @@ pub use wire::{CandidateRoute, SurveyControl, survey_routes};
 pub use wire::{archive_capture, archive_review};
 pub use wire::{module_capture, module_review};
 pub use wire::{snapshot_capture, snapshot_review};
+pub use wire::{vehicle_match, vehicle_search, vin_search_routes};
 mod advice;
 pub use advice::*;
 mod capture;

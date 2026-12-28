@@ -136,7 +136,7 @@ import SwiftUI
         session.monitorKey = option.key
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
-            id: 1, code: "D45C2107", survey: false, board: false,
+            id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: option.key),
             shared: false)
           session.page = .assistant
@@ -214,25 +214,28 @@ import SwiftUI
       session.page = page
     }
     if ProcessInfo.processInfo.environment["RR_MCP_VIEW"] == "1" { session.page = .assistant }
-    var boardHome: URL?
+    var requestHome: URL?
     defer {
-      if let boardHome {
+      if let requestHome {
         session.allowRequests(false)
-        try? FileManager.default.removeItem(at: boardHome)
+        try? FileManager.default.removeItem(at: requestHome)
       }
     }
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" {
+    let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
+    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-      boardHome = home
+      requestHome = home
       session.allowRequests(true, home: home)
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: true, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: !search, vinSearch: search,
+        measurement: nil, shared: false)
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
-      print("USB · pending board review without a capture grant")
+      print(search ? "VIN · pending identification without a capture grant"
+                   : "USB · pending board review without a capture grant")
     }
     for width in [960, 1380] {
       let host = NSHostingView(

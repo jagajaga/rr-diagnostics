@@ -15,7 +15,10 @@ struct SourceIndex {
   init(_ a: Analysis? = nil) {
     guard let a else { return }
     if a.vins.count == 1 { identity = identify(vin: a.vins[0]) }
-    if a.vins.count > 1 {
+    if let search = a.vinSearch {
+      identity = search.profile
+      if identity == nil { warnings.append("VIN search unconfirmed") }
+    } else if a.vins.count > 1 {
       warnings.append("Multiple VINs")
     } else if !a.vins.isEmpty && identity == nil {
       warnings.append("Unrecognized VIN")
@@ -376,7 +379,7 @@ private struct ModulePartCard: View {
 
 struct SystemsView: View {
   @ObservedObject var s: Session
-  let openAdapter: () -> Void
+  let openAdapter: (AdapterAction) -> Void
   @State private var search = ""
   @State private var missing = false
   var body: some View {
@@ -496,6 +499,7 @@ struct SystemsView: View {
             } else if !s.vin.isEmpty {
               Text("Check VIN").foregroundStyle(amber)
             }
+            Button("Find VIN…") { openAdapter(.identify) }.disabled(s.busy)
           }
           Text(s.profile.network).foregroundStyle(.secondary)
         }.card()
@@ -503,7 +507,7 @@ struct SystemsView: View {
           HStack {
             Text("CAN survey").font(.title3.bold())
             Spacer()
-            if !routes.isEmpty { Button("Review scan…", action: openAdapter).disabled(s.busy) }
+            if !routes.isEmpty { Button("Review scan…") { openAdapter(.survey) }.disabled(s.busy) }
           }
           if !routes.isEmpty {
             Text("Candidate routes for this profile. Installed modules are unknown.")

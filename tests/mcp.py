@@ -565,7 +565,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"B", "current": b"C", "survey": b"S"}[action]
+        expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
         return peer
@@ -581,6 +581,52 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         initialize_board()
         rejected("request_session", action="board")
         wait_board("idle")
+
+    search = Path('tests/fixtures/identify.log')
+    evidence = search.read_bytes()
+    with subprocess.Popen([helper, "--capture", str(search)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        initialize_board()
+        rejected("request_session", action="identify")
+        report = json.loads(call("diagnose_session"))
+        assert report["vin_search"]["step"] == 8
+        assert report["profile_candidates"][0]["year"] == 2008
+        assert "sdd_candidates" not in report
+        partial = directory / "incomplete.log"
+        partial.write_bytes(evidence.replace(b'"incomplete":false', b'"incomplete":true'))
+    with subprocess.Popen([helper, "--capture", str(partial)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        initialize_board()
+        report = json.loads(call("diagnose_session"))
+        assert report["vin_search"]["profile"] is None and not report["profile_candidates"]
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        rejected("request_session", action="identify", address=0x7e0)
+        with ask_board("identify") as peer:
+            rejected("request_session", action="survey")
+            assert "No operator-selected log" in call("diagnose_session")
+            reply_board(peer, evidence, 0)
+            assert wait_board("ready", capture=True)["action"] == "identify"
+            result = json.loads(call("diagnose_session"))
+            assert result["vin_search"]["profile"]["engine"] == "3.6 TDV8"
+            assert result["vin_search"]["source"] == "hs0 18DAF110"
+            assert result["fault_count"] == 0 and result["scan_outcome"]["unanswered_windows"] == 5
+            release_board()
+            assert peer.recv(1) == b""
+            assert "No operator-selected log" in call("diagnose_session")
+        for flags, data in [
+            (0, fixture.read_bytes()), (1, evidence), (3, evidence), (0, partial.read_bytes()),
+            (0, evidence.replace(b"identify", b"survey")), (0, evidence + b"(3) hs0 18DAF110#035902FF\n"),
+        ]:
+            with ask_board("identify") as peer:
+                reply_board(peer, data, flags)
+                wait_board("closed")
+        with ask_board("identify") as peer:
+            # Oversized length alone must close the grant before reading a body.
+            peer.sendall(bytes([0]) + (65537).to_bytes(4, 'big'))
+            wait_board("closed")
+        print("VIN search grant, release and rejection of unrelated or incomplete logs passed")
 
     with launch_board_helper("--usb") as proc:
         initialize_board()
@@ -614,7 +660,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey"]:
+        for action in ["current", "survey", "identify"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

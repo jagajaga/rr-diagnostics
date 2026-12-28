@@ -174,7 +174,7 @@ private struct Approval: Identifiable {
   let id: UInt64
   let code: String
   let revision: UUID
-  let scan: Bool
+  let scan: AdapterAction?
   let profile: String
   let serial: Bool
   let detail: String
@@ -230,6 +230,8 @@ private struct AppRequests: View {
           Text(r.code).tagText(r.shared ? mint : amber)
           if r.board {
             Text(r.shared ? "Board result shared" : "Check adapter firmware").bold()
+          } else if r.vinSearch && !r.shared && !s.canShare {
+            Text("Identify vehicle by VIN").bold()
           } else {
             Text(
               r.shared
@@ -260,7 +262,7 @@ private struct AppRequests: View {
             Button("Inspect") { s.page = .reader }
             Button("Share snapshot…") {
               approval = Approval(
-                id: r.id, code: r.code, revision: s.captureRevision, scan: false, profile: s.title,
+                id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
                 serial: serial,
                 detail: "Share the full log for " + s.fileName
                   + " with this local client? It may contain VINs and private data. Your client may send results to a provider. Compare the code before approving."
@@ -287,7 +289,7 @@ private struct AppRequests: View {
               Spacer()
               Button("Review recording…") {
                 approval = Approval(
-                  id: r.id, code: r.code, revision: s.captureRevision, scan: false,
+                  id: r.id, code: r.code, revision: s.captureRevision, scan: nil,
                   profile: s.title, serial: review.serial,
                   detail: review.warning + "\nSharing requires a second approval.",
                   measurement: review)
@@ -303,34 +305,36 @@ private struct AppRequests: View {
               "Request for \(m.year) · \(m.engine) is unavailable. Check the selected profile, VIN, library and adapter activity."
             ).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
           }
-        } else if !r.survey {
+        } else if !r.survey && !r.vinSearch {
           Text("No capture was open. Decline, open a session and request it again.")
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
-            Text("Scanning · \(s.surveyStep) of \(surveyRoutes(year:s.profile.year).count)")
+            let count = r.vinSearch ? vinSearchRoutes().count : surveyRoutes(year: s.profile.year).count
+            Text("Scanning · \(s.surveyStep) of \(count)")
             Spacer()
             Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }.disabled(
               s.stopping)
           }
         } else if s.unsavedLog != nil {
           Button("Save or discard the current log in Session…") { s.page = .reader }
-        } else if surveyRoutes(year: s.profile.year).isEmpty {
+        } else if r.survey && surveyRoutes(year: s.profile.year).isEmpty {
           Text("No scan for this model year.").foregroundStyle(amber)
         } else {
+          let action: AdapterAction = r.vinSearch ? .identify : .survey
           HStack {
-            Text(s.title)
+            Text(r.vinSearch ? "VIN only · HS and MS" : s.title)
             Picker("Transport", selection: $serial) {
               Text("Direct USB").tag(false)
               Text("USB serial").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218)
             Spacer()
-            Button("Review scan…") {
+            Button(r.vinSearch ? "Review VIN search…" : "Review scan…") {
               approval = Approval(
-                id: r.id, code: r.code, revision: s.captureRevision, scan: true, profile: s.title,
+                id: r.id, code: r.code, revision: s.captureRevision, scan: action, profile: s.title,
                 serial: serial,
-                detail: s.title + " · "
-                  + AdapterAction.survey.warning(.hs29, serial: serial, year: s.profile.year))
+                detail: (r.vinSearch ? "" : s.title + " · ")
+                  + action.warning(.hs29, serial: serial, year: s.profile.year))
             }.disabled(s.busy)
           }
           Text("Isolated test buses only. Compare the code. Results need a second approval.")
@@ -347,18 +351,22 @@ private struct AppRequests: View {
       Alert(
         title: Text(
           (a.measurement != nil
-            ? "Record on test bus · " : a.scan ? "Start test scan · " : "Share snapshot · ")
+            ? "Record on test bus · "
+            : a.scan == .identify ? "Find VIN on test buses · "
+            : a.scan != nil ? "Start test scan · " : "Share snapshot · ")
             + a.code + "?"),
         message: Text(a.detail),
         primaryButton: .default(
-          Text(a.measurement != nil ? "Run on test bus" : a.scan ? "Start scan" : "Share")
+          Text(a.measurement != nil ? "Run on test bus"
+            : a.scan == .identify ? "Find VIN" : a.scan != nil ? "Start scan" : "Share")
         ) {
           if let checked = a.measurement {
             s.runAdapter(
               .monitor, route: .hs11, serial: checked.serial, requestID: a.id, measurement: checked)
-          } else if a.scan {
-            guard a.profile == s.title, a.revision == s.captureRevision else { return }
-            s.runAdapter(.survey, route: .hs29, serial: a.serial, requestID: a.id)
+          } else if let action = a.scan {
+            guard a.profile == s.title, a.revision == s.captureRevision, a.serial == serial,
+              s.request?.code == a.code else { return }
+            s.runAdapter(action, route: .hs29, serial: a.serial, requestID: a.id)
           } else {
             s.share(a.id, revision: a.revision)
           }

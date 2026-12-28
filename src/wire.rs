@@ -13,7 +13,10 @@ mod parts;
 pub use parts::{module_capture, module_review};
 mod snapshot;
 mod survey;
+mod vin;
 pub use snapshot::{snapshot_capture, snapshot_review};
+pub(crate) use vin::match_search;
+pub use vin::{vehicle_match, vehicle_search, vin_search_routes};
 pub(crate) mod timeline;
 pub(crate) use jlr::Bus;
 use std::fmt::Write;
@@ -35,6 +38,7 @@ pub(crate) trait Pipe {
 }
 pub(crate) enum Mode {
     Identify,
+    VinSearch(std::sync::Arc<SurveyControl>),
     CheckPin8,
     Timeline(Box<timeline::Recorder>),
     Parking(crate::gateway::Reference),
@@ -303,6 +307,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Archive(request, control) => self.read_archive(request, &control)?,
             Mode::Parts(request, control) => self.read_parts(request, &control)?,
             Mode::Snapshot(request, control) => self.snapshot(request, &control)?,
+            Mode::VinSearch(control) => self.find_vehicle(&control)?,
             Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,
             Mode::Identify | Mode::CheckPin8 => unreachable!(),
             Mode::Parking(reference) => self.parking(reference)?,
@@ -518,6 +523,7 @@ mod tests {
     mod pin8_tests;
     mod snapshot_tests;
     mod timeline_tests;
+    mod vin_tests;
     use super::*;
     use std::collections::VecDeque;
     fn hex(s: &str) -> Vec<u8> {

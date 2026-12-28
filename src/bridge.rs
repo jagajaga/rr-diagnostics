@@ -76,6 +76,7 @@ pub struct RelayRequest {
     pub code: String,
     pub survey: bool,
     pub board: bool,
+    pub vin_search: bool,
     pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
 }
@@ -113,7 +114,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' | b'B' => None,
+                b'C' | b'S' | b'B' | b'V' => None,
                 b'M' => match RelayMeasurement::decode(&self.header[5..]) {
                     Some(m) => Some(m),
                     None => return false,
@@ -129,6 +130,7 @@ impl Peer {
                 measurement,
                 survey: self.header[0] == b'S',
                 board: self.header[0] == b'B',
+                vin_search: self.header[0] == b'V',
                 shared: false,
             });
             self.deadline = Instant::now() + REQUEST;
@@ -267,6 +269,14 @@ impl AppRelay {
         if request.id != id || request.shared || request.board != (flags == BOARD_REPLY) {
             return false;
         }
+        if request.vin_search
+            && (flags & 1 != 0
+                || bytes.len() > 65536
+                || !std::str::from_utf8(&bytes)
+                    .is_ok_and(|log| crate::vehicle_match(log.to_owned()).is_some()))
+        {
+            return false;
+        }
         let peer = listener.peer.as_mut().unwrap();
         let Ok(mut writer) = peer.socket.try_clone() else {
             return false;
@@ -325,13 +335,43 @@ mod tests {
             let report = crate::BoardReport::decode(&payload).unwrap();
             relay.share_board(id, confirmed, std::sync::Arc::new(report))
         };
-        for header in [&b"C1234"[..], b"S1234", b"M1234\x07\xd8\0\0\0\x01\x07"] {
+        for header in [
+            &b"C1234"[..],
+            b"S1234",
+            b"V1234",
+            b"M1234\x07\xd8\0\0\0\x01\x07",
+        ] {
             let mut socket = open(header);
             let other = relay.poll().unwrap();
             assert!(!other.board && !send(other.id, true));
             relay.dismiss(other.id);
             assert_eq!(socket.read(&mut [0]).unwrap(), 0);
         }
+        let mut vin = open(b"V1234");
+        let req = relay.poll().unwrap();
+        assert!(req.vin_search && !req.survey && !req.board);
+        let log = include_str!("../tests/fixtures/identify.log");
+        for (confirm, raw, data) in [
+            (false, false, log.to_owned()),
+            (true, true, log.to_owned()),
+            (true, false, log.replace("identify", "survey")),
+            (
+                true,
+                false,
+                log.replace("incomplete\":false", "incomplete\":true"),
+            ),
+            (true, false, format!("{log}(3.0) hs0 18DAF110#035902FF\n")),
+            (true, false, "x".repeat(65537)),
+        ] {
+            assert!(!relay.share(req.id, confirm, raw, false, data));
+        }
+        assert!(relay.share(req.id, true, false, false, log.into()));
+        assert!(!relay.share(req.id, true, false, false, log.into()));
+        let mut result = vec![0; log.len() + 5];
+        vin.read_exact(&mut result).unwrap();
+        assert_eq!(result[0], 0);
+        assert_eq!(&result[5..], log.as_bytes());
+        relay.dismiss(req.id);
         let _extra = open(b"B1234extra");
         assert!(relay.poll().is_none());
         let mut declined = open(b"B1234");

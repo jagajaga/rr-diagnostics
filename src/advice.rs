@@ -89,7 +89,10 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         g.1 = g.1.min(r.value);
         g.2 = g.2.max(r.value)
     }
-    let profiles: Vec<_> = a.vins.iter().map(|v| identify(v.clone())).collect();
+    let profiles: Vec<_> = match &a.vin_search {
+        Some(evidence) => evidence.profile.iter().cloned().map(Some).collect(),
+        None => a.vins.iter().map(|v| identify(v.clone())).collect(),
+    };
     let mut next = BTreeSet::<String>::new();
     if a.sequence_gaps > 0 || a.damaged > 0 || a.skipped > 0 || a.truncated {
         next.insert("Review dropped, unsupported or truncated records and repeat collection before drawing conclusions.".into());
@@ -135,7 +138,9 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         }
         *by_source.entry(pkt.source.clone()).or_default() += 1;
     }
-    if a.faults.is_empty() {
+    if a.vin_search.is_some() {
+        next.insert("VIN search only. Compare the VIN to the vehicle. A fault survey needs a separate approval and a matching profile.".into());
+    } else if a.faults.is_empty() {
         next.insert("No supported DTC records found. Obtain a full module scan. This cannot exclude faults.".into());
     } else {
         next.insert("Confirm the responding ECU, fault format, status and freeze frame before clearing any memory.".into());
@@ -206,6 +211,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
  "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"sequence_gaps":a.sequence_gaps,"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
  "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100});
     let recording = json!({
+        "vin_search":a.vin_search,
         "snapshot_coverage_total":a.snapshot_coverage.len(),
         "snapshot_coverage":a.snapshot_coverage.iter().take(20).collect::<Vec<_>>(),
         "snapshot_coverage_limits":"First 20 sources, up to 32 missing and 32 unlisted keys each. Verified means matching fault and index rechecks in a single recording. Other reads may cover only one fault. No proof of hardware identity, record layout or vehicle health.",

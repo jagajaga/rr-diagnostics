@@ -44,6 +44,7 @@ pub(super) fn plan_read(log: &str, source: &str, code: &str) -> Result<Request, 
     }
     let a = analyze(log.into());
     if a.truncated
+        || a.vin_search.as_ref().is_some_and(|r| r.profile.is_none())
         || a.skipped != 0
         || a.damaged != 0
         || a.sequence_gaps != 0
