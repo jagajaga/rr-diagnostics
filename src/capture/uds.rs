@@ -56,7 +56,10 @@ pub(super) fn summarize(a: &Analysis) -> Vec<UdsSource> {
         && let [vin] = a.vins.as_slice()
         && let Some(profile) = crate::identify(vin.clone())
     {
-        for route in crate::survey_routes(profile.year) {
+        for route in crate::survey_routes(profile.year)
+            .into_iter()
+            .chain(crate::media_routes(profile.year))
+        {
             if let Some(row) = sources.get_mut(route.source.as_str())
                 && row.vin_reply
             {

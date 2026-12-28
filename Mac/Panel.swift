@@ -455,7 +455,7 @@ struct Desk: View {
   }
   var adapter: some View {
     let review = s.serialReview(action)
-    let targets = action.scansModules ? surveyRoutes(year: s.profile.year) : []
+    let targets = action.routes(year: s.profile.year)
     return VStack(alignment: .leading, spacing: 16) {
       HStack {
         Button("Scan USB") { s.scan() }
@@ -553,14 +553,14 @@ struct Desk: View {
             .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
         } else if action.scansModules {
           if targets.isEmpty {
-            Text("Two-bus scan available for 2007–12 only.").foregroundStyle(amber)
+            Text(action.unsupportedYear).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
           } else {
             let hs = targets.filter { $0.source.hasPrefix("hs0 ") }.count
             HStack {
               Text(
                 String(s.profile.year) + "   ·   " + (s.profile.year < 2010 ? "29-bit" : "11-bit")
               ).font(.headline)
-              Text("HS  \(hs)").tagText()
+              if hs > 0 { Text("HS  \(hs)").tagText() }
               Text("MS  \(targets.count - hs)").tagText()
               Spacer()
               if s.activeSurvey != nil && s.surveyAction == action {
@@ -571,7 +571,13 @@ struct Desk: View {
                 Text("Candidate addresses").foregroundStyle(.secondary)
               }
             }
-            Text("Isolated test buses only · HS on 6/14, then MS on 3/11").foregroundStyle(amber)
+            if action == .media {
+              Text(targets.map(\.module).joined(separator: "   ")).font(.callout.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+              Text("Isolated bench only · MS-CAN on 3/11 · 125 kbit/s").foregroundStyle(amber)
+            } else {
+              Text("Isolated test buses only · HS on 6/14, then MS on 3/11").foregroundStyle(amber)
+            }
           }
         } else if action.usesCAN {
           Text("Isolated test bus only · " + (action.selectable ? route : .hs11).wiring)

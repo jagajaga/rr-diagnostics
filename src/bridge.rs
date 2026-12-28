@@ -78,6 +78,7 @@ pub struct RelayRequest {
     pub board: bool,
     pub vin_search: bool,
     pub inspection: bool,
+    pub media: bool,
     pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
 }
@@ -115,7 +116,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' | b'B' | b'V' | b'I' => None,
+                b'C' | b'S' | b'B' | b'V' | b'I' | b'A' => None,
                 b'M' => match RelayMeasurement::decode(&self.header[5..]) {
                     Some(m) => Some(m),
                     None => return false,
@@ -133,6 +134,7 @@ impl Peer {
                 board: self.header[0] == b'B',
                 vin_search: self.header[0] == b'V',
                 inspection: self.header[0] == b'I',
+                media: self.header[0] == b'A',
                 shared: false,
             });
             self.deadline = Instant::now() + REQUEST;
@@ -271,6 +273,11 @@ impl AppRelay {
         if request.id != id || request.shared || request.board != (flags == BOARD_REPLY) {
             return false;
         }
+        if request.media
+            && (flags & 1 != 0 || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::media_log))
+        {
+            return false;
+        }
         if request.inspection
             && (flags & 1 != 0
                 || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::inspection_log))
@@ -376,6 +383,29 @@ mod tests {
         scan.read_exact(&mut result).unwrap();
         assert_eq!(result[0], 0);
         assert_eq!(&result[5..], detailed.as_bytes());
+        relay.dismiss(req.id);
+        let mut audio = open(b"A1234");
+        let req = relay.poll().unwrap();
+        assert!(req.media && !req.inspection && !req.survey && !req.vin_search && !req.board);
+        let media = include_str!("../tests/fixtures/media.log");
+        assert!(!relay.share(req.id, false, false, false, media.into()));
+        assert!(!relay.share(req.id, true, true, false, media.into()));
+        for invalid in [
+            detailed.into(),
+            media.replace("media", "survey"),
+            media.replace("ms0", "hs0"),
+            media.replace("72F", "7AC"),
+            media.replace("ms0 778", "ms0 70D"),
+            format!("{media}(9.0) ms0 72F#035902AF\n"),
+            media.lines().next().unwrap().into(),
+        ] {
+            assert!(!relay.share(req.id, true, false, false, invalid));
+        }
+        assert!(relay.share(req.id, true, false, false, media.into()));
+        assert!(!relay.share(req.id, true, false, false, media.into()));
+        let mut result = vec![0; media.len() + 5];
+        audio.read_exact(&mut result).unwrap();
+        assert_eq!(&result[5..], media.as_bytes());
         relay.dismiss(req.id);
         let mut vin = open(b"V1234");
         let req = relay.poll().unwrap();

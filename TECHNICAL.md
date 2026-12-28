@@ -154,6 +154,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Identify vehicle by VIN | Up to ten physical 22 F1 90 reads with ISO-TP flow control | First VIN candidate, no fault request |
 | Discover UDS responders | Fixed physical addresses, 22 F1 90 and conditional 19 02 AF with host ISO-TP flow control | VIN candidate and status-filtered fault records on the chosen bus |
 | Scan both CAN buses | Year-specific HS then MS candidates with per-target VIN and gated fault reads | One log and an adapter journal, including incomplete operations |
+| Media module scan | 2010–12 MS-CAN gateway and ten optional destinations with VIN and conditional fault reads | [Read sequence and limits](#media-module-scan) |
 | Detailed two-bus scan | Survey routes with 19 03, indexed 19 04, rechecks and six fixed 22 identifiers after matching VIN and valid fault list | [Per-source coverage](#detailed-two-bus-scan), raw replies, part numbers and journal |
 | Record SDD measurement | One candidate route, VIN check and a selected 22 read | Up to 30 replies and all eligible fields in that identifier |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
@@ -261,6 +262,38 @@ The reader checks the parking brake and powertrain destinations first. If neithe
 
 The scripted adapter tests cover both widths, VIN and engine mismatches, silence, refusals, power loss, cancellation and channel closure. A macOS pseudo-terminal also exercises all 20 earlier candidates through the native serial transport with a synthetic peer. For the independent response comparison, set `RR_D4_SESSION` to the external Discovery 4 JSON path when running `tests/mcp.py`. Only the 30 positive fault-read payloads are interpreted, with synthetic framing and timing. They contain 10 fault records and 23 empty replies. This checks decoding, without confirming a single L322 ECU. The [synthetic survey](tests/survey.log) covers two networks, two refusals and an explicit empty response. Set `RR_SURVEY_FIXTURE` to its absolute path for `./verify.sh`.
 
+### Media module scan
+
+**2010–12 only, experimental, isolated bench only.** The [fixed table](src/wire/media.rs) covers one audio gateway and ten optional destinations. This operation is separate from both two-bus scans. It opens one 11-bit MS-CAN channel at 125 kbit/s on pins 3/11. Each row has its own exact receive filter. It neither drives a fibre interface nor tests optical continuity.
+
+| Candidate | Request | Reply candidate | Independent 2010 Discovery 4 fault read |
+| --- | --- | --- | --- |
+| ACM · audio gateway | 727 | 72F | Answered |
+| AAM · amplifier | 7A4 | 7AC | Answered |
+| APIM · accessory interface | 7D0 | 7D8 | Answered |
+| DABM · digital radio | 7D6 | 7DE | Silent |
+| DACMC · digital audio C | 7D5 | 7DD | Silent |
+| FEM · front entertainment | 784 | 78C | Answered |
+| REM · rear entertainment | 771 | 779 | Silent |
+| SRM · satellite audio | 782 | 78A | Silent |
+| TEL · telephone | 781 | 789 | Answered |
+| TVM · television | 707 | 70F | Silent |
+| CDP · CD player | 770 | 778 | No sample |
+
+The [JLR SDD 169](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe) monitor dictionary and the L322_201000 filenames agree with all 11 candidates. The dictionary is shared by many vehicles and contains alternative descriptions. [ADR-0039](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0039-the-most-modules-by-their-own-address-the-network-addressed-sub-networks.md) describes the MY10 SUB_MOST rows and the convention of a reply eight above the request. TVM appears twice at the same address and gets one probe. The [route records](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/fixtures/knowledge/documented/mongoose_jlr_network_addressed_routes.json) give the model years, bus and connector. The [Discovery 4 session](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/fixtures/captured/l319_my10_fault_code_pass_and_clear_2026-12-03.json) documents fault reads on another programme. It supplies no evidence for local VIN support on the L322. Earlier L322 media routes use a different enhanced 29-bit format. How its network fields combine remains unresolved, including for the 2008 TDV8.
+
+The scan starts with ACM. A missing or refused gateway VIN ends the scan. Each destination, including ACM, must return a matching VIN to `22 F1 90` before the driver asks that destination for faults with `19 02 AF`. A downstream VIN refusal or silence skips the fault request. A mismatched year, engine or VIN stops the scan. Unsupported requests can leave all downstream results unknown even when the equipment is fitted. The reader stops on malformed ISO-TP, invalid or duplicate fault records, inconsistent status masks, unexpected traffic or loss of power indication. The driver checks a 90-second deadline before starting another request. A pending transfer can finish. Check the journal and preserve any partial reply log.
+
+The [scripted adapter](src/wire/tests/media_tests.rs) exercises the on-wire sequence including a virtual Mac serial port. To independently check the table, set `SDD` to the local extraction root and `SCANNER` to jlr-scanner commit `9b99dc348205b899a6d03372714c91000691da0b`. The optional check reads only the XML dictionary, module filenames and two public fixtures.
+
+```sh
+python3 tests/verify_media.py \
+  "$SDD/CURRENT_PAG_UTILS_RUNTIME/CANLinkMonitorData.xml" \
+  "$SDD/CURRENT_JLR_XCL_XML_DATA_XML/Xml/L322_201000" \
+  "$SCANNER/fixtures/knowledge/documented/mongoose_jlr_network_addressed_routes.json" \
+  "$SCANNER/fixtures/captured/l319_my10_fault_code_pass_and_clear_2026-12-03.json"
+```
+
 ### Detailed two-bus scan
 
 **Experimental, isolated bench only.** An operator selects this longer operation independently of the quick survey. It uses the same fixed routes and VIN checks above. Only a verified procedure with explicit approval could enable a write. This operation never clears faults, enters a programming session or changes configuration.
@@ -286,7 +319,7 @@ No physical adapter, vehicle, workshop calibration or interactive desktop was te
 
 ## Local MCP connection
 
-The helper speaks stdio to the client. A detailed scan uses request type I. Both ends restrict this grant to a tagged inspection log on the fixed CAN reply addresses of a single addressing group. Partial captures remain available after separate approval. With `--app` it can send a fixed request kind and four random bytes to `~/.rr-diagnostics/v1.sock`. A measurement request appends seven bytes for the year, engine choice and index key. Both the helper and the app look up the option independently. No transport settings, CAN IDs or diagnostic bytes cross this socket in a request. The app creates that Unix socket only while the listener is enabled. It requires a private directory owned by the current account and takes an exclusive file lock. The code correlates requests within that account. It provides no cryptographic authentication. Trust other processes running under that account. There is no TCP listener.
+The helper speaks stdio to the client. A media scan uses request type A. Both ends require a tagged media response log starting at ACM and following the fixed MS address order. A detailed scan uses request type I. Both ends restrict this grant to a tagged inspection log on the fixed CAN reply addresses of a single addressing group. Partial captures remain available after separate approval. With `--app` it can send a fixed request kind and four random bytes to `~/.rr-diagnostics/v1.sock`. A measurement request appends seven bytes for the year, engine choice and index key. Both the helper and the app look up the option independently. No transport settings, CAN IDs or diagnostic bytes cross this socket in a request. The app creates that Unix socket only while the listener is enabled. It requires a private directory owned by the current account and takes an exclusive file lock. The code correlates requests within that account. It provides no cryptographic authentication. Trust other processes running under that account. There is no TCP listener.
 
 One socket gets one request, a monotonic local ID and at most one approved result. Capture requests allow a UTF-8 log up to 8 MiB. The response carries raw and example flags and a big-endian size. No paths or client-provided text are accepted. A changed revision invalidates approval. The helper checks the connection and expiration before providing a snapshot to each tool. The operator can stop a scan or revoke a grant. When the app observes a disconnection it requests cancellation of the associated survey or measurement. A request in flight can finish.
 

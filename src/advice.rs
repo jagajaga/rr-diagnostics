@@ -34,7 +34,7 @@ fn network_evidence(
                 None => unobserved.push(&route.source),
             }
         }
-        if !routes.is_empty() {
+        if !fault_reply.is_empty() || !other_reply.is_empty() || !unobserved.is_empty() {
             buses.insert(bus,json!({"fault_reply":fault_reply,"other_uds_reply":other_reply,"no_matching_uds_evidence":unobserved}));
         }
     }
@@ -149,7 +149,16 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         [Some(p)] => Some(p.year),
         _ => None,
     };
-    let routes = year.map(crate::survey_routes).unwrap_or_default();
+    let media = a
+        .scan_outcome
+        .as_ref()
+        .is_some_and(|s| s.operation == "media");
+    let routes = if media {
+        next.insert("Media scan only. Check equipment and the gateway against the vehicle. MS-CAN responses cannot establish optical continuity or the installed MOST inventory.".into());
+        year.map(crate::media_routes).unwrap_or_default()
+    } else {
+        year.map(crate::survey_routes).unwrap_or_default()
+    };
     let pam = a
         .packets
         .iter()

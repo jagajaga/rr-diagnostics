@@ -40,7 +40,7 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
     let board = kind == b'B';
     let valid = if board {
         header[0] == BOARD_REPLY && size == BOARD_BYTES
-    } else if kind == b'I' {
+    } else if matches!(kind, b'I' | b'A') {
         matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
     } else if kind == b'V' {
         matches!(header[0], 0 | 2) && (1..=65536).contains(&size)
@@ -64,6 +64,9 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
         )
     } else {
         let log = String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid encoding"))?;
+        if kind == b'A' && !crate::capture::media_log(&log) {
+            return Err(io::Error::other("Expected media scan log"));
+        }
         if kind == b'I' && !crate::capture::inspection_log(&log) {
             return Err(io::Error::other("Expected detailed scan log"));
         }
@@ -183,6 +186,7 @@ impl AppClient {
             "identify" => b'V',
             "survey" => b'S',
             "inspection" => b'I',
+            "media" => b'A',
             "board" => b'B',
             "release" => {
                 *current = None;
@@ -190,7 +194,8 @@ impl AppClient {
             }
             _ => {
                 return Err(
-                    "Expected current, identify, survey, inspection, board or release".into(),
+                    "Expected current, identify, survey, inspection, media, board or release"
+                        .into(),
                 );
             }
         };

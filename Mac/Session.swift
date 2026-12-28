@@ -9,7 +9,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, inspection, obd, scan, monitor, parking, heater
+  case bench, board, pin8, listen, timeline, identify, uds, survey, inspection, media, obd, scan, monitor, parking, heater
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -23,12 +23,25 @@ enum AdapterAction: String, CaseIterable {
     case .identify: return "Identify vehicle by VIN"
     case .survey: return "Scan both CAN buses"
     case .inspection: return "Detailed two-bus scan"
+    case .media: return "Scan media modules"
     case .obd: return "Read OBD identity"
     case .scan: return "Scan OBD responses"
     case .monitor: return "Record OBD telemetry"
     }
   }
-  var scansModules: Bool { self == .survey || self == .inspection }
+  var scansModules: Bool { self == .survey || self == .inspection || self == .media }
+  func routes(year: UInt16) -> [CandidateRoute] {
+    switch self {
+    case .media: return mediaRoutes(year: year)
+    case .inspection, .survey: return surveyRoutes(year: year)
+    default: return []
+    }
+  }
+  var unsupportedYear: String {
+    self == .media
+      ? "Media scan requires a 2010–12 L322. Earlier gateway addresses are unverified."
+      : "Two-bus scan available for 2007–12 only."
+  }
   var usesSurveyControl: Bool { self == .identify || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
   var usesDS2: Bool { self == .parking || self == .heater }
@@ -65,6 +78,9 @@ enum AdapterAction: String, CaseIterable {
     case .identify:
       return
         "Search both CAN buses for a VIN (22 F1 90) with ISO-TP flow control. Stop at the first VIN and select the profile on a clean L322 match. No fault queries."
+    case .media:
+      return
+        "Check the audio gateway (ACM) first. Each module must return a matching VIN (22 F1 90) before a fault read (19 02 AF). This scan cannot test the optical ring."
     case .inspection:
       return
         "Each module must return a matching VIN before we read faults, stored snapshots and part numbers. Up to 32 snapshots per module and 64 in total. New requests stop after 180 seconds."
@@ -107,8 +123,19 @@ enum AdapterAction: String, CaseIterable {
         + "\n\nIsolated bench only. HS 500 kbit/s on 6/14 and MS 125 kbit/s on 3/11. This may start the firmware, wake modules and replace the open session. Logs can contain the VIN. Close other tools. Hardware and routes are unverified."
     }
     if scansModules {
-      let candidates = surveyRoutes(year: year)
-      guard !candidates.isEmpty else { return "No two-bus scan for this model year." }
+      let candidates = routes(year: year)
+      guard !candidates.isEmpty else { return unsupportedYear }
+      if self == .media {
+        let pairs = candidates.map { r in
+          r.module + " " + r.requestId + "→" + String(r.source.suffix(3))
+        }
+        let rows = stride(from: 0, to: pairs.count, by: 2).map {
+          pairs.dropFirst($0).prefix(2).joined(separator: "   ·   ")
+        }.joined(separator: "\n")
+        return (serial ? "USB serial" : "Direct USB") + " · \(year) L322. " + detail
+          + "\n\nMS-CAN · 11-bit · 125 kbit/s on 3/11\nRequest → response · ISO-TP flow control\n" + rows
+          + "\n\nIsolated bench only. This may start the firmware, wake modules and replace the open session. Logs can contain the VIN. Close other tools. Hardware and routes are unverified."
+      }
       let addresses = ["hs0", "ms0"].map { bus in
         let ids = candidates.filter { $0.source.hasPrefix(bus + " ") }.map(\.requestId)
         return bus.uppercased() + "  " + ids.joined(separator: "  ")
@@ -138,6 +165,7 @@ extension RelayRequest {
     if vinSearch { return .identify }
     if survey { return .survey }
     if inspection { return .inspection }
+    if media { return .media }
     return nil
   }
 }
@@ -579,13 +607,16 @@ struct BoardReview: Identifiable {
     runInspection: @escaping SurveyRunner = { year, engine, serial, control in
       inspectionCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     },
+    runMedia: @escaping SurveyRunner = { year, engine, serial, control in
+      mediaCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
+    },
     runSurvey: @escaping SurveyRunner = { year, engine, serial, control in
       surveyCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     }
   ) {
     guard !busy && !adapterActive && (!action.replacesSession || unsavedLog == nil) else { return }
-    if action.scansModules && surveyRoutes(year: profile.year).isEmpty {
-      notice = "No two-bus scan for this model year."
+    if action.scansModules && action.routes(year: profile.year).isEmpty {
+      notice = action.unsupportedYear
       return
     }
     if let measurement {
@@ -684,7 +715,7 @@ struct BoardReview: Identifiable {
         }
         if let survey {
           if action == .identify { return responses(runIdentification(serial, survey)) }
-          let run = action == .inspection ? runInspection : runSurvey
+          let run = action == .inspection ? runInspection : action == .media ? runMedia : runSurvey
           return responses(run(year, engine, serial, survey))
         }
         let result = jlrCapture(

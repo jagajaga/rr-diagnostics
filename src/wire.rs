@@ -12,8 +12,11 @@ pub use archive::{archive_capture, archive_review};
 mod parts;
 pub(crate) use parts::IDS as PART_IDS;
 pub use parts::{module_capture, module_review};
+mod media;
 mod snapshot;
 mod survey;
+pub use media::media_routes;
+use survey::Scan;
 mod vin;
 pub use snapshot::{snapshot_capture, snapshot_review};
 pub(crate) use vin::match_search;
@@ -52,6 +55,7 @@ pub(crate) enum Mode {
     Archive(targeted::Request, std::sync::Arc<SurveyControl>),
     Parts(targeted::Request, std::sync::Arc<SurveyControl>),
     Snapshot(snapshot::Request, std::sync::Arc<SurveyControl>),
+    Media(u16, String, std::sync::Arc<SurveyControl>),
     Inspection(u16, String, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
@@ -310,9 +314,14 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Parts(request, control) => self.read_parts(request, &control)?,
             Mode::Snapshot(request, control) => self.snapshot(request, &control)?,
             Mode::VinSearch(control) => self.find_vehicle(&control)?,
-            Mode::Survey(year, engine, control) => self.survey(year, &engine, &control, false)?,
+            Mode::Survey(year, engine, control) => {
+                self.survey(year, &engine, &control, Scan::Quick)?
+            }
+            Mode::Media(year, engine, control) => {
+                self.survey(year, &engine, &control, Scan::Media)?
+            }
             Mode::Inspection(year, engine, control) => {
-                self.survey(year, &engine, &control, true)?
+                self.survey(year, &engine, &control, Scan::Inspection)?
             }
             Mode::Identify | Mode::CheckPin8 => unreachable!(),
             Mode::Parking(reference) => self.parking(reference)?,
@@ -525,6 +534,7 @@ mod tests {
     mod heater_tests;
     mod inspection_tests;
     mod measurement_tests;
+    mod media_tests;
     mod parts_tests;
     mod pin8_tests;
     mod snapshot_tests;

@@ -6,9 +6,11 @@ pub use sdd::*;
 mod mongoose;
 mod wire;
 pub use mongoose::{BoardCheck, BoardReport, collect_usb, mongoose_bench, review_board};
-pub use mongoose::{VehicleCapture, inspection_capture, jlr_capture, jlr_targets, survey_capture};
+pub use mongoose::{
+    VehicleCapture, inspection_capture, jlr_capture, jlr_targets, media_capture, survey_capture,
+};
 use nusb::MaybeFuture;
-pub use wire::{CandidateRoute, SurveyControl, survey_routes};
+pub use wire::{CandidateRoute, SurveyControl, media_routes, survey_routes};
 pub use wire::{archive_capture, archive_review};
 pub use wire::{module_capture, module_review};
 pub use wire::{snapshot_capture, snapshot_review};

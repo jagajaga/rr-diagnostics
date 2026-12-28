@@ -137,7 +137,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false,
-            measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: option.key),
+            media: false, measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: option.key),
             shared: false)
           session.page = .assistant
         }
@@ -160,6 +160,27 @@ import SwiftUI
       session.adopt(result, rawMode: false, synthetic: true, sourceText: log)
       session.page = .signals
       print("SDD · packaged synthetic recording reopened")
+    }
+    let media = ProcessInfo.processInfo.environment["RR_MEDIA_REQUEST"] == "1"
+    let mediaFixture = ProcessInfo.processInfo.environment["RR_MEDIA_FIXTURE"]
+    if media || mediaFixture != nil || ProcessInfo.processInfo.environment["RR_OPERATION"] == "media" {
+      let early = ProcessInfo.processInfo.environment["RR_MEDIA_EARLY"] == "1"
+      let year: UInt16 = early ? 2008 : 2010
+      guard let profile = session.options.first(where: { $0.year == year && $0.engine == "3.6 TDV8" }),
+        AdapterAction.media.routes(year: year).count == (early ? 0 : 11)
+      else { exit(1) }
+      session.choose(profile)
+    }
+    if let path = mediaFixture {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let scan = inspectLog(log: log, raw: false)
+      session.adopt(scan, rawMode: false, synthetic: true, sourceText: log)
+      session.page = .systems
+      guard scan.scanOutcome?.operation == "media", session.recordedRoutes.count == 11,
+        session.sourceIndex.title("ms0 7AC") == "Audio amplifier",
+        session.diagnosticReport.contains("Optical ring status unknown")
+      else { exit(1) }
+      print("Media scan · synthetic MS-CAN replies and report verified")
     }
     if let path = ProcessInfo.processInfo.environment["RR_INSPECTION_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
@@ -238,7 +259,7 @@ import SwiftUI
     }
     let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
     let inspection = ProcessInfo.processInfo.environment["RR_INSPECTION_REQUEST"] == "1"
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection {
+    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || media {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -247,10 +268,11 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: !search && !inspection, vinSearch: search,
-        inspection: inspection, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !media, vinSearch: search,
+        inspection: inspection, media: media, measurement: nil, shared: false)
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
-      print(inspection ? "Detailed scan · pending review without a capture grant"
+      print(media ? "Media scan · pending review without a capture grant"
+                   : inspection ? "Detailed scan · pending review without a capture grant"
                    : search ? "VIN · pending identification without a capture grant"
                    : "USB · pending board review without a capture grant")
     }

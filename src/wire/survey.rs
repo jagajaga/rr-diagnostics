@@ -146,17 +146,34 @@ pub fn survey_routes(year: u16) -> Vec<CandidateRoute> {
     plan(year).into_iter().map(Route::candidate).collect()
 }
 
+#[derive(PartialEq)]
+pub(super) enum Scan {
+    Quick,
+    Inspection,
+    Media,
+}
+
 impl<T: Pipe> Link<'_, T> {
     pub(super) fn survey(
         &mut self,
         year: u16,
         engine: &str,
         control: &SurveyControl,
-        inspection: bool,
+        scan: Scan,
     ) -> Result<(), String> {
-        let until = inspection.then(|| Instant::now() + Duration::from_secs(180));
+        let inspection = scan == Scan::Inspection;
+        let media = scan == Scan::Media;
+        let until = match scan {
+            Scan::Quick => None,
+            Scan::Inspection => Some(Instant::now() + Duration::from_secs(180)),
+            Scan::Media => Some(Instant::now() + Duration::from_secs(90)),
+        };
         let mut remaining = MAX_INSPECTION_RECORDS;
-        let routes = plan(year);
+        let routes = if media {
+            super::media::media_plan(year)
+        } else {
+            plan(year)
+        };
         if routes.is_empty() {
             return Err("No CAN survey for this model year".into());
         }
@@ -174,6 +191,13 @@ impl<T: Pipe> Link<'_, T> {
         if inspection {
             writeln!(self.journal, "Detailed inspection · up to {MAX_INSPECTION_RECORDS} snapshots in total · six part identifiers per eligible module").unwrap();
         }
+        if media {
+            writeln!(
+                self.journal,
+                "Media scan · MS-CAN via ACM · optical ring status unknown"
+            )
+            .unwrap();
+        }
         for (i, &route) in routes.iter().enumerate() {
             control.check()?;
 
@@ -186,7 +210,7 @@ impl<T: Pipe> Link<'_, T> {
                 module,
             } = route;
             // Do not go past the two standard VIN anchors without a matching vehicle.
-            if i == 2 && identity.is_none() {
+            if !media && i == 2 && identity.is_none() {
                 return Err(
                     "No matching VIN from parking brake or powertrain. Remaining routes skipped."
                         .into(),
@@ -215,7 +239,7 @@ impl<T: Pipe> Link<'_, T> {
             self.add_filter(bus.channel(), &bus.filter(Some(target)))?;
             self.inbox.rx = Some(target.1);
             control.check()?;
-            let vin_response = if inspection {
+            let vin_response = if inspection || media {
                 self.checked_query(route, control, Read::Vin, until)?
             } else {
                 self.read_module(bus, target, Read::Vin)?
@@ -240,7 +264,7 @@ impl<T: Pipe> Link<'_, T> {
                 matched += 1;
                 writeln!(self.journal, "VIN match · {year} {}", profile.engine).unwrap();
                 control.check()?;
-                let fault_response = if inspection {
+                let fault_response = if inspection || media {
                     self.checked_query(route, control, Read::Faults, until)?
                 } else {
                     self.power()?;
@@ -248,6 +272,9 @@ impl<T: Pipe> Link<'_, T> {
                     self.read_module(bus, target, Read::Faults)?
                 };
                 if let Some(data) = fault_response {
+                    if media && !crate::capture::archive::valid_faults(&data) {
+                        return Err("Invalid media fault list. Scan stopped.".into());
+                    }
                     answered += 1;
                     records += (data.len() - 3) / 4;
                     if inspection {
@@ -264,6 +291,9 @@ impl<T: Pipe> Link<'_, T> {
                 }
             } else {
                 writeln!(self.journal, "No verified VIN here · skipped fault request").unwrap();
+                if media && i == 0 {
+                    return Err("No verified ACM gateway VIN. Remaining routes skipped.".into());
+                }
             }
             self.inbox.rx = None;
             self.remove_filter(bus.channel())

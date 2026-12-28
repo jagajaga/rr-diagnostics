@@ -568,7 +568,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V", "inspection": b"I"}[action]
+        expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V", "inspection": b"I", "media": b"A"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
         return peer
@@ -633,6 +633,38 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
                 reply_board(peer,body,flags)
                 wait_board("closed")
     print("Detailed scan permissions, module evidence, refusals and release passed")
+
+    media = Path('tests/fixtures/media.log').read_bytes()
+    with launch_board_helper() as proc:
+        initialize_board()
+        rejected("request_session", action="media", source="ms0 7AC")
+        rejected("request_session", action="media", year=2008)
+        with ask_board("media") as peer:
+            rejected("request_session", action="inspection")
+            reply_board(peer,media,2)
+            assert wait_board("ready", capture=True)["action"]=="media"
+            report = json.loads(call("diagnose_session"))
+            assert report["scan_outcome"]["operation"]=="media"
+            assert len(report["route_candidates"])==11 and report["fault_count"]==1
+            assert list(report["network_evidence"]["can_by_log_interface"])==["ms0"]
+            assert module(source="ms0 72F")["response"]["last_record_count"]==0
+            amp=module(source="ms0 7AC")
+            assert amp["response"]["module_candidate"]=="AAM"
+            assert amp["faults"][0]["code"]=="B1A11-13"
+            assert module(source="ms0 7D8")["response"]["module_candidate"] is None
+            release_board()
+            rejected("module_evidence", offset=0)
+        for flags,body in [(0,detailed), (1,media), (3,media),
+                           (0,media.replace(b"media",b"inspection")),
+                           (0,media.replace(b"72F",b"7AC")),
+                           (0,media.replace(b"ms0 7AC",b"hs0 7AC"))]:
+            with ask_board("media") as peer:
+                reply_board(peer,body,flags)
+                wait_board("closed")
+        with ask_board("inspection") as peer:
+            reply_board(peer,media,0)
+            wait_board("closed")
+    print("Separate media approval, gateway scope, evidence and revocation passed")
 
     # Exceed every summary cap, then retrieve the last response in each category.
     long_log = directory / "many.log"
@@ -737,7 +769,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection"]:
+        for action in ["current", "survey", "identify", "inspection", "media"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

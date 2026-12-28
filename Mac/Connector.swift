@@ -316,7 +316,7 @@ private struct AppRequests: View {
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
-            let count = r.vinSearch ? vinSearchRoutes().count : surveyRoutes(year: s.profile.year).count
+            let count = r.vinSearch ? vinSearchRoutes().count : (r.scanAction?.routes(year: s.profile.year).count ?? 0)
             Text("Scanning · \(s.surveyStep) of \(count)")
             Spacer()
             Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }.disabled(
@@ -324,8 +324,8 @@ private struct AppRequests: View {
           }
         } else if s.unsavedLog != nil {
           Button("Save or discard the current log in Session…") { s.page = .reader }
-        } else if r.scanAction?.scansModules == true && surveyRoutes(year: s.profile.year).isEmpty {
-          Text("No scan for this model year.").foregroundStyle(amber)
+        } else if let action = r.scanAction, action.scansModules, action.routes(year: s.profile.year).isEmpty {
+          Text(action.unsupportedYear).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
         } else if let action = r.scanAction {
           HStack {
             Text(r.vinSearch ? "VIN only · HS and MS" : s.title)
@@ -342,7 +342,7 @@ private struct AppRequests: View {
                   + action.warning(.hs29, serial: serial, year: s.profile.year))
             }.disabled(s.busy)
           }
-          if action == .inspection {
+          if action == .inspection || action == .media {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text("Isolated test buses only. Compare the code. Results need a second approval.")
@@ -362,6 +362,7 @@ private struct AppRequests: View {
             ? "Record on test bus · "
             : a.scan == .identify ? "Find VIN on test buses · "
             : a.scan == .inspection ? "Detailed scan · "
+            : a.scan == .media ? "Media scan · "
             : a.scan != nil ? "Start test scan · " : "Share snapshot · ")
             + a.code + "?"),
         message: Text(a.detail),

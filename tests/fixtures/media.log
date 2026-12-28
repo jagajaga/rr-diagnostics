@@ -1,0 +1,10 @@
+# rr-scan-v1 {"operation":"media","incomplete":false,"operator_stop":false,"cleanup_uncertain":false,"routes_not_reached":[],"survey_fault_reads_skipped":["ms0 7D8","ms0 7DE","ms0 7DD","ms0 78C","ms0 779","ms0 78A","ms0 789","ms0 70F","ms0 778"],"discovery_fault_reads_skipped":0,"unanswered_windows":8,"missing_primary":0,"missing_secondary":0}
+(1.200) ms0 72F#101462F19053414C
+(1.210) ms0 72F#214C4D414D373341
+(1.220) ms0 72F#2241313233343536
+(1.230) ms0 72F#035902AF
+(1.500) ms0 7AC#101462F19053414C
+(1.510) ms0 7AC#214C4D414D373341
+(1.520) ms0 7AC#2241313233343536
+(1.530) ms0 7AC#075902AF9A11132F
+(1.800) ms0 7D8#037F2231

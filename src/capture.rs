@@ -385,7 +385,7 @@ impl ScanOutcome {
         if self.operator_stop && !self.incomplete {
             return false;
         }
-        let survey = matches!(self.operation.as_str(), "survey" | "inspection");
+        let survey = matches!(self.operation.as_str(), "survey" | "inspection" | "media");
         let uds = matches!(
             self.operation.as_str(),
             "identify" | "uds" | "measurement" | "snapshot" | "parts" | "archive"
@@ -394,6 +394,7 @@ impl ScanOutcome {
             self.operation.as_str(),
             "survey"
                 | "inspection"
+                | "media"
                 | "identify"
                 | "uds"
                 | "obd"
@@ -410,12 +411,16 @@ impl ScanOutcome {
         {
             return false;
         }
+        let media = (self.operation == "media").then(|| crate::media_routes(2010));
         let mut seen = BTreeSet::new();
         self.routes_not_reached
             .iter()
             .chain(&self.survey_fault_reads_skipped)
             .all(|s| {
                 survey
+                    && media
+                        .as_ref()
+                        .is_none_or(|routes| routes.iter().any(|r| r.source == *s))
                     && seen.insert(s)
                     && seen.len() <= 20
                     && s.split_once(' ').is_some_and(|(bus, id)| {
@@ -491,8 +496,15 @@ pub fn annotate_scan(log: String, note: String, operation: String, year: u16) ->
         missing_secondary: count("7E9 no decoded reply"),
         ..Default::default()
     };
-    if matches!(outcome.operation.as_str(), "survey" | "inspection") {
-        let plan = crate::survey_routes(year);
+    if matches!(
+        outcome.operation.as_str(),
+        "survey" | "inspection" | "media"
+    ) {
+        let plan = if outcome.operation == "media" {
+            crate::media_routes(year)
+        } else {
+            crate::survey_routes(year)
+        };
         // The journal names a route before configuration and the VIN request.
         // Reaching this line cannot establish that the request went out.
         let mut reached = 0;
@@ -527,24 +539,51 @@ pub fn annotate_scan(log: String, note: String, operation: String, year: u16) ->
     }
 }
 
-// A dedicated inspection grant must never carry an unrelated log. Accept
+// A dedicated scan grant must never carry an unrelated log. Accept
 // stopped captures (including unfinished ISO-TP) for explicit review.
 pub(crate) fn inspection_log(log: &str) -> bool {
+    scan_log(log, "inspection")
+}
+
+pub(crate) fn media_log(log: &str) -> bool {
+    scan_log(log, "media")
+}
+
+fn scan_log(log: &str, operation: &str) -> bool {
     let mut lines = log.lines();
     let Some(header) = lines.next().and_then(|line| line.strip_prefix(SCAN_HEADER)) else {
         return false;
     };
     if header.len() > 1024
         || !serde_json::from_str::<ScanOutcome>(header)
-            .is_ok_and(|s| s.operation == "inspection" && s.valid())
+            .is_ok_and(|s| s.operation == operation && s.valid())
     {
         return false;
     }
     let mut routes = BTreeSet::new();
+    let mut media = if operation == "media" {
+        crate::media_routes(2010).into_iter().peekable()
+    } else {
+        Vec::new().into_iter().peekable()
+    };
     for (i, line) in lines.enumerate() {
         let Some((_, source, _)) = parse(line) else {
             return false;
         };
+        if operation == "media" {
+            // The gateway must be the first responder. Silent optional
+            // modules can be skipped. Never revisit an earlier address.
+            if i != 0 {
+                while media.peek().is_some_and(|r| r.source != source) {
+                    media.next();
+                }
+            }
+            if media.peek().is_none_or(|r| r.source != source) || i >= 50000 {
+                return false;
+            }
+            routes.insert(source);
+            continue;
+        }
         if i == 0 {
             let year = if source.len() == 12 { 2008 } else { 2010 };
             routes.extend(crate::survey_routes(year).into_iter().map(|r| r.source));

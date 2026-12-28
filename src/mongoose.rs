@@ -328,6 +328,23 @@ pub fn inspection_capture(
     scan_networks(year, engine, serial, confirmed, control, Mode::Inspection)
 }
 
+#[uniffi::export]
+pub fn media_capture(
+    year: u16,
+    engine: String,
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    if crate::media_routes(year).is_empty() {
+        return VehicleCapture {
+            note: "No media scan for this model year".into(),
+            log: String::new(),
+        };
+    }
+    scan_networks(year, engine, serial, confirmed, control, Mode::Media)
+}
+
 fn scan_networks(
     year: u16,
     engine: String,

@@ -73,6 +73,12 @@ The helper checks raw frames and a second hypothesis using complete normal-addre
 
 For the [Webasto evidence](docs/ahcm.md), check `heater_ds2_label` and `heater_fault_candidates` on a tagged 2007–09 3.6 TDV8 serial log. Search AHCM under the selected profile and match the local number and module. In raw CAN, `heater_can_candidates` summarizes the later recording format. Compare the paired channels with all status replies before drawing conclusions. Neither bit alone proves combustion.
 
+## Review a media scan
+
+On a 2010–12 profile, an app-connected client can call `request_session` with `{"action":"media"}`. Compare the displayed code, select the transport and review the [11 fixed MS-CAN pairs](TECHNICAL.md#media-module-scan) on the Mac. This is a separate isolated bench test. Earlier profiles cannot start it. The client cannot provide a model year, address or command.
+
+Approve sharing only after inspecting the new reply log. Wait for `coverage.app_session` to show action `media` and state `ready`. Read `diagnose_session` and check for skipped targets and incomplete or uncertain cleanup. In [the synthetic recording](tests/fixtures/media.log), `module_evidence` with `{"source":"ms0 7AC","offset":0}` shows one amplifier candidate fault. The gateway returned an empty fault list, another address refused the VIN read and eight have no UDS evidence. Report these outcomes separately. No optical test ran. Revoke in the app or request `release` when done.
+
 ## Review a detailed scan
 
 With **Ask in app** and the listener enabled, `request_session` with `{"action":"inspection"}` asks the Mac operator to review the [detailed scan](TECHNICAL.md#detailed-two-bus-scan) on isolated test buses. The operator checks the code, vehicle profile, transport, addresses and extra reads before approval. The client cannot choose addresses or supply diagnostic bytes. The quick `survey` permission cannot start the detailed scan. Inspect partial results and the VIN before separately approving sharing. A disconnected request or a scan without received frames cannot supply an earlier log.
@@ -169,7 +175,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, inspection, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, inspection, media, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

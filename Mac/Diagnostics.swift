@@ -102,6 +102,10 @@ struct SourceIndex {
     "IPC": "Instrument cluster",
     "VDM": "ABS and traction control", "ABS": "Anti-lock brakes", "RHVAC": "Rear climate",
     "ACM": "Audio", "ATCM": "Terrain response",
+    "AAM": "Audio amplifier", "APIM": "Accessory interface",
+    "DABM": "Digital radio", "DACMC": "Digital audio C",
+    "FEM": "Front entertainment", "REM": "Rear entertainment",
+    "SRM": "Satellite audio", "TEL": "Telephone", "TVM": "Television", "CDP": "CD player",
   ]
 }
 
@@ -186,6 +190,15 @@ extension Session {
   var eligibleReferences: Bool {
     vehicleMatches && breakpointNote(year: profile.year).isEmpty && profile.year >= 2004
   }
+  var mediaNote: String? {
+    guard capture?.scanOutcome?.operation == "media" else { return nil }
+    return "Media scan · MS-CAN via ACM · Optical ring status unknown"
+  }
+  var recordedRoutes: [CandidateRoute] {
+    guard let p = sourceIndex.identity else { return [] }
+    return capture?.scanOutcome?.operation == "media"
+      ? mediaRoutes(year: p.year) : surveyRoutes(year: p.year)
+  }
   var diagnosticReport: String {
     guard let a = capture else { return "" }
     let index = sourceIndex
@@ -196,6 +209,7 @@ extension Session {
       "Packets \(a.packets.count) · Sources \(counts.count) · Fault records \(a.faults.count)",
       "Counts reflect only recorded traffic. Missing replies cannot establish vehicle health or fitted equipment.",
     ]
+    if let mediaNote { lines.append(mediaNote) }
     lines += a.calendarLines
     lines += a.events.filter { $0.hasPrefix("AHCM candidate") }
     for heater in a.heaterTraces {
@@ -227,13 +241,11 @@ extension Session {
     lines += a.partLines
     lines += a.coverageLines
     lines += snapshotLines(a.freezeFrames)
-    if let p = index.identity {
-      let missing = surveyRoutes(year: p.year).filter { index.uds[$0.source] == nil }
-      if !missing.isEmpty {
-        lines +=
-          ["", "Candidate routes without matching UDS evidence"]
-          + missing.map { $0.module + "   " + $0.source }
-      }
+    let missing = recordedRoutes.filter { index.uds[$0.source] == nil }
+    if !missing.isEmpty {
+      lines +=
+        ["", "Candidate routes without matching UDS evidence"]
+        + missing.map { $0.module + "   " + $0.source }
     }
     for series in SignalSeries.group(a.samples) {
       lines.append(series.label + "   " + series.range)
@@ -387,8 +399,11 @@ struct SystemsView: View {
       SessionBar(s: s)
       if let a = s.capture, !a.packets.isEmpty {
         let index = s.sourceIndex
-        let routes = index.identity.map { surveyRoutes(year: $0.year) } ?? []
+        let routes = s.recordedRoutes
         let absent = routes.filter { index.uds[$0.source] == nil }
+        if let note = s.mediaNote {
+          Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         HStack(spacing: 10) {
           statistic("Sources", s.counts.count)
           statistic("Fault records", a.faults.count)
@@ -531,6 +546,17 @@ struct SystemsView: View {
               .foregroundStyle(amber)
           }
         }.card()
+        if !mediaRoutes(year: s.profile.year).isEmpty {
+          VStack(alignment: .leading, spacing: 10) {
+            HStack {
+              Text("Media modules").font(.title3.bold())
+              Spacer()
+              Button("Review media scan…") { openAdapter(.media) }.disabled(s.busy)
+            }
+            Text("Separate MS-CAN scan through the audio gateway. Optical ring status remains unknown.")
+              .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          }.card()
+        }
         Text(
           "Open a recording to see responses, fault status and measurements. A selected profile alone cannot identify the connected vehicle."
         ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

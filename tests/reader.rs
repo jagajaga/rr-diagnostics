@@ -1352,3 +1352,56 @@ fn inspection_rejects_mixed_vehicles_routes_and_uncertain_logs() {
         assert_eq!(a.faults.len(), 5);
     }
 }
+
+#[test]
+fn media_only_counts_exact_local_sources() {
+    let log = include_str!("fixtures/media.log");
+    let a = analyze(log.into());
+    assert_eq!(a.vins, ["SALLMAM73AA123456"]);
+    assert_eq!((a.damaged, a.skipped, a.uds_sources.len()), (0, 0, 3));
+    let report = summary(&a);
+    assert_eq!(report["route_candidates"].as_array().unwrap().len(), 11);
+    let buses = &report["network_evidence"]["can_by_log_interface"];
+    assert!(buses.get("hs0").is_none());
+    assert_eq!(
+        buses["ms0"]["fault_reply"],
+        serde_json::json!(["ms0 72F", "ms0 7AC"])
+    );
+    assert_eq!(
+        buses["ms0"]["other_uds_reply"],
+        serde_json::json!(["ms0 7D8"])
+    );
+    assert_eq!(
+        buses["ms0"]["no_matching_uds_evidence"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    let candidates = |s: String| {
+        analyze(s)
+            .uds_sources
+            .into_iter()
+            .filter_map(|r| r.module_candidate)
+            .collect::<Vec<_>>()
+    };
+    let raw = log.split_once('\n').unwrap().1;
+    assert_eq!(candidates(raw.into()), ["ACM", "AAM"]);
+    assert_eq!(candidates(raw.replace("ms0 7AC", "hs0 7AC")), ["ACM"]);
+    assert_eq!(candidates(raw.replace("ms0 7AC", "ms0 000007AC")), ["ACM"]);
+    assert_eq!(
+        candidates(
+            raw.lines()
+                .filter(|l| !l.contains("7AC#") || l.contains("#0759"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        ["ACM"]
+    );
+    assert!(candidates(raw.replace("373341", "373338")).is_empty());
+    assert!(candidates(raw.replacen("373341", "373338", 1)).is_empty());
+    let early = analyze(log.replace("373341", "373338"));
+    assert_eq!(summary(&early)["route_candidates"], serde_json::json!([]));
+    let bad = analyze(log.replace("ms0 778", "ms0 7E8"));
+    assert!(bad.scan_outcome.is_none() && bad.damaged > 0);
+}

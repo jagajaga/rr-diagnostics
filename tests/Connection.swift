@@ -75,7 +75,8 @@ func testConnection() throws {
 }
 
 @MainActor func testRelay(
-  boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false
+  boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
+  mediaOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -160,6 +161,7 @@ func testConnection() throws {
     precondition(reply["code"] as? String == r.code && r.survey == (action == "survey"))
     precondition(r.board == (action == "board") && !s.busy && !s.adapterActive)
     precondition(r.vinSearch == (action == "identify") && r.inspection == (action == "inspection"))
+    precondition(r.media == (action == "media"))
     return r.id
   }
   _ = rpc(
@@ -182,6 +184,113 @@ func testConnection() throws {
     let until = Date().addingTimeInterval(5)
     while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     precondition(!s.busy)
+  }
+  if mediaOnly {
+    let action = AdapterAction.media
+    let blocked: Session.SurveyRunner = { _, _, _, _ in fatalError("Unauthorized media scan") }
+    let early = s.profile
+    precondition(action.replacesSession && action.scansModules && !action.selectable)
+    for year: UInt16 in [2002, 2008, 2009, 2013] {
+      precondition(action.routes(year: year).isEmpty)
+      precondition(action.warning(.ms11, year: year) == action.unsupportedYear)
+    }
+    s.runAdapter(action, route: .ms11, serial: true,
+      runInspection: blocked, runMedia: blocked, runSurvey: blocked)
+    precondition(!s.busy && !s.adapterActive && s.notice == action.unsupportedYear)
+    s.notice = ""
+    let late = s.options.first { $0.year == 2010 && $0.engine == early.engine }!
+    s.choose(late)
+    for year: UInt16 in [2010, 2011, 2012] {
+      let warning = action.warning(.hs29, serial: true, year: year)
+      for term in ["ACM", "MS-CAN", "11-bit", "125 kbit/s", "3/11", "USB serial",
+        "22 F1 90", "19 02 AF", "ISO-TP", "optical ring"] {
+        precondition(warning.contains(term))
+      }
+      precondition(!warning.contains("6/14") && !warning.contains("19 04"))
+      let routes = action.routes(year: year)
+      precondition(routes.count == 11 && routes.first?.module == "ACM")
+      for r in routes {
+        precondition(warning.contains(r.module + " " + r.requestId + "→" + String(r.source.suffix(3))))
+      }
+    }
+    let direct = s.adapterReview(action, route: .ms11)
+    precondition(direct.warning.contains("3.6 TDV8") && direct.warning.contains("Direct USB"))
+    s.transportSerial = true
+    precondition(direct != s.adapterReview(action, route: .ms11))
+    precondition(
+      mediaCapture(year: late.year, engine: late.engine, serial: true, confirmed: false,
+        control: SurveyControl()).log.isEmpty)
+    s.adopt(analyze(log: survey), rawMode: false, synthetic: true, sourceText: survey)
+    let old = s.captureRevision
+    _ = call("request_session", ["action": "media", "address": 0x7A4], reject: true)
+    let other = ask("inspection")
+    s.runAdapter(action, route: .ms11, serial: true, requestID: other,
+      runInspection: blocked, runMedia: blocked, runSurvey: blocked)
+    precondition(!s.busy && !s.canShare)
+    s.decline(other)
+    waitFor("closed")
+
+    let id = ask("media")
+    precondition(s.request?.scanAction == action && !s.canShare && s.requestedCapture == nil)
+    let review = ConnectionApproval(
+      id: id, code: s.request!.code, revision: old, scan: action, profile: s.title,
+      serial: true, detail: action.warning(.ms11, serial: true, year: late.year))
+    precondition(review.currentScan(in: s, serial: true) == action)
+    precondition(review.currentScan(in: s, serial: false) == nil)
+    s.choose(early)
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.choose(late)
+    s.share(id, revision: old)
+    waitFor("waiting")
+    s.runAdapter(.survey, route: .ms11, serial: true, requestID: id,
+      runInspection: blocked, runMedia: blocked, runSurvey: blocked)
+    precondition(!s.busy && !s.canShare)
+    let log = try String(contentsOfFile: "tests/fixtures/media.log", encoding: .utf8)
+    let frames = log.split(separator: "\n").filter { $0.first == "(" }.joined(separator: "\n") + "\n"
+    let scan: Session.SurveyRunner = { year, engine, serial, _ in
+      precondition(year == 2010 && engine == "3.6 TDV8" && serial)
+      return VehicleCapture(note: "\(frames.split(separator: "\n").count) received frames", log: frames)
+    }
+    s.runAdapter(action, route: .hs29, serial: true, requestID: id,
+      runInspection: blocked, runMedia: scan, runSurvey: blocked)
+    precondition(s.runningRequest(id) && s.surveyAction == action && s.activeSurvey != nil)
+    s.decline(id)
+    precondition(s.stopping)
+    finish()
+    waitFor("closed")
+    precondition(s.capture?.scanOutcome?.operatorStop == true && !s.canShare)
+    let fresh = ask("media")
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.runAdapter(action, route: .ms11, serial: true, requestID: fresh,
+      runInspection: blocked, runMedia: blocked, runSurvey: blocked)
+    precondition(!s.busy && s.unsavedLog != nil)
+    s.discardCapture()
+    s.runAdapter(action, route: .ms11, serial: true, requestID: fresh,
+      runInspection: blocked, runMedia: scan, runSurvey: blocked)
+    finish()
+    precondition(s.canShare && s.page == .reader && s.captureRevision != old)
+    precondition(s.capture?.scanOutcome?.operation == "media")
+    precondition(s.sourceIndex.title("ms0 7AC") == "Audio amplifier")
+    precondition(s.sourceIndex.result("ms0 7AC") == "1 record")
+    precondition(s.sourceIndex.result("ms0 72F") == "0 in reply")
+    precondition(s.sourceIndex.result("ms0 7D8") == "Negative")
+    precondition(s.sourceIndex.uds["ms0 7D8"]?.moduleCandidate == nil)
+    precondition(s.recordedRoutes.count == 11 && s.recordedRoutes.allSatisfy { $0.source.hasPrefix("ms0 ") })
+    precondition(s.recordedRoutes.filter { s.sourceIndex.uds[$0.source] == nil }.count == 8)
+    precondition(s.diagnosticReport.contains("Optical ring status unknown"))
+    precondition(!s.diagnosticReport.contains("PCM   hs0"))
+    waitFor("waiting")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    let result = call("diagnose_session")
+    precondition((result["scan_outcome"] as? Object)?["operation"] as? String == "media")
+    precondition((result["app_session"] as? Object)?["action"] as? String == "media")
+    precondition(result["fault_count"] as? Int == 1)
+    s.discardCapture()
+    waitFor("closed")
+    print("Media scan · profile, approval, cancellation, sharing and report passed")
+    return
   }
   if inspectionOnly {
     let action = AdapterAction.inspection
