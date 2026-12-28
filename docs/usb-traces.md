@@ -6,7 +6,7 @@ USB captures may contain unrelated device traffic, VINs and serial numbers. Keep
 
 ## Interpret the result
 
-Check the USB bus and device numbers, board type, status, firmware and number of request/reply pairs. USB bus and device numbers belong to that recording. They cannot establish a product ID, physical adapter identity or revision. The same board reply can come from different hardware. A capture matching the reference type 5 and firmware 1.1.16.0 does not establish that the user's cable, USB driver or vehicle works.
+Check the USB bus and device numbers, board type, status, firmware, bootloader and number of request/reply pairs. USB bus and device numbers belong to that recording. They cannot establish a product ID, physical adapter identity or revision. The same board reply can come from different hardware. A capture matching the reference type 5, firmware 1.1.16.0 and bootloader 1.1.8.0 does not establish that the user's cable, USB driver or vehicle works.
 
 A single board query with a complete reply can be inspected with or without a preceding echo. **Board query only** means the file contains just those pairs on the selected endpoints. The file may stop before a longer session begins. It cannot establish whether the adapter was disconnected from the vehicle. Neither CAN nor DS2 export is available for this result. See the [serial comparison](serial-board.md).
 
@@ -37,23 +37,29 @@ The [container reader](../src/mongoose/trace/records.rs) supports little-endian 
 
 The [USB decoder](../src/mongoose/trace.rs) rejects mixed bulk devices on the target endpoints, partial packets, unmatched USB requests and timestamp reversals. It caps the input at 500,000 records including statistics blocks and 1,024 concurrent USB requests. Only bulk endpoints 01 and 82 supply data. A cancelled empty IN transfer with status C0010000 after successful device close is allowed at the end, as observed in the public recordings.
 
-The decoder pairs submissions and completions, uses outbound submissions and inbound completions, joins split envelopes and separates bundled messages. It checks the [Mongoose framing](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/PROTOCOL.md), sequence, opcode, endpoints, status and board consistency across device open. Export requires a single device session from echo and board query through close. Other valid adapter sequences can be rejected. This is a consistency check on untrusted input.
+The decoder pairs submissions and completions, uses outbound submissions and inbound completions, joins split envelopes and separates bundled messages. It checks the [Mongoose framing](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/PROTOCOL.md), sequence, opcode, endpoints, status and board consistency across device open. Export requires a single device session from echo and board query through close. Both board replies must match the reference type and both version words. The initial state can be 1 or 2 and the final state must be 1. Other valid adapter sequences can be rejected. This is a consistency check on untrusted input.
 
 The DS2 importer and native serial path share the same ordering check. Before a matching transmit completion, received bytes can only be part of a single exact request echo. The entire echo must eventually match. A stale identification or fault reply that begins early invalidates the read. The capture reader then verifies DS2 length, address, checksum, acceptance and the selected module's request sequence using the existing reference reader.
 
 ## Independent comparison
 
-Four unmodified [MongoosePro JLR recordings](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/tree/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/windows) were checked on the build Mac. Each reported board type 5, final status 1 and firmware 1.1.16.0. None qualified as a DS2 reference.
+All 21 unmodified Windows [MongoosePro JLR recordings](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/tree/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/windows) were checked on the build Mac. A separate packet walk found 44 board replies across 20 files, all with type 5, firmware 1.1.16.0 and bootloader 1.1.8.0. The earlier B1 file at 16:04:35 contained no such reply. The Swift importer accepted 13 sessions and rejected eight, including a 250 kbit/s recording, multi-channel activity and incomplete transfers. Three sessions yielded CAN logs. None qualified as a DS2 reference. Repeated reads of one board do not establish coverage of different adapter revisions.
+
+The B2 recording independently returns firmware for selector 43 and bootloader for selector 42, in that order. The values agree with the little-endian 32-bit words at offsets 36 and 32 of the 180-byte board message, excluding its four-byte envelope. The importer checks the complete B2 sequence and omits the serial from its result. The first cable check sends none of the B2 queries. F1 contains two selector 3 readings, 14,073 and 13,966 mV. Those are adapter indications without an independent voltage measurement.
+
+Six originals have repeatable digest checks.
 
 | Recording | Command pairs | Received CAN frames |
 | --- | ---: | ---: |
 | B1 open and close, 16:06:45 | 8 | 0 |
+| B2 version | 11 | 0 |
+| F1 supply | 10 | 0 |
 | D1 wildcard pass | 13 | 9,869 |
 | E1 OBD supported PIDs | 14 | 1 |
 | E2 OBD VIN | 14 | 3 |
 
-The [optional test](../src/mongoose/trace_tests.rs) verifies all four original file digests, the three output digests computed separately from the transfer payloads, and re-import into the session reader. Set `RR_USBPCAP_ROOT` to the external `analysis/captures/windows` directory and run `cargo test --locked --lib trace_original_board_and_can_captures -- --ignored`. No original USB recording is shipped. CI exercises synthetic files with `cargo test --locked --lib mongoose::trace_tests`, the native driver tests and `out/render --usb-trace`.
+The [optional tests](../src/mongoose/trace_tests.rs) verify the six original file digests, the three output digests computed separately from the transfer payloads, and re-import into the session reader. Set `RR_USBPCAP_ROOT` to the external `analysis/captures/windows` directory and run `cargo test --locked --lib mongoose::trace_tests::trace_original_ -- --ignored`. No original USB recording is shipped. CI exercises synthetic files with `cargo test --locked --lib mongoose::trace_tests`, the native driver tests and `out/render --usb-trace`.
 
 ### Verify Wireshark imports
 
-On the build Mac the four original files and their Wireshark 4.2.2 conversions gave identical summaries and CAN exports. To repeat, use [editcap](https://www.wireshark.org/docs/man-pages/editcap.html) with `-F pcapng wire.pcap wire.pcapng` in each of the four capture directories. Add `RR_CHECK_PCAPNG=1` to the optional test above. The sources cover board and CAN exchanges on other hardware. The two converted fixtures under `tests/fixtures` are synthetic. CI checks the DS2 reference and CAN log from each format, including Swift file handling and the packaged application.
+On the build Mac the original B1, D1, E1 and E2 files and their Wireshark 4.2.2 conversions gave identical summaries and CAN exports. To repeat, use [editcap](https://www.wireshark.org/docs/man-pages/editcap.html) with `-F pcapng wire.pcap wire.pcapng` in each of the four capture directories. Add `RR_CHECK_PCAPNG=1` to the optional test above. The sources cover board and CAN exchanges on other hardware. The two converted fixtures under `tests/fixtures` are synthetic. CI checks the DS2 reference and CAN log from each format, including Swift file handling and the packaged application.

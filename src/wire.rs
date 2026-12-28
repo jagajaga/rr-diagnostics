@@ -353,43 +353,37 @@ impl<T: Pipe> Link<'_, T> {
         }
         Ok(())
     }
-    fn identify(&mut self) -> Result<(u8, u8, u32), String> {
+    fn identify(&mut self) -> Result<BoardIdentity, String> {
         if self.pipe.needs_echo() {
             self.command(DEVICE, 0x100, &[])?;
         }
         let b = self.command(DEVICE, 0x109, &[])?;
-        if b.len() != 180 {
-            return Err("Unrecognized board information length".into());
-        }
-        Ok((b[20], b[21], long(&b, 36)))
+        BoardIdentity::parse(&b).ok_or_else(|| "Unrecognized board information length".into())
     }
     fn run(&mut self, mode: Mode) -> Result<String, String> {
-        let (kind, state, fw) = self.identify()?;
-        let info = format!(
-            "Board {kind} · status {state} · firmware {}.{}.{}.{}",
-            fw >> 24,
-            (fw >> 16) & 255,
-            (fw >> 8) & 255,
-            fw & 255
-        );
+        let board = self.identify()?;
+        let info = board.summary();
         if matches!(mode, Mode::Identify) {
             return Ok(format!("{info}. No CAN channel opened."));
         }
-        if !reference_board(kind, state, fw) {
+        if !board.reference_match() {
             return Err(format!(
                 "{info}. No matching capture reference. CAN and serial blocked."
             ));
         }
         if matches!(mode, Mode::CheckPin8) {
+            if board.state != 1 {
+                return Err(format!("{info}. Pin 8 setup requires running firmware."));
+            }
             self.select_pin8()?;
             return Ok(format!("{info}. No diagnostic payload sent."));
         }
-        if state == 2 {
+        if board.state == 2 {
             self.command(DEVICE, 0x103, &[])?;
         }
         self.command(DEVICE, 3, &[])?;
         let b = self.command(DEVICE, 0x109, &[])?;
-        if b.len() != 180 || b[20] != kind || b[21] != 1 || long(&b, 36) != fw {
+        if BoardIdentity::parse(&b) != Some(BoardIdentity { state: 1, ..board }) {
             return Err("Board identity or firmware state mismatch".into());
         }
         self.power()?;
@@ -575,13 +569,48 @@ impl<T: Pipe> Link<'_, T> {
     }
 }
 
-pub(crate) fn reference_board(kind: u8, state: u8, fw: u32) -> bool {
-    kind == 5 && fw == 0x01011000 && matches!(state, 1 | 2)
+// The original USBPcap B2 version query independently returns the same
+// two words as the board reply. Never retain the adjacent serial number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct BoardIdentity {
+    pub kind: u8,
+    pub state: u8,
+    pub firmware: u32,
+    pub bootloader: u32,
+}
+pub(crate) fn version(word: u32) -> String {
+    let [a, b, c, d] = word.to_be_bytes();
+    format!("{a}.{b}.{c}.{d}")
+}
+impl BoardIdentity {
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        (b.len() == 180).then(|| Self {
+            kind: b[20],
+            state: b[21],
+            firmware: long(b, 36),
+            bootloader: long(b, 32),
+        })
+    }
+    fn reference_firmware(self) -> bool {
+        self.kind == 5 && self.firmware == 0x01011000 && matches!(self.state, 1 | 2)
+    }
+    pub fn reference_match(self) -> bool {
+        self.reference_firmware() && self.bootloader == 0x01010800
+    }
+    pub fn summary(self) -> String {
+        format!(
+            "Board {} · status {} · firmware {} · bootloader {}",
+            self.kind,
+            self.state,
+            version(self.firmware),
+            version(self.bootloader)
+        )
+    }
 }
 
 // The disconnected check accepts a single matching reply for each request.
 // In particular, a board reply buffered alongside the echo is stale.
-pub(crate) fn board_only(io: &mut impl Pipe) -> Result<(u8, u8, u32), String> {
+pub(crate) fn board_only(io: &mut impl Pipe) -> Result<BoardIdentity, String> {
     let mut link = link(io);
     let response = link.identify()?;
     if !link.rx.is_empty() {
@@ -742,6 +771,14 @@ mod tests {
                         "b4005251000001000981030000000000000000002c01000005010101b4b00000d85500000008010100100101",
                     );
                     r.resize(184, 0);
+                    if self.fault == "boot mismatch"
+                        || (self.fault == "boot changed" && self.ops.contains(&3))
+                    {
+                        r[36] ^= 1;
+                    }
+                    if self.fault == "bootloader state" {
+                        r[25] = 2;
+                    }
                     if self.fw_bad {
                         r[40] = 1
                     }
@@ -1434,6 +1471,36 @@ mod tests {
         assert!(note.contains("unconfirmed"));
         assert_eq!(silent.reads.len(), 1);
         assert!(silent.ops.ends_with(&[14, 14, 7, 5]));
+    }
+    #[test]
+    fn detached_pin8_never_starts_from_bootloader() {
+        let mut f = Fake {
+            fault: "bootloader state",
+            ..Default::default()
+        };
+        let (note, log) = exchange(&mut f, Mode::CheckPin8);
+        assert!(
+            note.contains("requires running firmware") && log.is_empty(),
+            "{note}"
+        );
+        assert_eq!(f.ops, [0x100, 0x109]);
+    }
+    #[test]
+    fn bootloader_mismatch_stops_before_channel_open() {
+        for fault in ["boot mismatch", "boot changed"] {
+            let mut f = Fake {
+                fault,
+                ..Default::default()
+            };
+            let (note, log) = exchange(&mut f, Mode::Obd);
+            assert!(note.contains("Incomplete") && log.is_empty(), "{note}");
+            assert!(!f.ops.contains(&6) && !f.ops.contains(&8) && !f.ops.contains(&12));
+            if fault == "boot mismatch" {
+                assert_eq!(f.ops, [0x100, 0x109]);
+            } else {
+                assert_eq!(f.ops, [0x100, 0x109, 3, 0x109, 5]);
+            }
+        }
     }
     #[test]
     fn fail_closed() {

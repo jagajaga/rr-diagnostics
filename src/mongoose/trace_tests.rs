@@ -34,6 +34,7 @@ fn command(tape: &mut Vec<Bulk>, node: u16, op: u16, data: &[u8]) {
         0x109 => {
             let mut board = vec![0; 168];
             board[8..12].copy_from_slice(&[5, 1, 1, 1]);
+            board[20..24].copy_from_slice(&0x01010800u32.to_le_bytes());
             board[24..28].copy_from_slice(&0x01011000u32.to_le_bytes());
             board
         }
@@ -690,4 +691,120 @@ fn classic_nanoseconds_match_microseconds() {
     assert_eq!(a.reference, other.reference);
     b[28..32].copy_from_slice(&1_000_000_000u32.to_le_bytes());
     bad_capture(b);
+}
+
+#[test]
+fn trace_unknown_bootloader_cannot_export_can_or_ds2() {
+    for mut t in [tape(), can_tape(0x0601, false)] {
+        for index in [3, 7] {
+            t[index].1[36] ^= 1;
+        }
+        let r = inspect_usb_trace(capture(&t), "BPM".into(), VIN.into());
+        assert!(
+            r.summary.contains("bootloader 1.1.8.1") && r.summary.contains("No export."),
+            "{}",
+            r.summary
+        );
+        assert!(
+            !r.ds2
+                && !r.responses
+                && r.can_log.is_none()
+                && r.reference.is_none()
+                && r.review.is_none()
+        );
+    }
+}
+
+#[test]
+fn version_queries_require_both_words_and_redact_serial() {
+    // Tests only. Sequence and widths from B2. The serial is fictional.
+    let mut t = open();
+    t.truncate(8);
+    for (selector, value) in [(43, 0x01011000), (42, 0x01010800)] {
+        command(&mut t, 1, 12, &words(&[selector]));
+        let seq = (t.len() / 2) as u16;
+        t.last_mut().unwrap().1 = envelope(0, 1, 0x800c, seq, &words(&[0, 0, selector, value]));
+    }
+    command(&mut t, 1, 0x13, &words(&[0]));
+    let mut payload = vec![0; 12];
+    payload.extend_from_slice(b"REDACTEDTEST0001\0");
+    t.last_mut().unwrap().1 = envelope(0, 1, 0x8013, 7, &payload);
+    command(&mut t, 1, 5, &[]);
+    let read = |rows: &[Bulk]| inspect_usb_trace(capture(rows), String::new(), String::new());
+    let result = read(&t);
+    assert!(
+        result.summary.contains("Both version queries match"),
+        "{}",
+        result.summary
+    );
+    assert!(
+        !result.summary.contains("REDACTED")
+            && result.can_log.is_none()
+            && result.reference.is_none()
+    );
+    for (i, offset) in [
+        (3, 36),
+        (7, 36),
+        (8, 16),
+        (9, 24),
+        (9, 28),
+        (10, 16),
+        (11, 24),
+        (11, 28),
+        (12, 16),
+        (13, 24),
+        (13, 44),
+    ] {
+        let mut bad = t.clone();
+        bad[i].1[offset] ^= 1;
+        assert!(
+            read(&bad).summary.starts_with("Cannot use"),
+            "{i} at {offset}"
+        );
+    }
+    for length in [10, 12] {
+        let mut partial = t[..length].to_vec();
+        command(&mut partial, 1, 5, &[]);
+        assert!(read(&partial).summary.starts_with("Cannot use"));
+    }
+}
+
+#[test]
+#[ignore = "Set RR_USBPCAP_ROOT to the unmodified B2 and F1 capture directories"]
+fn trace_original_version_and_power() {
+    use sha2::{Digest, Sha256};
+    let root = std::path::PathBuf::from(std::env::var_os("RR_USBPCAP_ROOT").unwrap());
+    for (name, digest, line) in [
+        (
+            "20260913T162339-b2-version",
+            "692fdf659b5e191f9bd8bad3ae57d7c63a50e07e879da7c9993f3732bba16c44",
+            "Both version queries match the board reply. Serial withheld.",
+        ),
+        (
+            "20260913T161407-f1-vbatt",
+            "14c68e001baa776ca3c24257bf588e013161f202e495f2be1567ce5794dc36c6",
+            "samples 2 · min 13966 mV · max 14073 mV",
+        ),
+    ] {
+        let bytes = std::fs::read(root.join(name).join("wire.pcap")).unwrap();
+        assert_eq!(
+            crate::gateway::hex(&Sha256::digest(&bytes)).to_lowercase(),
+            digest
+        );
+        let result = inspect_usb_trace(bytes, String::new(), String::new());
+        assert!(
+            result
+                .summary
+                .contains("firmware 1.1.16.0 · bootloader 1.1.8.0"),
+            "{}",
+            result.summary
+        );
+        assert!(result.summary.contains(line), "{}", result.summary);
+        assert!(
+            !result.ds2
+                && !result.responses
+                && result.reference.is_none()
+                && result.can_log.is_none()
+        );
+    }
 }

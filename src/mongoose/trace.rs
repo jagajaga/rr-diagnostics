@@ -2,7 +2,7 @@
 //! through to the driver. See docs/usb-traces.md for the accepted subset.
 mod records;
 use crate::gateway::hex;
-use crate::wire::{ds2_order_valid, reference_board};
+use crate::wire::{BoardIdentity, ds2_order_valid};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -233,7 +233,9 @@ struct Trace {
     request: Option<Command>,
     commands: u32,
     seq: u16,
-    board: Option<(u8, u8, u32)>,
+    board: Option<BoardIdentity>,
+    version_stage: u8,
+    supply: Option<(u32, u32, u32)>,
     opened: bool,
     checked: bool,
     closed: bool,
@@ -322,14 +324,55 @@ impl Trace {
 
     fn reply(&mut self, cmd: Command, b: &[u8]) -> Checked<()> {
         let d = cmd.data.as_slice();
+        // The recorded B2 version sequence is standalone and cannot
+        // supply a vehicle log or DS2 reference. Never expose serial bytes.
+        if self.version_stage != 0
+            || (cmd.node == DEVICE && cmd.op == 12 && d == 43u32.to_le_bytes())
+        {
+            let board = self.board.ok_or(ORDER)?;
+            let value = |id: u32, expected: u32| {
+                d == id.to_le_bytes()
+                    && b.len() == 28
+                    && long(b, 20) == id
+                    && long(b, 24) == expected
+            };
+            match (self.version_stage, cmd.node, cmd.op) {
+                (0, DEVICE, 12)
+                    if self.checked
+                        && self.channels == 0
+                        && self.supply.is_none()
+                        && value(43, board.firmware) =>
+                {
+                    self.version_stage = 1
+                }
+                (1, DEVICE, 12) if value(42, board.bootloader) => self.version_stage = 2,
+                (2, DEVICE, 0x13)
+                    if d == [0; 4]
+                        && b.len() == 41
+                        && long(b, 20) == 0
+                        && b[40] == 0
+                        && b[24..40].iter().all(u8::is_ascii_graphic) =>
+                {
+                    self.version_stage = 3
+                }
+                (3, DEVICE, 5) if d.is_empty() => self.closed = true,
+                _ => return Err(ORDER),
+            }
+            return Ok(());
+        }
         match (cmd.node, cmd.op) {
             (DEVICE, 0x109) if d.is_empty() && b.len() == 180 && self.channel.is_none() => {
-                let info = (b[20], b[21], long(b, 36));
-                if let Some((kind, initial, fw)) = self.board {
-                    if !matches!(initial, 1 | 2) {
+                let info = BoardIdentity::parse(b).ok_or(FRAME)?;
+                if let Some(initial) = self.board {
+                    if !matches!(initial.state, 1 | 2) {
                         return Err("Unrecognized initial board status.");
                     }
-                    if info.0 != kind || info.2 != fw || !self.opened || self.checked {
+                    if info.kind != initial.kind
+                        || info.firmware != initial.firmware
+                        || info.bootloader != initial.bootloader
+                        || !self.opened
+                        || self.checked
+                    {
                         return Err("Board identity changed or was repeated unexpectedly.");
                     }
                     self.checked = true;
@@ -342,6 +385,9 @@ impl Trace {
                 if b.len() != 28 || long(b, 20) != 3 || !(9000..36264).contains(&long(b, 24)) {
                     return Err("Missing or off-scale connector indication.");
                 }
+                let mv = long(b, 24);
+                let (count, min, max) = self.supply.unwrap_or((0, mv, mv));
+                self.supply = Some((count + 1, min.min(mv), max.max(mv)));
             }
             (DEVICE, 3) if !self.opened && d.is_empty() => self.opened = true,
             (DEVICE, 5)
@@ -490,25 +536,31 @@ impl Trace {
 
     fn review(self, module: String, vin: String) -> Checked<UsbTraceReview> {
         let (bus, device) = self.device.ok_or(FILE)?;
-        let (kind, state, fw) = self.board.ok_or(ORDER)?;
-        let [a, b, c, d] = fw.to_be_bytes();
-        let matched = self.closed && reference_board(kind, state, fw) && state == 1;
+        let board = self.board.ok_or(ORDER)?;
+        let matched = self.closed && board.reference_match() && board.state == 1;
         let ds2 = matched && self.reads > 0;
         let mut summary = format!(
-            "USB bus {bus} · device {device} · {} {}\nBoard {kind} · status {state} · firmware {a}.{b}.{c}.{d}\n",
+            "USB bus {bus} · device {device} · {} {}\n{}\n",
             self.commands,
             if self.commands == 1 {
                 "command with reply"
             } else {
                 "commands with replies"
-            }
+            },
+            board.summary()
         );
+        if self.version_stage == 3 {
+            summary.push_str("Both version queries match the board reply. Serial withheld.\n");
+        }
+        if let Some((n, min, max)) = self.supply {
+            writeln!(summary,"Connector indications · samples {n} · min {min} mV · max {max} mV · unverified adapter readings").unwrap();
+        }
         if self.board_only() {
             summary.push_str(
                 "Board query only. No device session or vehicle traffic verified. No export.",
             );
         } else if !matched {
-            summary.push_str("Board differs from the active firmware reference. No export.");
+            summary.push_str("Board status, firmware or bootloader differs from the active reference. No export.");
         } else if ds2 {
             let plural = if self.reads == 1 { "" } else { "s" };
             write!(summary,"Pin 8 requested · 9600 baud · even parity requested\n{} confirmed serial exchange{plural} · module and vehicle unverified",self.reads).unwrap();
@@ -529,7 +581,7 @@ impl Trace {
         } else {
             summary.push_str("No vehicle channel opened.");
         }
-        let responses = self.can.as_ref().is_some_and(|can| can.iso);
+        let responses = matched && self.can.as_ref().is_some_and(|can| can.iso);
         let can_log = self
             .can
             .filter(|can| matched && can.count > 0)

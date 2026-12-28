@@ -4,7 +4,7 @@ use super::{
     ACTIVE, Bench, Device, MaybeFuture, Pipe, UsbLayout, claim, collection, pipes, serial, session,
     validate_configuration,
 };
-use crate::wire::{board_only, reference_board};
+use crate::wire::{BoardIdentity, board_only};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -38,7 +38,8 @@ pub(super) fn inspect(serial: bool) -> Result<(Target, Device, UsbLayout), Strin
     Ok((target, device, layout))
 }
 
-type Identity = (u8, u8, u32);
+#[cfg(any(test, feature = "mcp"))]
+use crate::wire::version;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum Failure {
@@ -47,7 +48,7 @@ enum Failure {
     Invalid = 3,
     Cleanup = 4,
 }
-type Reading = Result<Identity, Failure>;
+type Reading = Result<BoardIdentity, Failure>;
 
 fn direct(usb: &mut impl Bench, pipe: &mut impl Pipe) -> Reading {
     let (result, close) = session(usb, || board_only(pipe));
@@ -156,7 +157,7 @@ impl BoardCheck {
             "Direct USB · open a USB session, send echo and board information requests, then close."
         };
         format!(
-            "18E1:0104 · USB revision {:04X}\n{action}\n\nDisconnect the vehicle end and close other diagnostic tools. No vehicle channel will be opened.\n\nShare the transport, USB revision, result, board type, status and firmware with this client. It may send them to a provider. No serial number, port path or vehicle log. Approval expires in one minute.",
+            "18E1:0104 · USB revision {:04X}\n{action}\n\nDisconnect the vehicle end and close other diagnostic tools. No vehicle channel will be opened.\n\nShare the transport, USB revision, result, board type, status, firmware and bootloader versions with this client. It may send them to a provider. No serial number, port path or vehicle log. Approval expires in one minute.",
             t.release
         )
     }
@@ -182,36 +183,38 @@ pub struct BoardReport {
     release: u16,
     reading: Reading,
 }
-fn version(fw: u32) -> String {
-    let [a, b, c, d] = fw.to_be_bytes();
-    format!("{a}.{b}.{c}.{d}")
-}
 impl BoardReport {
     pub(crate) fn payload(&self) -> Vec<u8> {
         let mut bytes = vec![u8::from(self.serial)];
         bytes.extend(self.release.to_be_bytes());
         match self.reading {
-            Ok((kind, status, fw)) => {
-                bytes.extend([0, kind, status]);
-                bytes.extend(fw.to_be_bytes());
+            Ok(board) => {
+                bytes.extend([0, board.kind, board.state]);
+                bytes.extend(board.firmware.to_be_bytes());
+                bytes.extend(board.bootloader.to_be_bytes());
             }
             Err(code) => {
                 bytes.push(code as u8);
-                bytes.resize(10, 0);
+                bytes.resize(crate::bridge::BOARD_BYTES, 0);
             }
         }
         bytes
     }
     #[cfg(any(test, feature = "mcp"))]
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
-        let &[serial, a, b, result, kind, status, w, x, y, z] = bytes else {
+        let &[serial, a, b, result, kind, status, w, x, y, z, i, j, k, l] = bytes else {
             return None;
         };
-        if serial > 1 || (result != 0 && bytes[4..] != [0; 6]) {
+        if serial > 1 || (result != 0 && bytes[4..] != [0; 10]) {
             return None;
         }
         let reading = match result {
-            0 => Ok((kind, status, u32::from_be_bytes([w, x, y, z]))),
+            0 => Ok(BoardIdentity {
+                kind,
+                state: status,
+                firmware: u32::from_be_bytes([w, x, y, z]),
+                bootloader: u32::from_be_bytes([i, j, k, l]),
+            }),
             1 => Err(Failure::Review),
             2 => Err(Failure::Transport),
             3 => Err(Failure::Invalid),
@@ -236,11 +239,12 @@ impl BoardReport {
         };
         let mut value = json!({"usb_id":"18E1:0104","device_release":format!("{:04X}",self.release),
             "transport":if self.serial {"usb_serial"}else{"direct_usb"},"result":result,"vehicle_verified":false});
-        if let Ok((kind, status, fw)) = self.reading {
-            value["kind"] = json!(kind);
-            value["status"] = json!(status);
-            value["firmware"] = json!(version(fw));
-            value["reference_match"] = json!(reference_board(kind, status, fw));
+        if let Ok(board) = self.reading {
+            value["kind"] = json!(board.kind);
+            value["status"] = json!(board.state);
+            value["firmware"] = json!(version(board.firmware));
+            value["bootloader"] = json!(version(board.bootloader));
+            value["reference_match"] = json!(board.reference_match());
         }
         value
     }
@@ -254,16 +258,13 @@ impl BoardReport {
             "Direct USB"
         };
         let message = match self.reading {
-            Ok((kind, status, fw)) => {
-                let verdict = if reference_board(kind, status, fw) {
+            Ok(board) => {
+                let verdict = if board.reference_match() {
                     "Reference fields match. Vehicle support remains unverified."
                 } else {
                     "Reference mismatch. Stop here."
                 };
-                format!(
-                    "Board {kind} · status {status} · firmware {}. {verdict}",
-                    version(fw)
-                )
+                format!("{}. {verdict}", board.summary())
             }
             Err(Failure::Review) => "Check expired, adapter changed or busy. Review again.".into(),
             Err(Failure::Transport) => {
@@ -377,6 +378,7 @@ mod tests {
         let mut board = vec![180, 0, 82, 81, 0, 0, 1, 0, 9, 129, 2, 0, 0, 0, 25, 119];
         board.resize(184, 0);
         board[24..26].copy_from_slice(&[5, 1]);
+        board[36..40].copy_from_slice(&[0, 8, 1, 1]);
         board[40..44].copy_from_slice(&[0, 16, 1, 1]);
         (echo, board)
     }
@@ -401,7 +403,15 @@ mod tests {
                 vec![echo.clone(), board[..split].into(), board[split..].into()],
                 None,
             );
-            assert_eq!(r, Ok((5, 1, 0x01011000)));
+            assert_eq!(
+                r,
+                Ok(BoardIdentity {
+                    kind: 5,
+                    state: 1,
+                    firmware: 0x01011000,
+                    bootloader: 0x01010800
+                })
+            );
             assert_eq!(
                 sent,
                 [
@@ -456,14 +466,25 @@ mod tests {
             let report = BoardReport {
                 serial: true,
                 release: 0x102,
-                reading: Ok((kind, state, fw)),
+                reading: Ok(BoardIdentity {
+                    kind,
+                    state,
+                    firmware: fw,
+                    bootloader: 0x01010800,
+                }),
             };
             let bytes = report.payload();
-            assert_eq!(bytes.len(), 10);
+            assert_eq!(bytes.len(), 14);
             let restored = BoardReport::decode(&bytes).unwrap();
             assert_eq!(restored.summary(), report.summary());
             assert_eq!(restored.json()["reference_match"], reference);
             assert_eq!(restored.json()["vehicle_verified"], false);
+            assert_eq!(restored.json()["bootloader"], "1.1.8.0");
+            assert!(BoardReport::decode(&bytes[..10]).is_none());
+            let mut changed = bytes;
+            changed[13] ^= 1;
+            let other = BoardReport::decode(&changed).unwrap();
+            assert_eq!(other.json()["reference_match"], false);
         }
     }
     #[test]
@@ -494,7 +515,15 @@ mod tests {
             [1, 0x82, 1, 0x82]
         );
         let (r, sent) = replay(vec![transfers[1].1.clone(), transfers[3].1.clone()], None);
-        assert_eq!(r, Ok((5, 1, 0x01011000)));
+        assert_eq!(
+            r,
+            Ok(BoardIdentity {
+                kind: 5,
+                state: 1,
+                firmware: 0x01011000,
+                bootloader: 0x01010800
+            })
+        );
         assert_eq!(sent.len(), 2);
         // The Windows trace varies the last two header bytes. Our requests zero them.
         for (command, index) in sent.iter().zip([0, 2]) {

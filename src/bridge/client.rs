@@ -43,7 +43,7 @@ fn receive(
     let mut header = [0; 5];
     socket.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
-    let board = kind == b'B';
+    let board = kind == BOARD_REQUEST;
     let ds2 = ds2_action(kind);
     let valid = if board {
         header[0] == BOARD_REPLY && size == BOARD_BYTES
@@ -337,7 +337,7 @@ impl AppClient {
             "cal29" => b'L',
             "telemetry" => b'P',
             "timeline" => b'T',
-            "board" => b'B',
+            "board" => BOARD_REQUEST,
             "release" => {
                 *current = None;
                 return Ok(json!({"state":"idle"}).to_string());

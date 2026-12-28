@@ -37,7 +37,9 @@ pub(crate) const TIMELINE_LIMIT: usize = 128 * 1024 * 1024;
 // Snapshot flags use only bits 0 (raw) and 1 (synthetic). A board result
 // has a separate, fixed wire format and can never carry a recording.
 const BOARD_REPLY: u8 = 4;
-const BOARD_BYTES: usize = 10;
+// Older helpers use B and expect ten bytes. Reject them before any review.
+const BOARD_REQUEST: u8 = b'W';
+pub(crate) const BOARD_BYTES: usize = 14;
 const REQUEST: Duration = Duration::from_secs(300);
 const GRANT: Duration = Duration::from_secs(900);
 
@@ -177,8 +179,8 @@ impl Peer {
             let ds2 = ds2_action(self.header[0]);
             let measurement = match self.header[0] {
                 _ if ds2.is_some() => None,
-                b'C' | b'S' | b'B' | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E' | b'J'
-                | b'L' | b'P' | b'T' => None,
+                b'C' | b'S' | BOARD_REQUEST | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E'
+                | b'J' | b'L' | b'P' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -196,7 +198,7 @@ impl Peer {
                 ),
                 measurement,
                 survey: self.header[0] == b'S',
-                board: self.header[0] == b'B',
+                board: self.header[0] == BOARD_REQUEST,
                 vin_search: self.header[0] == b'V',
                 inspection: self.header[0] == b'I',
                 address: self.header[0] == b'D',
@@ -1187,7 +1189,7 @@ mod tests {
             socket.write_all(header).unwrap();
             socket
         };
-        let payload = [0, 1, 0, 0, 5, 1, 1, 1, 16, 0];
+        let payload = [0, 1, 0, 0, 5, 1, 1, 1, 16, 0, 1, 1, 8, 0];
         let send = |id, confirmed| {
             let report = crate::BoardReport::decode(&payload).unwrap();
             relay.share_board(id, confirmed, std::sync::Arc::new(report))
@@ -1279,13 +1281,15 @@ mod tests {
         assert_eq!(result[0], 0);
         assert_eq!(&result[5..], log.as_bytes());
         relay.dismiss(req.id);
-        let _extra = open(b"B1234extra");
+        let _old = open(b"B1234");
         assert!(relay.poll().is_none());
-        let mut declined = open(b"B1234");
+        let _extra = open(b"W1234extra");
+        assert!(relay.poll().is_none());
+        let mut declined = open(b"W1234");
         let previous = relay.poll().unwrap();
         relay.dismiss(previous.id);
         assert_eq!(declined.read(&mut [0]).unwrap(), 0);
-        let mut socket = open(b"B12");
+        let mut socket = open(b"W12");
         assert!(relay.poll().is_none());
         socket.write_all(b"34").unwrap();
         let current = relay.poll().unwrap();
@@ -1300,13 +1304,13 @@ mod tests {
         assert!(send(current.id, true));
         assert!(relay.poll().unwrap().shared);
         assert!(!send(current.id, true));
-        let mut data = [0; 15];
+        let mut data = [0; 19];
         socket.read_exact(&mut data).unwrap();
-        assert_eq!(data[..5], [4, 0, 0, 0, 10]);
+        assert_eq!(data[..5], [4, 0, 0, 0, 14]);
         assert_eq!(data[5..], payload);
         relay.dismiss(current.id);
         assert_eq!(socket.read(&mut [0]).unwrap(), 0);
-        let mut expired = open(b"B1234");
+        let mut expired = open(b"W1234");
         let id = relay.poll().unwrap().id;
         relay
             .0

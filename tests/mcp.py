@@ -873,7 +873,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
+        expected = {"board": b"W", "current": b"C", "survey": b"S", "identify": b"V",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "telemetry": b"P",
                     "calibration": b"K", "obd29": b"E", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
@@ -1756,7 +1756,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         for key in ["serial", "confirmed", "command", "transport", "execute"]:
             rejected("request_session", action="board", **{key: True})
         wait_board("idle")
-        good = bytes([0, 1, 0, 0, 5, 1, 1, 1, 16, 0])
+        good = bytes([0, 1, 0, 0, 5, 1, 1, 1, 16, 0, 1, 1, 8, 0])
         with ask_board("current") as peer:
             reply_board(peer, fixture.read_bytes(), 0)
             wait_board("ready", capture=True)
@@ -1823,6 +1823,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             assert board["usb_id"] == "18E1:0104" and board["device_release"] == "0100"
             assert board["result"] == "reply_received" and board["transport"] == "direct_usb"
             assert (board["kind"], board["status"], board["firmware"]) == (5, 1, "1.1.16.0")
+            assert board["bootloader"] == "1.1.8.0"
             assert board["reference_match"] and not board["vehicle_verified"]
             assert "No operator-selected log" in call("diagnose_session")
             assert "No operator-selected log" in call("read_events", offset=0)
@@ -1835,8 +1836,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
 
         for flags, data in [
             (0, fixture.read_bytes()), (1, good), (2, good), (3, good), (5, good),
-            (4, good[:-1]), (4, good + b"x"), (4, b"\x02" + good[1:]),
-            (4, good[:3] + b"\x05" + bytes(6)), (4, good[:3] + b"\x02" + good[4:]),
+            (4, good[:10]), (4, good[:-1]), (4, good + b"x"), (4, b"\x02" + good[1:]),
+            (4, good[:3] + b"\x05" + bytes(10)), (4, good[:3] + b"\x02" + good[4:]),
         ]:
             with ask_board() as peer:
                 reply_board(peer, data, flags)
@@ -1844,10 +1845,10 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         for code, result in enumerate(["review_invalid", "transport_error", "invalid_reply",
                                        "cleanup_uncertain"], 1):
             with ask_board() as peer:
-                reply_board(peer, bytes([1, 1, 0, code]) + bytes(6))
+                reply_board(peer, bytes([1, 1, 0, code]) + bytes(10))
                 report = wait_board("ready")["board"]
                 assert report["result"] == result and report["transport"] == "usb_serial"
-                assert not any(key in report for key in ("firmware", "kind", "status"))
+                assert not any(key in report for key in ("bootloader", "firmware", "kind", "status"))
                 release_board()
                 assert peer.recv(1) == b""
         print("Board approval, typed relay replies, revocation and capture isolation passed")

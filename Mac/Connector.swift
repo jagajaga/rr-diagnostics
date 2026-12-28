@@ -705,7 +705,7 @@ struct ConnectionView: View {
             ? "~/.claude.json for Claude-Persist and Claude Code. Close Claude Code first. "
             : client.rawValue + ". ")
           + (!removing && setup.args.contains("--usb")
-            ? "The helper can report numeric USB details of a possible adapter or one newly attached device on request, even with RR Diagnostics closed. Reading and sharing firmware requires a separate approval in the app. "
+            ? "The helper can report numeric USB details of a possible adapter or one newly attached device on request, even with RR Diagnostics closed. Sharing firmware and bootloader versions requires separate approval in the app. "
             : "")
           + (!removing && sharing ? "The selected file will be read at every startup. " : "")
           + (!removing && setup.args.contains("--ccf")

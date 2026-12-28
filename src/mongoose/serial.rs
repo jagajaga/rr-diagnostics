@@ -112,6 +112,7 @@ mod tests {
         let mut reply = [0; 184];
         reply[..12].copy_from_slice(&[180, 0, 82, 81, 0, 0, 1, 0, 9, 129, 1, 0]);
         reply[24..26].copy_from_slice(&[5, 2]);
+        reply[36..40].copy_from_slice(&[0, 8, 1, 1]);
         reply[40..44].copy_from_slice(&[0, 16, 1, 1]);
         reply
     }
@@ -145,11 +146,21 @@ mod tests {
 
     fn check_board(reply: [u8; 184]) {
         one_request(reply, |cdc| {
-            assert_eq!(crate::wire::board_only(cdc).unwrap(), (5, 2, 0x01011000));
+            assert_eq!(
+                crate::wire::board_only(cdc).unwrap(),
+                crate::wire::BoardIdentity {
+                    kind: 5,
+                    state: 2,
+                    firmware: 0x01011000,
+                    bootloader: 0x01010800
+                }
+            );
         });
         one_request(reply, |cdc| {
             let (note, log) = exchange(cdc, Mode::Identify);
-            assert!(note == "Board 5 · status 2 · firmware 1.1.16.0. No CAN channel opened.");
+            assert!(
+                note == "Board 5 · status 2 · firmware 1.1.16.0 · bootloader 1.1.8.0. No CAN channel opened."
+            );
             assert!(log.is_empty());
         });
     }
