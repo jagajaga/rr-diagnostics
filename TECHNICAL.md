@@ -167,6 +167,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Discover UDS responders | Fixed physical addresses, 22 F1 90 and conditional 19 02 AF with host ISO-TP flow control | VIN candidate and status-filtered fault records on the chosen bus |
 | Scan both CAN buses | Year-specific HS then MS candidates with per-target VIN and gated fault reads | One log and an adapter journal, including incomplete operations |
 | Media module scan | 2010–12 MS-CAN gateway and ten optional destinations with VIN and conditional fault reads | [Read sequence and limits](#media-module-scan) |
+| Scan faults by address | Two opening VIN checks, then conditional 19 02 AF at fixed addresses, including some without a VIN reply | [Eligibility and interpretation](#scan-faults-by-address) |
 | Detailed two-bus scan | Survey routes with 19 03, indexed 19 04, rechecks and six fixed 22 identifiers after matching VIN and valid fault list | [Per-source coverage](#detailed-two-bus-scan), raw replies, part numbers and journal |
 | Extended records | [One selected fault](docs/snapshots.md#extended-fault-records) on a survey route, VIN, 19 02 AF, 19 06 for that DTC and a fault recheck | Up to 192 bytes following the DTC status, candidate counters and adapter journal |
 | Record SDD measurement | One candidate route, VIN check and individual 22 reads for one to six identifiers | Up to 30 replies total and all eligible fields in the selected identifiers |
@@ -325,9 +326,23 @@ The reader checks the parking brake and powertrain destinations first. If neithe
 
 The scripted adapter tests cover both widths, VIN and engine mismatches, silence, refusals, power loss, cancellation and channel closure. A macOS pseudo-terminal also exercises all 20 earlier candidates through the native serial transport with a synthetic peer. For the independent response comparison, set `RR_D4_SESSION` to the external Discovery 4 JSON path when running `tests/mcp.py`. Only the 30 positive fault-read payloads are interpreted, with synthetic framing and timing. They contain 10 fault records and 23 empty replies. This checks decoding, without confirming a single L322 ECU. The [synthetic survey](tests/survey.log) covers two networks, two refusals and an explicit empty response. Set `RR_SURVEY_FIXTURE` to its absolute path for `./verify.sh`.
 
+### Scan faults by address
+
+**Isolated bench only.** This separately approved operation uses the [same candidate routes](#two-bus-survey). It tests whether a controller can report faults when it cannot supply a VIN. The survey and detailed scan retain their stricter requirement for a matching VIN at every queried address.
+
+1. Request `22 F1 90` on HS at the parking brake and powertrain addresses before any fault requests. Require at least one recognized L322 VIN for the selected year and engine. Every VIN received throughout the scan must match it.
+2. Reuse those two results and request the VIN at each remaining address in order. At each route request [faults by status mask](https://udsoncan.readthedocs.io/en/latest/udsoncan/services.html#udsoncan.services.ReadDTCInformation.Subfunction.reportDTCByStatusMask) once with `19 02 AF` after a match, VIN silence or a VIN [negative response](https://uds.readthedocs.io/en/latest/pages/knowledge_base/diagnostic_message.html) of `11` (service unsupported) or `31` (out of range). Other final refusals skip that read. A pending reply does not authorize a new request.
+3. Switch from HS to MS only after closing HS. Stop starting new requests after 120 seconds. Power, transport, VIN conflicts and invalid replies can end the scan early. [ISO-TP](https://docs.kernel.org/networking/iso15765-2.html) flow control can transmit during a read. No session change, fault clearing or writes are requested.
+
+The [driver](src/wire/address.rs) implements an experimental policy. A fault list without a matching VIN belongs to the bus and address. The module name is a candidate. Zero records means an explicit empty reply for mask AF. Silent, skipped and refused reads have no count. Neither a VIN from another address nor a fault response proves module identity or fitment.
+
+The [reader](src/capture/address.rs) checks the sequence of replies against the plan, opening VIN, negative responses and unanswered windows. A stopped, incomplete or inconsistent log cannot supply the full table. This is a consistency check on a saved response log. It cannot authenticate the file, prove a request was sent or attribute a reply to a particular physical ECU.
+
+The [synthetic 2008 example](tests/fixtures/address.log) has five returned lists, three without a local VIN. A software peer tests both address widths and the earlier plan over a Mac virtual serial port. For the optional comparison set `RR_D4_SESSION` to the [Discovery 4 recording](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/fixtures/captured/l319_my10_fault_code_pass_and_clear_2026-12-03.json) and run `cargo test --locked --lib address_scan_replays_overlapping_discovery4_read_responses -- --ignored`. Of 12 overlapping pairs, 11 returned lists containing three records in total. The replay uses read responses only. It cannot validate an L322 route, Mongoose firmware or electrical behaviour.
+
 ### Media module scan
 
-**2010–12 only, experimental, isolated bench only.** The [fixed table](src/wire/media.rs) covers one audio gateway and ten optional destinations. This operation is separate from both two-bus scans. It opens one 11-bit MS-CAN channel at 125 kbit/s on pins 3/11. Each row has its own exact receive filter. It neither drives a fibre interface nor tests optical continuity.
+**2010–12 only, experimental, isolated bench only.** The [fixed table](src/wire/media.rs) covers one audio gateway and ten optional destinations. This operation is separate from the two-bus scans. It opens one 11-bit MS-CAN channel at 125 kbit/s on pins 3/11. Each row has its own exact receive filter. It neither drives a fibre interface nor tests optical continuity.
 
 | Candidate | Request | Reply candidate | Independent 2010 Discovery 4 fault read |
 | --- | --- | --- | --- |

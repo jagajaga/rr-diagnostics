@@ -325,6 +325,17 @@ pub fn survey_capture(
 }
 
 #[uniffi::export]
+pub fn address_capture(
+    year: u16,
+    engine: String,
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    scan_networks(year, engine, serial, confirmed, control, Mode::Address)
+}
+
+#[uniffi::export]
 pub fn inspection_capture(
     year: u16,
     engine: String,

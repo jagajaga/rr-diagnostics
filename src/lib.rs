@@ -14,7 +14,8 @@ pub fn freeze_log(log: String) -> bool {
 
 pub use mongoose::{BoardCheck, BoardReport, collect_usb, mongoose_bench, review_board};
 pub use mongoose::{
-    VehicleCapture, inspection_capture, jlr_capture, jlr_targets, media_capture, survey_capture,
+    VehicleCapture, address_capture, inspection_capture, jlr_capture, jlr_targets, media_capture,
+    survey_capture,
 };
 use nusb::MaybeFuture;
 pub use wire::{CandidateRoute, SurveyControl, media_routes, survey_routes};

@@ -19,6 +19,8 @@ pub(crate) mod parts;
 pub use parts::ModulePart;
 pub(crate) mod archive;
 pub use archive::SnapshotCoverage;
+mod address;
+pub use address::{AddressResult, address_log};
 mod extended;
 pub use extended::ExtendedRecord;
 mod obd;
@@ -44,6 +46,7 @@ pub struct Analysis {
     pub telemetry_sources: Vec<TelemetrySource>,
     pub configuration_broadcasts: Vec<ConfigurationBroadcast>,
     pub vin_search: Option<VinSearchEvidence>,
+    pub address_results: Vec<AddressResult>,
     pub extended_records: Vec<ExtendedRecord>,
     pub snapshot_coverage: Vec<SnapshotCoverage>,
     pub module_parts: Vec<ModulePart>,
@@ -422,7 +425,10 @@ impl ScanOutcome {
         if self.operator_stop && !self.incomplete {
             return false;
         }
-        let survey = matches!(self.operation.as_str(), "survey" | "inspection" | "media");
+        let survey = matches!(
+            self.operation.as_str(),
+            "survey" | "inspection" | "media" | "address"
+        );
         let uds = matches!(
             self.operation.as_str(),
             "identify" | "uds" | "measurement" | "snapshot" | "parts" | "archive" | "extended"
@@ -430,6 +436,7 @@ impl ScanOutcome {
         if !matches!(
             self.operation.as_str(),
             "survey"
+                | "address"
                 | "inspection"
                 | "media"
                 | "identify"
@@ -560,7 +567,7 @@ pub(crate) fn annotate_with_plan(
     }
     if matches!(
         outcome.operation.as_str(),
-        "survey" | "inspection" | "media"
+        "survey" | "inspection" | "media" | "address"
     ) {
         let plan = if outcome.operation == "media" {
             crate::media_routes(year)
@@ -616,6 +623,10 @@ pub(crate) fn measurement_count(log: &str) -> Option<usize> {
 
 // A dedicated scan grant must never carry an unrelated log. Accept
 // stopped captures (including unfinished ISO-TP) for explicit review.
+pub(crate) fn survey_log(log: &str) -> bool {
+    scan_log(log, "survey")
+}
+
 pub(crate) fn inspection_log(log: &str) -> bool {
     scan_log(log, "inspection")
 }
@@ -667,7 +678,34 @@ fn scan_log(log: &str, operation: &str) -> bool {
             return false;
         }
     }
-    !routes.is_empty()
+    if routes.is_empty() {
+        return false;
+    }
+    if matches!(operation, "survey" | "inspection") {
+        // A fault response without an earlier VIN at the same address
+        // belongs outside both of these permissions, even if retagged.
+        // Partial captures may end before a complete reply is assembled.
+        let mut identified = BTreeSet::new();
+        let data = analyze(log.into());
+        for packet in &data.packets {
+            match packet.bytes.as_slice() {
+                [0x62, 0xf1, 0x90, vin @ ..]
+                    if packet.description.is_some()
+                        && std::str::from_utf8(vin)
+                            .ok()
+                            .and_then(|v| crate::identify(v.into()))
+                            .is_some() =>
+                {
+                    identified.insert(&packet.source);
+                }
+                [0x59, ..] | [0x7f, 0x19, ..] if !identified.contains(&packet.source) => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+    }
+    true
 }
 
 #[uniffi::export]
@@ -856,6 +894,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         parts::mark_conflicts(&mut out);
         obd::summarize(&mut out);
         telemetry::summarize(&log, &mut out);
+        address::summarize(&log, &mut out);
         out.uds_sources = uds::summarize(&out);
         archive::summarize(&mut out);
         extended::summarize(&log, &mut out);

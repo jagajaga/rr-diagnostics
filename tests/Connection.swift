@@ -77,7 +77,7 @@ func testConnection() throws {
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
-  freezeOnly: Bool = false, telemetryOnly: Bool = false
+  freezeOnly: Bool = false, telemetryOnly: Bool = false, addressOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -165,6 +165,7 @@ func testConnection() throws {
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     precondition(r.freeze == (action == "freeze"))
     precondition(r.telemetry == (action == "telemetry"))
+    precondition(r.address == (action == "address"))
     return r.id
   }
   _ = rpc(
@@ -187,6 +188,144 @@ func testConnection() throws {
     let until = Date().addingTimeInterval(5)
     while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     precondition(!s.busy)
+  }
+  if addressOnly {
+    let action = AdapterAction.address
+    let blocked: Session.SurveyRunner = { _, _, _, _ in fatalError("Unauthorized address scan") }
+    let diesel = s.profile
+    precondition(action.usesCAN && action.usesSurveyControl && !action.selectable)
+    precondition(action.routes(year: 2006).isEmpty)
+    for year: UInt16 in [2008, 2010] {
+      let warning = action.warning(.hs29, serial: true, year: year)
+      for term in ["PBM", "PCM", "22 F1 90", "19 02 AF", "11", "31", "No writes", "120", "USB serial"] {
+        precondition(warning.contains(term))
+      }
+      precondition(!warning.contains("19 04"))
+      for route in surveyRoutes(year: year) { precondition(warning.contains(route.requestId)) }
+    }
+    s.choose(s.options.first { $0.year == 2006 }!)
+    s.runAdapter(action, route: .hs11, serial: false, runAddress: blocked, runSurvey: blocked)
+    precondition(!s.busy && !s.notice.isEmpty)
+    s.choose(diesel)
+    s.transportSerial = true
+    let stop = SurveyControl()
+    stop.stop()
+    precondition(addressCapture(
+      year: 2008, engine: diesel.engine, serial: true, confirmed: false, control: SurveyControl()
+    ).log.isEmpty)
+    precondition(addressCapture(
+      year: 2008, engine: diesel.engine, serial: false, confirmed: true, control: stop
+    ).log.isEmpty)
+
+    let log = try String(contentsOfFile: "tests/fixtures/address.log", encoding: .utf8)
+    let frames = log.split(separator: "\n").dropFirst().joined(separator: "\n") + "\n"
+    let plan = action.routes(year: 2008)
+    let markers = plan.enumerated().map { i, route in
+      "\(i+1)/\(plan.count) · \(route.module) candidate · \(route.source)"
+        + (route.module == "TCCM" ? "\nNo verified VIN here · skipped fault request" : "")
+    }
+    let note = "14 received frames\n" + markers.joined(separator: "\n") + String(repeating: "\nNo response in window", count: 29)
+    let scan: Session.SurveyRunner = { year, engine, serial, _ in
+      precondition(year == 2008 && engine == "3.6 TDV8" && serial)
+      return VehicleCapture(note: note, log: frames)
+    }
+    let tagged = annotateScan(log: frames, note: note, operation: "address", year: 2008)
+    precondition(addressLog(log: tagged) && addressLog(log: log) && !addressLog(log: survey))
+    s.adopt(analyze(log: log), rawMode: false, synthetic: true, sourceText: log)
+    let prior = s.captureRevision
+    _ = call("request_session", ["action": "address", "source": "hs0 18DAF118"], reject: true)
+    for name in ["survey", "inspection"] {
+      let other = ask(name)
+      s.runAdapter(action, route: .hs29, serial: true, requestID: other,
+        runAddress: blocked, runInspection: blocked, runSurvey: blocked)
+      precondition(!s.busy && !s.canShare)
+      s.decline(other)
+      waitFor("closed")
+    }
+
+    let id = ask("address")
+    precondition(!s.canShare && s.request?.scanAction == action)
+    let review = ConnectionApproval(
+      id: id, code: s.request!.code, revision: prior, scan: action, profile: s.title, serial: true,
+      detail: action.warning(.hs29, serial: true, year: 2008))
+    precondition(review.currentScan(in: s, serial: true) == action)
+    s.transportSerial = false
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.runAdapter(action, route: .hs29, serial: true, requestID: id, runAddress: blocked)
+    precondition(!s.busy)
+    s.transportSerial = true
+    s.runAdapter(.survey, route: .hs29, serial: true, requestID: id, runSurvey: blocked)
+    precondition(!s.busy)
+    s.share(id, revision: prior)
+    waitFor("waiting")
+    s.runAdapter(action, route: .hs29, serial: true, requestID: id, runAddress: scan)
+    precondition(s.activeSurvey != nil && s.surveyAction == action && s.runningRequest(id))
+    s.decline(id)
+    precondition(s.stopping)
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.scanOutcome?.operatorStop == true)
+    let invalid = ask("address")
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.runAdapter(action, route: .hs29, serial: true, requestID: invalid, runAddress: blocked)
+    precondition(!s.busy && s.unsavedLog != nil)
+    s.discardCapture()
+    s.runAdapter(action, route: .hs29, serial: true, requestID: invalid, runAddress: { _, _, _, _ in
+      VehicleCapture(note: note + "\nCleanup incomplete", log: frames)
+    })
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.addressResults.isEmpty == true)
+    precondition(!s.eligibleReferences && !s.cleanUDSSource("hs0 18DAF110"))
+    s.discardCapture()
+
+    let stale = ask("address")
+    s.runAdapter(action, route: .hs29, serial: true, requestID: stale, runAddress: scan)
+    finish()
+    precondition(s.canShare)
+    s.choose(s.options.first { $0.year == 2010 }!)
+    waitFor("closed")
+    precondition(!s.canShare)
+    s.choose(diesel)
+    s.discardCapture()
+
+    let fresh = ask("address")
+    s.runAdapter(action, route: .hs29, serial: true, requestID: fresh, runAddress: scan)
+    finish()
+    precondition(s.page == .systems && s.canShare && !s.adapterActive)
+    let result = s.capture!
+    precondition(result.addressResults.count == 20 && result.faults.count == 3)
+    let report = s.diagnosticReport
+    precondition(report.contains("5 of 20 returned fault lists · 3 without a matching VIN"))
+    for entry in result.addressResults {
+      precondition(report.contains(entry.evidence))
+      if entry.noLocalVIN {
+        precondition(s.sourceIndex.title(entry.source) == entry.source)
+        precondition(!s.cleanUDSSource(entry.source))
+      }
+    }
+    for term in ["Read skipped", "Read refused", "No fault reply", "0 in reply", "VIN refused"] {
+      precondition(report.contains(term), term)
+    }
+    s.showRouteCoverage = true
+    s.share(fresh, revision: prior)
+    waitFor("waiting")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    let grant = ConnectionApproval(
+      id: fresh, code: s.request!.code, revision: s.captureRevision, scan: nil, profile: s.title,
+      serial: true, detail: "Address scan")
+    precondition(grant.currentShare(in: s, serial: true))
+    precondition(!grant.currentShare(in: s, serial: false))
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    let shared = call("diagnose_session")
+    precondition((shared["address_results"] as? [Object])?.count == 20)
+    precondition((shared["app_session"] as? Object)?["action"] as? String == "address")
+    s.discardCapture()
+    waitFor("closed")
+    precondition(!s.showRouteCoverage && !s.canShare)
+    print("Address scan · VIN coverage, separate approvals, stale grants and revocation passed")
+    return
   }
   if telemetryOnly {
     let action = AdapterAction.monitor

@@ -108,6 +108,7 @@ pub struct RelayRequest {
     pub board: bool,
     pub vin_search: bool,
     pub inspection: bool,
+    pub address: bool,
     pub media: bool,
     pub freeze: bool,
     pub telemetry: bool,
@@ -156,7 +157,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' | b'B' | b'V' | b'I' | b'A' | b'F' | b'P' | b'T' => None,
+                b'C' | b'S' | b'B' | b'V' | b'I' | b'D' | b'A' | b'F' | b'P' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -177,6 +178,7 @@ impl Peer {
                 board: self.header[0] == b'B',
                 vin_search: self.header[0] == b'V',
                 inspection: self.header[0] == b'I',
+                address: self.header[0] == b'D',
                 media: self.header[0] == b'A',
                 freeze: self.header[0] == b'F',
                 telemetry: self.header[0] == b'P',
@@ -395,6 +397,20 @@ impl AppRelay {
         {
             return false;
         }
+        // A quick survey may contain an interrupted run. It cannot grant an
+        // address scan, which also asks for faults without a local VIN.
+        if request.survey
+            && (flags & 1 != 0
+                || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::survey_log))
+        {
+            return false;
+        }
+        if request.address
+            && (flags & 1 != 0
+                || !std::str::from_utf8(&bytes).is_ok_and(|log| crate::address_log(log.to_owned())))
+        {
+            return false;
+        }
         if request.inspection
             && (flags & 1 != 0
                 || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::inspection_log))
@@ -507,6 +523,79 @@ mod tests {
         assert_eq!(data[0], 2);
         assert_eq!(&data[1..5], &(log.len() as u32).to_be_bytes());
         assert_eq!(&data[5..], log.as_bytes());
+        relay.dismiss(req.id);
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn address_and_quick_survey_need_distinct_approvals() {
+        let dir = std::env::temp_dir().join(format!("rr-address-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = |header: &[u8]| {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(header).unwrap();
+            (socket, relay.poll().unwrap())
+        };
+        let address = include_str!("../tests/fixtures/address.log");
+        let partial = crate::annotate_scan(
+            include_str!("../tests/survey.log").into(),
+            "Incomplete session · Stopped by operator · 13 received frames".into(),
+            "survey".into(),
+            2008,
+        );
+        let (mut quick, old) = open(b"S1234");
+        assert!(old.survey && !old.address);
+        assert!(!relay.share(old.id, true, false, false, address.into()));
+        assert!(!relay.share(old.id, true, true, false, partial.clone()));
+        assert!(relay.share(old.id, true, false, true, partial.clone()));
+        let mut data = vec![0; partial.len() + 5];
+        quick.read_exact(&mut data).unwrap();
+        assert_eq!(&data[5..], partial.as_bytes());
+        relay.dismiss(old.id);
+        let (mut socket, req) = open(b"D1234");
+        assert!(
+            req.address
+                && !req.survey
+                && !req.inspection
+                && !req.media
+                && !req.timeline
+                && !req.board
+                && !req.vin_search
+                && !req.freeze
+                && !req.telemetry
+                && !req.shared
+                && req.measurement.is_none()
+        );
+        assert_eq!(old.code, req.code);
+        assert_ne!(old.id, req.id);
+        assert!(!relay.share(old.id, true, false, false, address.into()));
+        assert!(!relay.share(req.id, false, false, false, address.into()));
+        assert!(!relay.share(req.id, true, true, false, address.into()));
+        for invalid in [
+            partial,
+            address.replace("address", "survey"),
+            address.replacen("\"incomplete\":false", "\"incomplete\":true", 1),
+            address.replace("hs0", "ms0"),
+            include_str!("../tests/fixtures/inspection.log").to_owned(),
+        ] {
+            assert_ne!(invalid, address);
+            assert!(!relay.share(req.id, true, false, true, invalid));
+        }
+        assert!(!relay.poll().unwrap().shared);
+        assert!(relay.share(req.id, true, false, true, address.into()));
+        assert!(!relay.share(req.id, true, false, true, address.into()));
+        let mut data = vec![0; address.len() + 5];
+        socket.read_exact(&mut data).unwrap();
+        assert_eq!(data[0], 2);
+        assert_eq!(&data[1..5], &(address.len() as u32).to_be_bytes());
+        assert_eq!(&data[5..], address.as_bytes());
         relay.dismiss(req.id);
         assert_eq!(socket.read(&mut [0]).unwrap(), 0);
         relay.stop();
@@ -766,6 +855,7 @@ mod tests {
             b"S1234",
             b"V1234",
             b"I1234",
+            b"D1234",
             b"A1234",
             b"F1234",
             b"T1234",
@@ -988,9 +1078,9 @@ mod tests {
         assert!(!send(first.id, false));
         relay.dismiss(first.id);
         assert_eq!(c.read(&mut [0]).unwrap(), 0);
-        let mut s = open(b"S1234");
+        let mut s = open(b"C1234");
         let second = relay.poll().unwrap();
-        assert!(second.survey && second.code == first.code && second.id != first.id);
+        assert!(!second.survey && second.code == first.code && second.id != first.id);
         assert!(!send(first.id, true));
         assert!(send(second.id, true));
         assert!(!send(second.id, true));

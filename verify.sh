@@ -16,6 +16,9 @@ RR_MEDIA_FIXTURE="$PWD/tests/fixtures/media.log" "$app/Contents/MacOS/RRDiagnost
 RR_MEDIA_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_MEDIA_EARLY=1 RR_SCREEN="USB devices" RR_OPERATION=media "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_INSPECTION_FIXTURE="$PWD/tests/fixtures/inspection.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_ADDRESS_FIXTURE="$PWD/tests/fixtures/address.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_ADDRESS_TABLE=1 RR_ADDRESS_FIXTURE="$PWD/tests/fixtures/address.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_ADDRESS_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_INSPECTION_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_IDENTIFY_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -34,7 +37,7 @@ RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics"
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-for operation in media inspection identify pin8 parking heater timeline; do
+for operation in media address inspection identify pin8 parking heater timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package

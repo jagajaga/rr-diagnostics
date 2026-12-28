@@ -8,6 +8,7 @@ pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
 mod pin8;
 mod power;
 pub use monitor::MonitorControl;
+mod address;
 mod archive;
 mod targeted;
 pub use archive::{archive_capture, archive_review};
@@ -63,6 +64,7 @@ pub(crate) enum Mode {
     ),
     Media(u16, String, std::sync::Arc<SurveyControl>),
     Inspection(u16, String, std::sync::Arc<SurveyControl>),
+    Address(u16, String, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
     Scan,
@@ -356,6 +358,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Parts(request, control) => self.read_parts(request, &control)?,
             Mode::Fault(request, control, kind) => self.read_fault(request, &control, kind)?,
             Mode::VinSearch(control) => self.find_vehicle(&control)?,
+            Mode::Address(year, engine, control) => self.address_scan(year, &engine, &control)?,
             Mode::Survey(year, engine, control) => {
                 self.survey(year, &engine, &control, Scan::Quick)?
             }
@@ -588,6 +591,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    mod address_tests;
     mod filter_trace;
     mod freeze_tests;
     mod heater_tests;

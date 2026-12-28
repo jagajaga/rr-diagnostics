@@ -285,6 +285,9 @@ try:
     if index:
         both = json.loads(call('analyze_capture',log=scan+'(0.13) hs0 18DAF12B#075902AF132B2209'))
         assert [x['source'] for x in both['sdd_candidates']]==['hs0 18DAF110','hs0 18DAF12B']
+        by_address = Path('tests/fixtures/address.log').read_text()
+        addressed = json.loads(call('analyze_capture', log=by_address))
+        assert [x['source'] for x in addressed['sdd_candidates']] == ['hs0 18DAF110']
     print("UDS uncertainty, route selection and per-source results passed")
     assert 'C1A20' in call('read_events',offset=0)
     assert 'P0401' in call('analyze_capture',log=fixture.read_text())
@@ -720,7 +723,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer, _ = listener.accept()
         peer.settimeout(3)
         expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
-                    "inspection": b"I", "media": b"A", "freeze": b"F", "telemetry": b"P",
+                    "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "telemetry": b"P",
                     "timeline": b"T"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
@@ -883,6 +886,108 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             wait_board("closed")
     print("OBD telemetry source masks, sequential readings, approval and revocation passed")
     # OBD telemetry end
+
+    # Address grant start
+    address = Path("tests/fixtures/address.log").read_bytes()
+    missing_tail = b"\n".join(address.splitlines()[:-1])
+    survey_body = Path("tests/survey.log").read_bytes()
+    survey_meta = dict(operation="survey", incomplete=True, operator_stop=True, cleanup_uncertain=False,
+                       routes_not_reached=[], survey_fault_reads_skipped=["hs0 18DAF118"],
+                       discovery_fault_reads_skipped=0, unanswered_windows=0, missing_primary=0,
+                       missing_secondary=0)
+    partial_survey = b"# rr-scan-v1 " + json.dumps(survey_meta).encode() + b"\n" + survey_body
+
+    def check_address_report(report):
+        assert report["scan_outcome"]["operation"] == "address"
+        assert not report["scan_outcome"]["incomplete"] and report["fault_count"] == 3
+        assert "VIN" in report["address_limits"] and len(report["address_results"]) == 20
+        routes = {r["source"]: r for r in report["address_results"]}
+        assert len(routes) == 20 and set(routes) == {r["source"] for r in report["route_candidates"]}
+        expected = {
+            "hs0 18DAF12A": ("PBM", "silent", "empty", 0),
+            "hs0 18DAF110": ("PCM", "matched", "records", 1),
+            "hs0 18DAF118": ("TCM", "refused", "records", 1),
+            "hs0 18DAF119": ("TCCM", "refused", "skipped", None),
+            "hs0 18DAF11A": ("RDCM", "silent", "refused", None),
+            "hs0 18DAF12B": ("RLM", "matched", "empty", 0),
+            "ms0 18DAF180": ("ACM", "silent", "records", 1),
+            "ms0 18DAF16D": ("RDUM", "silent", "silent", None),
+        }
+        for source, wanted in expected.items():
+            row = routes[source]
+            assert (row["module"], row["identity"], row["fault_response"], row["records"]) == wanted, row
+        assert routes["hs0 18DAF118"]["vin_nrc"] == 0x31
+        assert routes["hs0 18DAF119"]["vin_nrc"] == 0x22
+        assert routes["hs0 18DAF11A"]["fault_nrc"] == 0x11
+        assert routes["hs0 18DAF11A"]["vin_nrc"] is None
+        replies = {r["source"]:r for r in report["uds_sources"]}
+        for source in ("hs0 18DAF118", "ms0 18DAF180", "hs0 18DAF12A"):
+            assert not replies[source]["vin_reply"] and replies[source]["module_candidate"] is None
+        assert any("without a matching VIN" in msg for msg in report["next_checks"])
+        return routes
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "(address)" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+        for extra in [dict(address=0x18DA10F1), dict(serial=True), dict(confirmed=True),
+                      dict(source="hs0 18DAF110"), dict(command="clear"), dict(raw=True), dict(year=2008)]:
+            rejected("request_session", action="address", **extra)
+        wait_board("idle")
+        check_address_report(json.loads(call("analyze_capture", log=address.decode())))
+        assert not json.loads(call("analyze_capture", log=missing_tail.decode()))["address_results"]
+        with ask_board("address") as peer:
+            rejected("request_session", action="survey")
+            rejected("module_evidence", offset=0)
+            release_board()
+            assert peer.recv(1) == b""
+        for flags in [2, 0]:
+            with ask_board("address") as peer:
+                reply_board(peer, address, flags)
+                state = wait_board("ready", capture=True)
+                assert state["action"] == "address" and state["synthetic"] == bool(flags & 2)
+                report = json.loads(call("diagnose_session"))
+                assert report["app_session"] == state and not report["raw_can"]
+                routes = check_address_report(report)
+                for source in ("hs0 18DAF110", "hs0 18DAF118", "ms0 18DAF180"):
+                    evidence = json.loads(call("module_evidence", offset=0, source=source))
+                    assert evidence["address_result"] == routes[source]
+                    assert evidence["fault_count"] == 1 and "VIN" in evidence["address_limits"]
+                rejected("request_session", action="inspection")
+                if flags == 2:
+                    release_board()
+                    assert peer.recv(1) == b""
+            wait_board("idle" if flags == 2 else "closed")
+            rejected("module_evidence", offset=0)
+        for flags, body in [
+            (1, address), (3, address), (0, b"\xff"), (2, missing_tail), (2, partial_survey),
+            (0, survey_body), (2, Path("tests/fixtures/inspection.log").read_bytes()),
+            (0, address.replace(b'"incomplete":false', b'"incomplete":true')),
+            (2, address.replace(b'"cleanup_uncertain":false', b'"cleanup_uncertain":true')),
+            (0, address.replace(b"hs0", b"ms0")),
+            (0, address.replace(b"18DAF110", b"18DAF111")),
+            (2, address.replace(b"address", b"survey")),
+        ]:
+            assert flags & 1 or body != address
+            with ask_board("address") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        for action in ["survey", "inspection", "media", "identify"]:
+            with ask_board(action) as peer:
+                reply_board(peer, address, 2)
+                wait_board("closed")
+        for wrong in ("survey", "inspection"):
+            with ask_board(wrong) as peer:
+                reply_board(peer, address.replace(b'"address"', ('"' + wrong + '"').encode()), 2)
+                wait_board("closed")
+        with ask_board("survey") as peer:
+            reply_board(peer, partial_survey, 2)
+            assert wait_board("ready", capture=True)["action"] == "survey"
+            report = json.loads(call("diagnose_session"))
+            assert report["scan_outcome"]["operator_stop"] and not report["address_results"]
+            release_board()
+    print("MCP address grants, VIN-independent fault replies, incomplete scans and survey separation passed")
+    # Address grant end
 
     detailed = Path('tests/fixtures/inspection.log').read_bytes()
     with launch_board_helper() as proc:
@@ -1193,7 +1298,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "media", "freeze", "telemetry", "timeline"]:
+        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "telemetry", "timeline"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

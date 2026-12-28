@@ -24,6 +24,9 @@ struct SourceIndex {
     } else if !a.vins.isEmpty && identity == nil {
       warnings.append("Unrecognized VIN")
     }
+    if a.scanOutcome?.operation == "address" && a.addressResults.isEmpty {
+      warnings.append("Address scan unconfirmed")
+    }
     if a.truncated {
       warnings.append(a.clipStatus == "partial" ? "Partial recording" : "Truncated")
     }
@@ -158,7 +161,42 @@ extension CalendarStep {
   }
 }
 
+extension AddressResult {
+  var noLocalVIN: Bool { identity != "matched" }
+  var vinLabel: String {
+    switch identity {
+    case "matched": return "VIN matched"
+    case "refused": return "VIN refused" + (vinNrc.map { String(format: " · %02X", $0) } ?? "")
+    case "silent": return "No VIN reply"
+    default: return "VIN unknown"
+    }
+  }
+  var faultLabel: String {
+    switch faultResponse {
+    case "records":
+      guard let records else { return "Count unknown" }
+      return String(records) + (records == 1 ? " record" : " records")
+    case "empty": return "0 in reply"
+    case "silent": return "No fault reply"
+    case "refused": return "Read refused" + (faultNrc.map { String(format: " · %02X", $0) } ?? "")
+    case "skipped": return "Read skipped"
+    default: return "Unknown"
+    }
+  }
+  var evidence: String { "\(source) · \(module) candidate · \(vinLabel) · \(faultLabel)" }
+}
+
 extension Analysis {
+  var addressSummary: String? {
+    guard scanOutcome?.operation == "address" else { return nil }
+    guard !addressResults.isEmpty else {
+      return "Address scan unconfirmed. Check the original replies and adapter output."
+    }
+    let answered = addressResults.filter { $0.records != nil }
+    let unconfirmed = answered.filter { $0.noLocalVIN }.count
+    return "Address scan · \(answered.count) of \(addressResults.count) returned fault lists · \(unconfirmed) without a matching VIN"
+  }
+
   var partLines: [String] {
     guard !moduleParts.isEmpty else { return [] }
     var lines = ["", "ECU part candidates · compatibility unverified"]
@@ -192,6 +230,7 @@ extension Session {
   }
   var eligibleReferences: Bool {
     vehicleMatches && breakpointNote(year: profile.year).isEmpty && profile.year >= 2004
+      && (capture?.scanOutcome?.operation != "address" || capture?.addressResults.isEmpty == false)
   }
   var mediaNote: String? {
     guard capture?.scanOutcome?.operation == "media" else { return nil }
@@ -213,6 +252,10 @@ extension Session {
       "Counts reflect only recorded traffic. Missing replies cannot establish vehicle health or fitted equipment.",
     ]
     if let mediaNote { lines.append(mediaNote) }
+    if let summary = a.addressSummary {
+      lines += ["", summary, "Route names are candidates. A VIN from another address cannot identify this module."]
+      lines += a.addressResults.map(\.evidence)
+    }
     lines += a.calendarLines
     if raw, !a.configurationBroadcasts.isEmpty {
       lines.append(ConfigurationBroadcast.caution)
@@ -265,7 +308,7 @@ extension Session {
       }
     }
     let missing = recordedRoutes.filter { index.uds[$0.source] == nil }
-    if !missing.isEmpty {
+    if !missing.isEmpty && a.addressResults.isEmpty {
       lines +=
         ["", "Candidate routes without matching UDS evidence"]
         + missing.map { $0.module + "   " + $0.source }
@@ -416,7 +459,6 @@ struct SystemsView: View {
   @ObservedObject var s: Session
   let openAdapter: (AdapterAction) -> Void
   @State private var search = ""
-  @State private var missing = false
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       SessionBar(s: s)
@@ -424,6 +466,9 @@ struct SystemsView: View {
         let index = s.sourceIndex
         let routes = s.recordedRoutes
         let absent = routes.filter { index.uds[$0.source] == nil }
+        if let summary = a.addressSummary {
+          Text(summary).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        }
         if let note = s.mediaNote {
           Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -431,7 +476,9 @@ struct SystemsView: View {
           statistic("Sources", s.counts.count)
           statistic("Fault records", a.faults.count)
           statistic("UDS fault replies", a.udsSources.reduce(0) { $0 + Int($1.faultReplyCount) })
-          if !a.obdFrames.isEmpty {
+          if !a.addressResults.isEmpty {
+            statistic("VIN matches", a.addressResults.filter { !$0.noLocalVIN }.count)
+          } else if !a.obdFrames.isEmpty {
             statistic("OBD frames", a.obdFrames.count)
           } else {
             statistic("Readings", a.samples.count)
@@ -440,13 +487,19 @@ struct SystemsView: View {
         HStack {
           TextField("Source, module or part number", text: $search).textFieldStyle(.roundedBorder)
           if !routes.isEmpty {
-            Picker("Routes", selection: $missing) {
+            Picker("Routes", selection: $s.showRouteCoverage) {
               Text("Recorded").tag(false)
-              Text("No UDS evidence (\(absent.count))").tag(true)
+              if !a.addressResults.isEmpty {
+                Text("All addresses (\(a.addressResults.count))").tag(true)
+              } else {
+                Text("No UDS evidence (\(absent.count))").tag(true)
+              }
             }.labelsHidden().pickerStyle(.segmented).fixedSize()
           }
         }
-        if missing && !routes.isEmpty {
+        if s.showRouteCoverage && !a.addressResults.isEmpty {
+          addressTable(a.addressResults)
+        } else if s.showRouteCoverage && !routes.isEmpty {
           ScrollView {
             VStack(alignment: .leading, spacing: 10) {
               Text(
@@ -505,7 +558,30 @@ struct SystemsView: View {
       }
     }.onChange(of: s.captureRevision) { _, _ in
       search = ""
-      missing = false
+    }
+  }
+  private func addressTable(_ rows: [AddressResult]) -> some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        Text("Names are route candidates. A VIN at another address cannot identify a module.")
+          .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
+          GridRow {
+            Text("Address")
+            Text("Candidate")
+            Text("VIN check")
+            Text("Fault read")
+          }.font(.headline)
+          ForEach(rows.filter { matches([$0.evidence, SourceIndex.names[$0.module] ?? ""]) }, id: \.source) { r in
+            GridRow {
+              Text(r.source).font(.body.monospaced())
+              Text(r.module).bold()
+              Text(r.vinLabel).foregroundStyle(r.noLocalVIN ? Color.secondary : mint)
+              Text(r.faultLabel).foregroundStyle((r.records ?? 0) > 0 ? amber : Color.primary)
+            }
+          }
+        }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+      }.card()
     }
   }
   private func matches(_ terms: [String]) -> Bool {
@@ -549,7 +625,10 @@ struct SystemsView: View {
           HStack {
             Text("CAN survey").font(.title3.bold())
             Spacer()
-            if !routes.isEmpty { Button("Review scan…") { openAdapter(.survey) }.disabled(s.busy) }
+            if !routes.isEmpty {
+              Button("Scan by address…") { openAdapter(.address) }.disabled(s.busy)
+              Button("Review scan…") { openAdapter(.survey) }.disabled(s.busy)
+            }
           }
           if !routes.isEmpty {
             Text("Candidate routes for this profile. Installed modules are unknown.")
@@ -604,6 +683,13 @@ struct SystemsView: View {
         if row?.moduleCandidate != nil {
           Text(id).font(.body.monospaced()).foregroundStyle(.secondary)
         }
+        if let address = a.addressResults.first(where: { $0.source == id }) {
+          if address.noLocalVIN {
+            Text("\(address.module) route · \(address.vinLabel) · Module identity unknown")
+              .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          }
+          if address.records == nil { Text(address.faultLabel).foregroundStyle(.secondary) }
+        }
         if let row {
           if row.vinReply, a.vins.count == 1 {
             Text(a.vins[0]).font(.body.monospaced()).textSelection(.enabled)
@@ -611,7 +697,7 @@ struct SystemsView: View {
           if let n = row.lastRecordCount {
             Text("Last fault reply · \(n) " + (n == 1 ? "record" : "records")).foregroundStyle(
               n == 0 ? mint : amber)
-          } else {
+          } else if a.addressResults.isEmpty {
             Text("No decoded UDS fault reply").foregroundStyle(.secondary)
           }
           if let failure = row.lastNegative {
@@ -938,7 +1024,10 @@ struct FaultsView: View {
     }
   }
   @ViewBuilder private func references(_ f: Fault) -> some View {
-    if !s.eligibleReferences {
+    if f.service == 0x59 && s.sourceIndex.uds[f.source]?.vinReply != true {
+      Text("No VIN from this address. Module identity and automatic fault references are unavailable.")
+        .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+    } else if !s.eligibleReferences {
       Text(
         "Automatic definitions require one matching VIN and an unambiguous model year. Manual lookup uses the selected profile."
       ).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)

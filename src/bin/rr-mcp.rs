@@ -245,6 +245,18 @@ impl Diagnostics {
                 let mut seen = BTreeSet::new();
                 let mut records = vec![];
                 for f in &a.faults {
+                    // A VIN from a different responder cannot qualify these
+                    // faults for automatic SDD suggestions.
+                    if a.scan_outcome
+                        .as_ref()
+                        .is_some_and(|s| s.operation == "address")
+                        && !a
+                            .address_results
+                            .iter()
+                            .any(|r| r.source == f.source && r.identity == "matched")
+                    {
+                        continue;
+                    }
                     if !seen.insert((&f.source, &f.code)) {
                         continue;
                     }
@@ -645,7 +657,7 @@ impl Diagnostics {
         )
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan (survey), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 (freeze), a fresh Mode 01 OBD recording (telemetry), or a new raw HS/MS CAN recording (timeline). The Mac chooses transport, folder and duration. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Freeze and telemetry accept no PID or address arguments. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 (freeze), a fresh Mode 01 OBD recording (telemetry), or a new raw HS/MS CAN recording (timeline). The Mac chooses transport, folder and duration. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
@@ -796,6 +808,12 @@ impl Diagnostics {
             .find(|r| r.source == source)
             .ok_or("No matching UDS response source in this capture")?;
         result["response"] = json!(row);
+        if let Some(route) = a.address_results.iter().find(|r| r.source == source) {
+            result["address_result"] = json!(route);
+            result["address_limits"] = json!(
+                "The module name is a route candidate. A matching VIN requires a reply from this address. An empty list applies only to mask AF."
+            );
+        }
         let faults = a
             .faults
             .iter()

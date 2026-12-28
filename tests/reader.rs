@@ -1902,3 +1902,95 @@ fn extended_record_unknown_or_duplicate_layout_stays_raw() {
     assert_eq!(r.raw.len(), 384);
     assert!(r.issue.contains("192 bytes") && !r.matched);
 }
+
+#[test]
+fn address_scan_reports_negative_replies_and_separates_module_identity() {
+    let log = include_str!("fixtures/address.log");
+    let a = analyze(log.into());
+    assert_eq!(a.address_results.len(), 20);
+    assert_eq!(a.faults.len(), 3);
+    let r = &a.address_results[2];
+    assert_eq!(
+        (r.module.as_str(), r.identity.as_str(), r.vin_nrc, r.records),
+        ("TCM", "refused", Some(0x31), Some(1))
+    );
+    assert!(r.fault_nrc.is_none());
+    assert!(
+        a.uds_sources
+            .iter()
+            .find(|row| row.source == r.source)
+            .unwrap()
+            .module_candidate
+            .is_none()
+    );
+    assert_eq!(a.address_results[3].vin_nrc, Some(0x22));
+    assert_eq!(a.address_results[3].fault_response, "skipped");
+    assert_eq!(a.address_results[4].fault_nrc, Some(0x11));
+    assert!(a.address_results[4].vin_nrc.is_none());
+    assert!(module_review(log.into(), r.source.clone()).is_empty());
+    assert!(extended_review(log.into(), r.source.clone(), "U0140-00".into()).is_empty());
+    assert!(!extended_review(log.into(), "hs0 18DAF110".into(), "P132B-22".into()).is_empty());
+    assert!(inspect_log(log.into(), true).address_results.is_empty());
+
+    let pending = log
+        .replace("(2.100)", "(2.090) hs0 18DAF110#037F2278\n(2.100)")
+        .replace("(2.900)", "(2.895) hs0 18DAF118#037F1978\n(2.900)");
+    assert!(address_log(pending));
+    let refused = log
+        .replace("037F2231", "037F2211")
+        .replace("075902AFC1400008", "037F1931");
+    let reply = &analyze(refused).address_results[2];
+    assert_eq!(
+        (reply.vin_nrc, reply.fault_nrc, reply.records),
+        (Some(0x11), Some(0x31), None)
+    );
+}
+
+#[test]
+fn address_scan_rejects_spliced_missing_or_relabelled_replies() {
+    let log = include_str!("fixtures/address.log");
+    let no_opening = log
+        .lines()
+        .enumerate()
+        .filter(|(i, _)| !(1..=3).contains(i))
+        .map(|(_, l)| l)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("windows\":29", "windows\":30");
+    // A reply from the differential during the suspension VIN
+    // transfer would still leave packets in the expected completion order.
+    let splice = log
+        .replace("(4.600) hs0 18DAF11A#037F1911\n", "")
+        .replace("(9.510)", "(9.505) hs0 18DAF11A#037F1911\n(9.510)");
+    assert_eq!(analyze(splice.clone()).damaged, 0);
+    for damaged in [
+        no_opening,
+        splice,
+        log.replace("windows\":29", "windows\":28"),
+        log.replace("037F2231", "037F2233"),
+        log.replace("037F2222", "037F2231"),
+        log.replace("037F2231", "037F2278"),
+        log.replace("037F1911", "037F1900"),
+        log.replace("037F1911", "037F1978"),
+        log.replace("2.900", "2.100"),
+        log.replace("075902AFC1400008", "075902AFC1400010"),
+        log.replace("18DAF118#0759", "18DAF119#0759"),
+        log.replace("18DAF118#0759", "18DAF110#0759"),
+        log.replace("18DAF180#0759", "18DAF180#075A"),
+        log.replace("075902AF132B2209", "075902AF00000009"),
+        log.replace("hs0 18DAF119\"", "hs0 18DAF118\""),
+        log.replacen("2241313233343536", "2241313233343537", 1),
+        log.replace("\"operation\":\"address\"", "\"operation\":\"survey\""),
+        log.replace("\"cleanup_uncertain\":false", "\"cleanup_uncertain\":true"),
+        log.replace("\"incomplete\":false", "\"incomplete\":true"),
+        format!("{log}(23.6) ms0 18DAF180#035902AF"),
+        log.lines().take(14).collect::<Vec<_>>().join("\n"),
+    ] {
+        assert_ne!(damaged, log);
+        assert!(!address_log(damaged.clone()), "{damaged}");
+        assert!(analyze(damaged.clone()).address_results.is_empty());
+        if damaged.contains("\"operation\":\"address\"") {
+            assert!(module_review(damaged, "hs0 18DAF110".into()).is_empty());
+        }
+    }
+}

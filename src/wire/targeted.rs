@@ -26,9 +26,11 @@ pub(super) fn from_analysis(a: &crate::Analysis, source: &str) -> Result<Request
         || a.skipped != 0
         || a.damaged != 0
         || a.sequence_gaps != 0
-        || a.scan_outcome
-            .as_ref()
-            .is_some_and(|s| s.incomplete || s.cleanup_uncertain)
+        || a.scan_outcome.as_ref().is_some_and(|s| {
+            s.incomplete
+                || s.cleanup_uncertain
+                || (s.operation == "address" && a.address_results.is_empty())
+        })
         || a.module_parts.iter().any(|p| p.conflict)
     {
         return Err(INVALID.into());
@@ -100,7 +102,7 @@ impl<T: Pipe> Link<'_, T> {
         self.power()?;
         control.check()?;
         if until.is_some_and(|end| Instant::now() >= end) {
-            return Err("Inspection time limit reached".into());
+            return Err("Module read time limit reached".into());
         }
         let reply = self.read_module(route.bus, route.target, read)?;
         control.check()?;

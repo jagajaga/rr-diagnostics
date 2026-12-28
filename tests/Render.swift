@@ -22,6 +22,10 @@ import SwiftUI
       try testRelay(mediaOnly: true)
       return
     }
+    if CommandLine.arguments.contains("--address") {
+      try testRelay(addressOnly: true)
+      return
+    }
     if CommandLine.arguments.contains("--inspection") {
       try testRelay(inspectionOnly: true)
       return
@@ -63,6 +67,7 @@ import SwiftUI
     try testRelay(boardOnly: true)
     try testRelay(identifyOnly: true)
     try testRelay(inspectionOnly: true)
+    try testRelay(addressOnly: true)
     try testRelay(mediaOnly: true)
     try testRelay(timelineOnly: true)
     try testRelay(telemetryOnly: true)
@@ -418,7 +423,7 @@ import SwiftUI
           s.allowRequests(true, home: home)
           precondition(s.listening)
           s.request = RelayRequest(
-            id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false,
+            id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
             media: false, freeze: false, telemetry: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11

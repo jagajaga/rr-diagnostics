@@ -1,0 +1,538 @@
+//! Scripted adapter and two buses. The expected filters and permitted
+//! requests are independent of survey::plan and the production encoder.
+use super::*;
+use std::sync::Arc;
+
+const VIN: [u8; 8] = [3, 0x22, 0xf1, 0x90, 0, 0, 0, 0];
+const FAULTS: [u8; 8] = [3, 0x19, 2, 0xaf, 0, 0, 0, 0];
+const CTS: [u8; 8] = [0x30, 0, 0, 0, 0, 0, 0, 0];
+const EMPTY: &[u8] = &[0x59, 2, 0x7f];
+const ONE: &[u8] = &[0x59, 2, 0xaf, 0x13, 0x2b, 0x22, 9];
+const UNSUPPORTED: &[u8] = &[0x7f, 0x22, 0x31];
+
+fn identity(year: u16) -> Vec<u8> {
+    let mut payload = vec![0x62, 0xf1, 0x90];
+    payload.extend(if year == 2008 {
+        b"SALLMAM738A123456"
+    } else {
+        b"SALMF1E40AA123456"
+    });
+    payload
+}
+
+#[derive(Default)]
+struct Window {
+    bus: u16,
+    tx: u32,
+    rx: u32,
+    steps: VecDeque<([u8; 8], Vec<Vec<u8>>)>,
+}
+
+impl Window {
+    fn read(&mut self, request: [u8; 8], response: &[u8], pending: bool) {
+        let mut frames = Vec::new();
+        if pending {
+            frames.push(vec![3, 0x7f, request[1], 0x78]);
+        }
+        match response.len() {
+            0 => {}
+            n @ 1..=7 => {
+                let mut frame = vec![n as u8];
+                frame.extend(response);
+                frames.push(frame);
+            }
+            n => {
+                let mut frame = vec![0x10, n as u8];
+                frame.extend(&response[..6]);
+                frames.push(frame);
+                self.steps.push_back((request, frames));
+                let rest = response[6..]
+                    .chunks(7)
+                    .enumerate()
+                    .map(|(i, part)| {
+                        let mut frame = vec![0x21 + i as u8];
+                        frame.extend(part);
+                        frame
+                    })
+                    .collect();
+                self.steps.push_back((CTS, rest));
+                return;
+            }
+        }
+        self.steps.push_back((request, frames));
+    }
+}
+
+struct Peer {
+    fake: Fake,
+    control: Arc<SurveyControl>,
+    year: u16,
+    windows: VecDeque<Window>,
+    active: bool,
+    stamp: u32,
+    interrupt: &'static str,
+}
+
+impl Peer {
+    fn new(year: u16) -> Self {
+        let (hs, ms): (&[u32], &[u32]) = match year {
+            2008 => (
+                &[
+                    0x2a, 0x10, 0x18, 0x19, 0x1a, 0x1c, 0x20, 0x2b, 0x32, 0x58, 0x5a, 0x60, 0x70,
+                ],
+                &[0x80, 0x6d, 0x99, 0x9c, 0xba, 0xc0, 0xda],
+            ),
+            2010 => (
+                &[
+                    0x756, 0x7e0, 0x720, 0x737, 0x760, 0x761, 0x765, 0x792, 0x795, 0x7d3, 0x7e1,
+                ],
+                &[0x727, 0x705, 0x766, 0x776, 0x785],
+            ),
+            _ => unreachable!(),
+        };
+        // One VIN window at each anchor first. Revisit those addresses
+        // in order for the fault list, with no second VIN request.
+        let windows = [(CAN, &hs[..2]), (CAN, hs), (MS, ms)]
+            .into_iter()
+            .flat_map(|(bus, ids)| {
+                ids.iter().map(move |&id| {
+                    let (tx, rx) = if year == 2008 {
+                        (0x18da00f1 | (id << 8), 0x18daf100 | id)
+                    } else {
+                        (id, id + 8)
+                    };
+                    Window {
+                        bus,
+                        tx,
+                        rx,
+                        ..Default::default()
+                    }
+                })
+            })
+            .collect();
+        Self {
+            fake: Fake::default(),
+            control: Arc::new(SurveyControl::default()),
+            year,
+            windows,
+            active: false,
+            stamp: 1_000_000,
+            interrupt: "",
+        }
+    }
+    fn mode(&self) -> Mode {
+        Mode::Address(
+            self.year,
+            if self.year == 2008 {
+                "3.6 TDV8"
+            } else {
+                "5.0 V8 SC"
+            }
+            .into(),
+            self.control.clone(),
+        )
+    }
+    fn finish(self, (note, log): (String, String), complete: bool) -> crate::Analysis {
+        assert!(!self.active && self.windows.is_empty(), "{note}");
+        assert!(self.fake.ops.ends_with(&[7, 5]), "{note}");
+        assert_eq!(note.contains("Incomplete session"), !complete, "{note}");
+        let tagged = crate::annotate_scan(log, note.clone(), "address".into(), self.year);
+        assert_eq!(
+            crate::address_log(tagged.clone()),
+            complete,
+            "{note}\n{tagged}"
+        );
+        let analysis = crate::analyze(tagged);
+        if complete {
+            let count = if self.year == 2008 { 20 } else { 16 };
+            let channels: Vec<_> = self
+                .fake
+                .requests
+                .iter()
+                .filter(|b| matches!(word(b, 8), 6 | 7))
+                .map(|b| (word(b, 4), word(b, 8)))
+                .collect();
+            assert_eq!(channels, [(CAN, 6), (CAN, 7), (MS, 6), (MS, 7)]);
+            assert_eq!(self.control.progress() as usize, count);
+            assert_eq!(analysis.address_results.len(), count);
+            assert_eq!(
+                (analysis.skipped, analysis.damaged, analysis.vins.len()),
+                (0, 0, 1)
+            );
+            assert!(analysis.module_parts.is_empty() && analysis.freeze_frames.is_empty());
+        } else {
+            assert!(analysis.address_results.is_empty());
+        }
+        analysis
+    }
+    fn run(mut self, complete: bool) -> crate::Analysis {
+        let mode = self.mode();
+        let result = exchange(&mut self, mode);
+        self.finish(result, complete)
+    }
+}
+
+impl Pipe for Peer {
+    fn send(&mut self, b: &[u8]) -> Result<(), String> {
+        let node = word(b, 4);
+        match word(b, 8) {
+            6 => {
+                assert!(!self.active);
+                assert_eq!(long(b, 16), if self.year == 2008 { 256 } else { 0 });
+                assert_eq!(long(b, 20), if node == CAN { 500_000 } else { 125_000 });
+            }
+            0x12 => {
+                let pins = if node == CAN { (6, 14) } else { (3, 11) };
+                assert_eq!((b[20], b[24]), pins);
+            }
+            13 => {
+                assert!(!self.active);
+                let w = self.windows.front().expect("unapproved filter");
+                assert_eq!(node, w.bus);
+                assert_eq!(
+                    &b[24..28],
+                    if self.year == 2008 {
+                        &[0x1f, 0xff, 0xff, 0xff]
+                    } else {
+                        &[0, 0, 7, 0xff]
+                    }
+                );
+                assert_eq!(b[28..32], w.rx.to_be_bytes());
+                self.active = true;
+            }
+            14 => {
+                assert!(self.active);
+                self.active = false;
+                let w = self.windows.pop_front().unwrap();
+                assert_eq!(node, w.bus);
+                assert!(w.steps.is_empty(), "missing request on {:X}", w.tx);
+            }
+            8 => {
+                assert!(self.active);
+                let last = self.windows.len() == 1;
+                let w = self.windows.front_mut().unwrap();
+                assert_eq!(node, w.bus);
+                assert_eq!(long(b, 16), if self.year == 2008 { 256 } else { 0 });
+                assert_eq!(long(b, 24), 12);
+                assert_eq!(b[28..32], w.tx.to_be_bytes());
+                let (expected, frames) = w.steps.pop_front().expect("extra diagnostic request");
+                assert_eq!(&b[32..], &expected, "wrong request to {:X}", w.tx);
+                let mut reply = hex("1800fe510000010508800b000100000000010000f0085c0000000000");
+                let mut done = hex("1400f251000001050a000b0001000000060100001c0a5c00");
+                for part in [&mut reply, &mut done] {
+                    part[6..8].copy_from_slice(&node.to_le_bytes());
+                    part[10..12].copy_from_slice(&b[10..12]);
+                }
+                reply.extend(done);
+                for frame in frames {
+                    self.stamp += 10_000;
+                    let mut packet = Fake::incoming(node, w.rx, &frame);
+                    packet[20..24].copy_from_slice(&self.stamp.to_le_bytes());
+                    reply.extend(packet);
+                }
+                if last && w.steps.is_empty() {
+                    match self.interrupt {
+                        "stop" => self.control.stop(),
+                        "power" => self.fake.power_lost = true,
+                        "duplicate" => {
+                            reply.extend(Fake::incoming(node, w.rx, &[3, 0x59, 2, 0xaf]))
+                        }
+                        _ => {}
+                    }
+                }
+                self.fake.queue.extend(reply.chunks(13).map(<[u8]>::to_vec));
+                return Ok(());
+            }
+            _ => {}
+        }
+        self.fake.send(b)
+    }
+    fn receive(&mut self, t: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.fake.receive(t)
+    }
+}
+
+#[test]
+fn address_scan_separates_identity_from_fault_responses() {
+    for year in [2008, 2010] {
+        let mut p = Peer::new(year);
+        p.windows[0].read(VIN, UNSUPPORTED, false);
+        p.windows[1].read(VIN, &identity(year), true);
+        for (i, w) in p.windows.iter_mut().skip(2).enumerate() {
+            match i {
+                0 => w.read(FAULTS, ONE, false),
+                1 => w.read(FAULTS, EMPTY, false),
+                2 => {
+                    w.read(VIN, &[], false);
+                    w.read(FAULTS, &hex("59027f18060028c1590068"), true);
+                }
+                3 => {
+                    w.read(VIN, &hex("7f2211"), false);
+                    w.read(FAULTS, &hex("7f1931"), false);
+                }
+                4 => w.read(VIN, &hex("7f2222"), false),
+                5 => {
+                    w.read(VIN, UNSUPPORTED, false);
+                    w.read(FAULTS, &[], false);
+                }
+                6 => {
+                    w.read(VIN, &[], false);
+                    w.read(FAULTS, &[], false);
+                }
+                _ => {
+                    w.read(VIN, &identity(year), false);
+                    w.read(FAULTS, EMPTY, false);
+                }
+            }
+        }
+        let a = p.run(true);
+        assert_eq!(a.faults.len(), 3);
+        for (r, expected) in a.address_results.iter().zip([
+            ("refused", "records", Some(1)),
+            ("matched", "empty", Some(0)),
+            ("silent", "records", Some(2)),
+            ("refused", "refused", None),
+            ("refused", "skipped", None),
+            ("refused", "silent", None),
+            ("silent", "silent", None),
+        ]) {
+            assert_eq!(
+                (r.identity.as_str(), r.fault_response.as_str(), r.records),
+                expected
+            );
+        }
+        let unverified = &a.address_results[2];
+        assert_eq!(
+            unverified.source,
+            if year == 2008 {
+                "hs0 18DAF118"
+            } else {
+                "hs0 728"
+            }
+        );
+        let source = a
+            .uds_sources
+            .iter()
+            .find(|s| s.source == unverified.source)
+            .unwrap();
+        assert!(!source.vin_reply && source.module_candidate.is_none());
+        assert_eq!(unverified.module, if year == 2008 { "TCM" } else { "IPC" });
+        assert_eq!(a.scan_outcome.unwrap().unanswered_windows, 4);
+    }
+}
+
+#[test]
+fn address_scan_stops_before_unapproved_queries() {
+    let valid = identity(2008);
+    let mut changed = valid.clone();
+    *changed.last_mut().unwrap() = b'7';
+    for (first, second) in [
+        (UNSUPPORTED, &[][..]),
+        (&[][..], UNSUPPORTED),
+        (&valid[..], &changed[..]),
+        (&valid[..], &identity(2010)[..]),
+    ] {
+        let mut p = Peer::new(2008);
+        p.windows.truncate(2);
+        p.windows[0].read(VIN, first, false);
+        p.windows[1].read(VIN, second, false);
+        p.run(false);
+    }
+    for case in [
+        "stop",
+        "power",
+        "duplicate",
+        "different vehicle",
+        "wrong service",
+        "invalid refusal",
+        "pending timeout",
+        "invalid status",
+        "duplicate code",
+    ] {
+        let mut p = Peer::new(2008);
+        p.windows.truncate(5);
+        p.windows[0].read(VIN, &valid, false);
+        p.windows[1].read(VIN, &valid, false);
+        p.windows[2].read(FAULTS, EMPTY, false);
+        p.windows[3].read(FAULTS, EMPTY, false);
+        let w = &mut p.windows[4];
+        if case == "different vehicle" {
+            w.read(VIN, &changed, false);
+        } else {
+            w.read(VIN, UNSUPPORTED, false);
+            match case {
+                "invalid status" => w.read(FAULTS, &hex("5902af132b2210"), false),
+                "duplicate code" => w.read(FAULTS, &hex("5902af132b2209132b2208"), false),
+                "invalid refusal" => w.read(FAULTS, &hex("7f1900"), false),
+                "wrong service" => w.read(FAULTS, &hex("7f2231"), false),
+                "pending timeout" => w.read(FAULTS, &[], true),
+                _ => p.interrupt = case,
+            }
+        }
+        p.run(false);
+    }
+}
+
+#[test]
+fn address_scan_2008_native_serial() {
+    use serialport::{SerialPort, TTYPort};
+    use std::io::{Read, Write};
+    let mut peer = Peer::new(2008);
+    peer.windows[0].read(VIN, &identity(2008), false);
+    peer.windows[1].read(VIN, UNSUPPORTED, false);
+    for (i, w) in peer.windows.iter_mut().skip(2).enumerate() {
+        if i >= 2 {
+            w.read(VIN, UNSUPPORTED, false);
+        }
+        w.read(FAULTS, if w.bus == CAN { EMPTY } else { ONE }, false);
+    }
+    let mode = peer.mode();
+    let (mut tty, host) = TTYPort::pair().unwrap();
+    tty.set_timeout(Duration::from_secs(5)).unwrap();
+    let handler = std::thread::spawn(move || {
+        for _ in 0..200 {
+            let mut h = [0; 4];
+            tty.read_exact(&mut h).unwrap();
+            let n = word(&h, 0);
+            assert!((12..=48).contains(&n));
+            assert_eq!(word(&h, 2), n ^ 0x51e6);
+            let mut bytes = h.to_vec();
+            bytes.resize(n as usize + 4, 0);
+            tty.read_exact(&mut bytes[4..]).unwrap();
+            peer.send(&bytes).unwrap();
+            for chunk in peer.fake.queue.drain(..) {
+                tty.write_all(&chunk).unwrap();
+            }
+            if word(&bytes, 8) == 5 {
+                break;
+            }
+        }
+        (peer, tty)
+    });
+    let result = crate::mongoose::serial_survey_test(host, mode);
+    let (peer, tty) = handler.join().unwrap();
+    drop(tty);
+    let a = peer.finish(result, true);
+    assert_eq!(a.faults.len(), 7);
+    assert_eq!(
+        a.address_results
+            .iter()
+            .filter(|r| r.identity == "matched")
+            .count(),
+        1
+    );
+    assert!(a.faults.iter().all(|f| f.source.starts_with("ms0 ")));
+}
+
+// Real L319 read responses only. Both VINs, all ISO-TP framing and timing,
+// and silence on four unmatched MS routes are synthetic. No external
+// request bytes, module assignments or arbitrary routes reach the peer.
+#[test]
+#[ignore = "Requires the public Discovery 4 read evidence via RR_D4_SESSION"]
+fn address_scan_replays_overlapping_discovery4_read_responses() {
+    let path = std::env::var("RR_D4_SESSION").unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(data["metadata"]["vehicle_program"], "L319");
+    assert_eq!(data["metadata"]["model_year"], 2010);
+    let exchanges = data["exchanges"].as_array().unwrap();
+    let mut p = Peer::new(2010);
+    p.windows[0].read(VIN, UNSUPPORTED, false);
+    p.windows[1].read(VIN, &identity(2010), false);
+    let mut captured = vec![];
+    let mut pending = 0;
+    for (i, w) in p.windows.iter_mut().skip(2).enumerate() {
+        if i >= 2 {
+            w.read(VIN, UNSUPPORTED, false);
+        }
+        let bus = if w.bus == CAN { "hs-can" } else { "ms-can" };
+        let matches = exchanges
+            .iter()
+            .filter(|x| {
+                x["order"].as_u64().unwrap() >= 4
+                    && x["kind"] == "read_fault_codes"
+                    && x["request"] == "19 02 AF"
+                    && x["route"] == bus
+                    && x["request_id"] == format!("0x{:X}", w.tx)
+                    && x["response_id"] == format!("0x{:X}", w.rx)
+            })
+            .collect::<Vec<_>>();
+        let row = match matches.as_slice() {
+            [] => {
+                assert_eq!(w.bus, MS);
+                w.read(FAULTS, &[], false);
+                continue;
+            }
+            [row] => row,
+            _ => panic!("ambiguous read"),
+        };
+        let response = row["response"]
+            .as_str()
+            .map(|s| hex(&s.replace(' ', "")))
+            .unwrap_or_default();
+        assert!(response.is_empty() || response.starts_with(&[0x59, 2]));
+        let n = row["pending_responses"].as_u64().unwrap();
+        assert!(n <= 1);
+        pending += n;
+        w.read(FAULTS, &response, n == 1);
+        captured.push((i, response));
+    }
+    assert_eq!((captured.len(), pending), (12, 3));
+    let a = p.run(true);
+    assert_eq!(a.faults.len(), 3);
+    for (i, bytes) in captured {
+        let r = &a.address_results[i];
+        if bytes.is_empty() {
+            assert_eq!(r.fault_response, "silent");
+            assert!(r.records.is_none());
+        } else {
+            assert_eq!(r.records, Some(((bytes.len() - 3) / 4) as u32));
+            assert!(
+                a.packets
+                    .iter()
+                    .any(|q| q.source == r.source && q.bytes == bytes)
+            );
+        }
+    }
+}
+
+#[test]
+fn address_scan_requires_confirmation_and_a_supported_profile() {
+    for (year, engine, confirmed, reason) in [
+        (2008, "3.6 TDV8", false, "confirmation"),
+        (2006, "3.6 TDV8", true, "No CAN survey"),
+        (2008, "5.0 V8 SC", true, "No CAN survey"),
+        (2008, "3.6 TDV8", true, "Stopped"),
+    ] {
+        let control = Arc::new(SurveyControl::default());
+        control.stop();
+        let reply = crate::address_capture(year, engine.into(), false, confirmed, control);
+        assert!(
+            reply.log.is_empty() && reply.note.contains(reason),
+            "{}",
+            reply.note
+        );
+    }
+}
+
+#[test]
+fn address_scan_remembers_an_anchor_refusal_until_the_fault_pass() {
+    let mut p = Peer::new(2008);
+    p.windows[0].read(VIN, &[0x7f, 0x22, 0x33], false);
+    p.windows[1].read(VIN, &identity(2008), false);
+    // The PBM filter is installed on the fault pass. Its NRC precludes
+    // any further message to it, despite the matching PCM VIN.
+    for (i, w) in p.windows.iter_mut().skip(2).enumerate() {
+        if i == 0 {
+            continue;
+        }
+        if i >= 2 {
+            w.read(VIN, &[0x7f, 0x22, 0x33], false);
+        } else {
+            w.read(FAULTS, EMPTY, false);
+        }
+    }
+    let a = p.run(true);
+    assert_eq!(a.scan_outcome.unwrap().survey_fault_reads_skipped.len(), 19);
+    assert_eq!(a.address_results[0].fault_response, "skipped");
+    assert_eq!(a.address_results[1].fault_response, "empty");
+}

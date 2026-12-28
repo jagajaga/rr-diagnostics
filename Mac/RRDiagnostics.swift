@@ -150,7 +150,7 @@ import SwiftUI
         guard let first = session.monitorKey else { exit(1) }
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
-            id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false,
+            id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false, address: false,
             media: false, freeze: false, telemetry: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
@@ -206,6 +206,24 @@ import SwiftUI
         session.diagnosticReport.contains("Optical ring status unknown")
       else { exit(1) }
       print("Media scan · synthetic MS-CAN replies and report verified")
+    }
+    if let path = ProcessInfo.processInfo.environment["RR_ADDRESS_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let scan = inspectLog(log: log, raw: false)
+      session.adopt(scan, rawMode: false, synthetic: true, sourceText: log)
+      let report = session.diagnosticReport
+      guard addressLog(log: log), scan.scanOutcome?.operation == "address",
+        scan.addressResults.count == 20, scan.faults.count == 3,
+        scan.addressResults.allSatisfy({ report.contains($0.evidence) }),
+        let target = scan.addressResults.first(where: { $0.module == "TCM" }),
+        target.noLocalVIN, target.records == 1, target.vinLabel == "VIN refused",
+        session.sourceIndex.title(target.source) == target.source,
+        !session.cleanUDSSource(target.source)
+      else { exit(1) }
+      session.page = .systems
+      session.focusSystem = target.source
+      session.showRouteCoverage = ProcessInfo.processInfo.environment["RR_ADDRESS_TABLE"] == "1"
+      print("Address scan · synthetic VIN checks, fault coverage and report verified")
     }
     if let path = ProcessInfo.processInfo.environment["RR_INSPECTION_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
@@ -373,11 +391,12 @@ import SwiftUI
     let freeze = ProcessInfo.processInfo.environment["RR_FREEZE_REQUEST"] == "1"
     let telemetry = ProcessInfo.processInfo.environment["RR_TELEMETRY_REQUEST"] == "1"
     let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
+    let address = ProcessInfo.processInfo.environment["RR_ADDRESS_REQUEST"] == "1"
     let inspection = ProcessInfo.processInfo.environment["RR_INSPECTION_REQUEST"] == "1"
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || media || freeze || telemetry || timeline || timelineIdle {
+    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || telemetry || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -386,8 +405,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !media && !freeze && !telemetry && !timeline, vinSearch: search,
-        inspection: inspection, media: media, freeze: freeze, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !address && !media && !freeze && !telemetry && !timeline, vinSearch: search,
+        inspection: inspection, address: address, media: media, freeze: freeze, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
       if timelineIdle { session.request = nil }
       if timeline {
         session.timelineSeconds = 180
@@ -401,6 +420,7 @@ import SwiftUI
         }
       }
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
+      if address, session.request?.scanAction != .address { exit(1) }
       if freeze, session.request?.scanAction != .freeze { exit(1) }
       if telemetry, session.request?.scanAction != .monitor { exit(1) }
       print(timelineIdle ? "Dual CAN · local client prompt"
@@ -408,6 +428,7 @@ import SwiftUI
                    : freeze ? "OBD · pending freeze frame request without a capture grant"
                    : timeline ? "Dual CAN · recording request without a capture grant"
                    : media ? "Media scan · pending review without a capture grant"
+                   : address ? "Address scan · pending review without a capture grant"
                    : inspection ? "Detailed scan · pending review without a capture grant"
                    : search ? "VIN · pending identification without a capture grant"
                    : "USB · pending board review without a capture grant")

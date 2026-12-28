@@ -196,7 +196,7 @@ struct ConnectionApproval: Identifiable {
     guard let scan, let r = session.request, !r.shared,
       r.id == id, r.code == code, r.scanAction == scan, session.requestedCapture == nil,
       session.unsavedLog == nil, profile == session.title, revision == session.captureRevision,
-      serial == selectedSerial, !r.telemetry || serial == session.transportSerial
+      serial == selectedSerial, !r.usesSharedTransport || serial == session.transportSerial
     else { return nil }
     return scan
   }
@@ -204,7 +204,7 @@ struct ConnectionApproval: Identifiable {
   @MainActor func currentShare(in session: Session, serial selectedSerial: Bool) -> Bool {
     guard scan == nil, let r = session.request, !r.shared, r.id == id, r.code == code,
       session.canShare, profile == session.title, revision == session.captureRevision,
-      serial == selectedSerial, !r.telemetry || serial == session.transportSerial
+      serial == selectedSerial, !r.usesSharedTransport || serial == session.transportSerial
     else { return false }
     return true
   }
@@ -302,7 +302,7 @@ private struct AppRequests: View {
   @State private var measurement: MeasurementReview?
   @State private var scanSerial = false
   private var transport: Binding<Bool> {
-    s.request?.telemetry == true ? $s.transportSerial : $scanSerial
+    s.request?.usesSharedTransport == true ? $s.transportSerial : $scanSerial
   }
   private var serial: Bool { transport.wrappedValue }
   var body: some View {
@@ -350,7 +350,7 @@ private struct AppRequests: View {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
             Text(s.raw ? "Raw CAN" : "Responses").tagText()
             Spacer()
-            Button("Inspect") { s.page = r.telemetry ? .signals : r.freeze ? .faults : .reader }
+            Button("Inspect") { s.page = r.address ? .systems : r.telemetry ? .signals : r.freeze ? .faults : .reader }
             Button("Share snapshot…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
@@ -427,7 +427,7 @@ private struct AppRequests: View {
           if r.telemetry {
             Text("Check support, then send up to 36 requests for RPM, coolant temperature, speed, engine load, manifold pressure and airflow.")
               .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          } else if action == .inspection || action == .media || action == .freeze {
+          } else if action == .address || action == .inspection || action == .media || action == .freeze {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text("Isolated test buses only. Compare the code. Results need a second approval.")
@@ -453,6 +453,7 @@ private struct AppRequests: View {
       Alert(
         title: Text(
           (a.scan == .identify ? "Find VIN on test buses · "
+            : a.scan == .address ? "Address scan · "
             : a.scan == .inspection ? "Detailed scan · "
             : a.scan == .media ? "Media scan · "
             : a.scan == .freeze ? "Read OBD freeze frame · "

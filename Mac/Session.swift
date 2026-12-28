@@ -9,7 +9,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, inspection, media, obd, scan, freeze, monitor, parking, heater
+  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, scan, freeze, monitor, parking, heater
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -22,6 +22,7 @@ enum AdapterAction: String, CaseIterable {
     case .uds: return "Discover UDS responders"
     case .identify: return "Identify vehicle by VIN"
     case .survey: return "Scan both CAN buses"
+    case .address: return "Scan faults by address"
     case .inspection: return "Detailed two-bus scan"
     case .media: return "Scan media modules"
     case .obd: return "Read OBD identity"
@@ -30,11 +31,11 @@ enum AdapterAction: String, CaseIterable {
     case .monitor: return "Record OBD telemetry"
     }
   }
-  var scansModules: Bool { self == .survey || self == .inspection || self == .media }
+  var scansModules: Bool { self == .survey || self == .address || self == .inspection || self == .media }
   func routes(year: UInt16) -> [CandidateRoute] {
     switch self {
     case .media: return mediaRoutes(year: year)
-    case .inspection, .survey: return surveyRoutes(year: year)
+    case .address, .inspection, .survey: return surveyRoutes(year: year)
     default: return []
     }
   }
@@ -82,6 +83,9 @@ enum AdapterAction: String, CaseIterable {
     case .media:
       return
         "Check the audio gateway (ACM) first. Each module must return a matching VIN (22 F1 90) before a fault read (19 02 AF). This scan cannot test the optical ring."
+    case .address:
+      return
+        "Check VIN (22 F1 90) at PBM and PCM first. At least one must match the profile and all VINs must agree. Check each remaining address and read faults (19 02 AF) even after VIN silence or refusal 11 or 31. Other refusals skip the read. Includes ISO-TP flow control. No writes. New requests stop after 120 seconds. Logs can contain the VIN."
     case .inspection:
       return
         "Each module must return a matching VIN before we read faults, stored snapshots and part numbers. Up to 32 snapshots per module and 64 in total. New requests stop after 180 seconds."
@@ -165,8 +169,10 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
+  var usesSharedTransport: Bool { telemetry || address }
   var scanAction: AdapterAction? {
     if vinSearch { return .identify }
+    if address { return .address }
     if survey { return .survey }
     if inspection { return .inspection }
     if media { return .media }
@@ -281,7 +287,7 @@ struct TimelineShare: Identifiable {
   @Published var profile: Profile {
     didSet {
       if oldValue.year != profile.year || oldValue.engine != profile.engine {
-        invalidateTelemetryApproval()
+        invalidateScanApproval()
         configuration = ConfigurationReview()
         broadcastReview = BroadcastReview()
       }
@@ -298,6 +304,7 @@ struct TimelineShare: Identifiable {
   @Published var focusSnapshotCode: String?
   @Published var activeRead: SurveyControl?
   @Published var focusSystem: String?
+  @Published var showRouteCoverage = false
   @Published var focusMeasurement: String?
   @Published var activeTimeline: TimelineControl?
   @Published var timelineSeconds: UInt16 = 60
@@ -355,11 +362,11 @@ struct TimelineShare: Identifiable {
   @Published var pendingReadings = [Reading]()
   @Published var transportSerial = false {
     didSet {
-      if oldValue != transportSerial { invalidateTelemetryApproval() }
+      if oldValue != transportSerial { invalidateScanApproval() }
     }
   }
-  private func invalidateTelemetryApproval() {
-    guard let request, request.telemetry, scanningFor == request.id || requestedCapture != nil
+  private func invalidateScanApproval() {
+    guard let request, request.usesSharedTransport, scanningFor == request.id || requestedCapture != nil
     else { return }
     decline(request.id)
   }
@@ -549,6 +556,7 @@ struct TimelineShare: Identifiable {
   }
   @Published var captureRevision = UUID() {
     didSet {
+      showRouteCoverage = false
       broadcastReview = BroadcastReview()
       configurationSource = raw ? .recording : .summary
     }
@@ -698,6 +706,9 @@ struct TimelineShare: Identifiable {
       serial, control in
       vehicleSearch(serial: serial, confirmed: true, control: control)
     },
+    runAddress: @escaping SurveyRunner = { year, engine, serial, control in
+      addressCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
+    },
     runInspection: @escaping SurveyRunner = { year, engine, serial, control in
       inspectionCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     },
@@ -736,7 +747,7 @@ struct TimelineShare: Identifiable {
     if let requestID {
       refreshRequest()
       guard let request, request.id == requestID, !request.shared, requestedCapture == nil,
-        !request.telemetry || (measurement == nil && serial == transportSerial),
+        !request.usesSharedTransport || (measurement == nil && serial == transportSerial),
         request.scanAction == action
           || (request.measurement != nil && action == .monitor
             && measurement.map(stillCurrent) == true)
@@ -814,6 +825,7 @@ struct TimelineShare: Identifiable {
         if let survey {
           if action == .freeze { return responses(runFreeze(serial, survey)) }
           if action == .identify { return responses(runIdentification(serial, survey)) }
+          if action == .address { return responses(runAddress(year, engine, serial, survey)) }
           let run = action == .inspection ? runInspection : action == .media ? runMedia : runSurvey
           return responses(run(year, engine, serial, survey))
         }
@@ -824,7 +836,7 @@ struct TimelineShare: Identifiable {
       usb = report
       if !log.isEmpty {
         var result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
-        if obdMonitor, requestID != nil { refreshRequest() }
+        if obdMonitor || action == .address, requestID != nil { refreshRequest() }
         var savedLog = log
         if (action.usesSurveyControl || obdMonitor) && stopping && result.scanOutcome?.operatorStop != true,
           log.hasPrefix("# rr-scan-v1 "),
@@ -835,7 +847,7 @@ struct TimelineShare: Identifiable {
           savedLog = annotateScan(log: String(frames), note: usb, operation: action.rawValue, year: year)
           result = await Task.detached { [savedLog] in inspectLog(log: savedLog, raw: false) }.value
         }
-        if obdMonitor, let requestID, initialRevision != captureRevision {
+        if obdMonitor || action == .address, let requestID, initialRevision != captureRevision {
           decline(requestID)
           notice = "The open session changed. The recording was discarded."
           return
@@ -875,7 +887,18 @@ struct TimelineShare: Identifiable {
           page = .systems
         }
         if let requestID, request?.id == requestID {
-          if action == .freeze || obdMonitor {
+          if action == .address {
+            refreshRequest()
+            guard request?.id == requestID, request?.address == true, !stopping,
+              year == profile.year, engine == profile.engine, serial == transportSerial,
+              vehicleMatches, result.scanOutcome?.operation == "address",
+              !result.addressResults.isEmpty, addressLog(log: savedLog)
+            else {
+              if request?.id == requestID { decline(requestID) }
+              notice = "Address scan incomplete or request changed. Results stay on this Mac."
+              return
+            }
+          } else if action == .freeze || obdMonitor {
             refreshRequest()
             guard request?.id == requestID, request?.scanAction == action, !stopping,
               year == profile.year, engine == profile.engine,
@@ -887,7 +910,7 @@ struct TimelineShare: Identifiable {
             }
           }
           requestedCapture = captureRevision
-          page = obdMonitor ? .signals : .reader
+          page = action == .address ? .systems : obdMonitor ? .signals : .reader
         }
       } else if action.replacesSession {
         if let requestID {

@@ -115,6 +115,14 @@ On a 2010–12 profile, an app-connected client can call `request_session` with 
 
 Approve sharing only after inspecting the new reply log. Wait for `coverage.app_session` to show action `media` and state `ready`. Read `diagnose_session` and check for skipped targets and incomplete or uncertain cleanup. In [the synthetic recording](tests/fixtures/media.log), `module_evidence` with `{"source":"ms0 7AC","offset":0}` shows one amplifier candidate fault. The gateway returned an empty fault list, another address refused the VIN read and eight have no UDS evidence. Report these outcomes separately. No optical test ran. Revoke in the app or request `release` when done.
 
+## Scan faults by address
+
+On an isolated test bench, enable **Ask in app** and the listener. Call `request_session` with `{"action":"address"}`. Compare the displayed code, review the profile, USB transport and [fixed addresses and VIN rules](TECHNICAL.md#scan-faults-by-address), then approve the read on the Mac. The client cannot supply an address or request bytes. A survey grant cannot authorize this operation.
+
+Review the new result, including the VIN, before separately approving **Share snapshot**. Wait for the same code and action to reach `ready` in `coverage.app_session`. A changed request, stopped scan or incomplete response log cannot satisfy the request. Call `diagnose_session` to read `address_limits` and `address_results`. Each row identifies a bus and address. Treat `module` as a candidate. Report `identity` and `fault_response` separately. The optional refusal codes `vin_nrc` and `fault_nrc` are JSON integers. Display them as two hex digits.
+
+For an address that replied, call `module_evidence` with its exact source and offset. In the [synthetic example](tests/fixtures/address.log), `{"source":"hs0 18DAF118","offset":0}` returns an `address_result` with VIN refusal 0x31 and one fault. Silent addresses may have no source entry. A null count means no list was obtained. Zero means the ECU returned an empty list for the requested mask. Release the grant when done.
+
 ## Review a detailed scan
 
 With **Ask in app** and the listener enabled, `request_session` with `{"action":"inspection"}` asks the Mac operator to review the [detailed scan](TECHNICAL.md#detailed-two-bus-scan) on isolated test buses. The operator checks the code, vehicle profile, transport, addresses and extra reads before approval. The client cannot choose addresses or supply diagnostic bytes. The quick `survey` permission cannot start the detailed scan. Inspect partial results and the VIN before separately approving sharing. A disconnected request or a scan without received frames cannot supply an earlier log.
@@ -241,7 +249,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, inspection, media, freeze, telemetry, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, address, inspection, media, freeze, telemetry, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

@@ -166,6 +166,20 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         [Some(p)] => Some(p.year),
         _ => None,
     };
+    if a.scan_outcome
+        .as_ref()
+        .is_some_and(|s| s.operation == "address")
+    {
+        if a.address_results.is_empty() {
+            next.insert("Address scan incomplete or inconsistent. Review the original replies and adapter journal before assigning faults.".into());
+        } else if a
+            .address_results
+            .iter()
+            .any(|r| r.identity != "matched" && r.records.is_some())
+        {
+            next.insert("Some fault replies came from addresses without a matching VIN. Verify those ECUs independently before using module-specific references.".into());
+        }
+    }
     let media = a
         .scan_outcome
         .as_ref()
@@ -242,6 +256,8 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         "limits":"Mode 01 responses in sequential windows, with independent support per source. Adapter receipt times in seconds. No VIN, bank assignment, verified ECU identity or cause inferred. Counts exclude the initial support read."
     }));
     let recording = json!({
+        "address_results":a.address_results,
+        "address_limits":"Only complete, consistent address scans. Empty list means unavailable. Module names describe candidate routes. Matched means this address returned the same VIN. A fault reply alone cannot identify the ECU. Zero records means an empty reply under mask AF. Silent, refused and skipped reads leave the count unknown.",
         "obd_telemetry":telemetry,
         "vin_search":a.vin_search,
         "obd_frame_count":a.obd_frames.len(),

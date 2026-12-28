@@ -50,7 +50,7 @@ fn receive(
         matches!(header[0], 0 | 2) && (1..=FREEZE_LIMIT).contains(&size)
     } else if kind == b'P' {
         matches!(header[0], 0 | 2) && (1..=TELEMETRY_LIMIT).contains(&size)
-    } else if matches!(kind, b'I' | b'A' | b'M' | b'G') {
+    } else if matches!(kind, b'S' | b'I' | b'D' | b'A' | b'M' | b'G') {
         matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
     } else if kind == b'V' {
         matches!(header[0], 0 | 2) && (1..=65536).contains(&size)
@@ -97,6 +97,9 @@ fn receive(
         if kind == b'A' && !crate::capture::media_log(&log) {
             return Err(io::Error::other("Expected media scan log"));
         }
+        if kind == b'S' && !crate::capture::survey_log(&log) {
+            return Err(io::Error::other("Expected quick survey log"));
+        }
         if kind == b'I' && !crate::capture::inspection_log(&log) {
             return Err(io::Error::other("Expected detailed scan log"));
         }
@@ -106,6 +109,9 @@ fn receive(
         } else {
             inspect_log(log, header[0] & 1 != 0)
         };
+        if kind == b'D' && data.address_results.is_empty() {
+            return Err(io::Error::other("Expected complete address scan"));
+        }
         if kind == b'P' && data.telemetry_sources.is_empty() {
             return Err(io::Error::other(
                 "Expected complete OBD telemetry recording",
@@ -265,6 +271,7 @@ impl AppClient {
             "identify" => b'V',
             "survey" => b'S',
             "inspection" => b'I',
+            "address" => b'D',
             "media" => b'A',
             "freeze" => b'F',
             "telemetry" => b'P',
@@ -276,7 +283,7 @@ impl AppClient {
             }
             _ => {
                 return Err(
-                    "Expected current, identify, survey, inspection, media, freeze, telemetry, timeline, board or release"
+                    "Expected current, identify, survey, inspection, address, media, freeze, telemetry, timeline, board or release"
                         .into(),
                 );
             }
@@ -308,6 +315,43 @@ mod tests {
             .unwrap();
         writer.write_all(bytes).unwrap();
         receive(reader, kind, Instant::now() + REQUEST, None)
+    }
+
+    #[test]
+    fn address_receive_requires_complete_rechecked_results_and_correct_grant() {
+        let log = include_bytes!("../../tests/fixtures/address.log");
+        for flags in [0, 2] {
+            let Outcome::Ready(Payload::Capture(a, received), _) =
+                read_recording(b'D', flags, log).unwrap()
+            else {
+                panic!("Missing address scan");
+            };
+            assert_eq!(received, flags);
+            assert_eq!(a.address_results.len(), 20);
+            assert!(read_recording(b'S', flags, log).is_err());
+            assert!(read_recording(b'I', flags, log).is_err());
+        }
+        let partial = crate::annotate_scan(
+            include_str!("../../tests/survey.log").into(),
+            "Incomplete session · Stopped by operator · 13 received frames".into(),
+            "survey".into(),
+            2008,
+        );
+        assert!(read_recording(b'S', 2, partial.as_bytes()).is_ok());
+        for flags in [1, 3, 4] {
+            assert!(read_recording(b'D', flags, log).is_err());
+            assert!(read_recording(b'S', flags, partial.as_bytes()).is_err());
+        }
+        for invalid in [
+            &b"\xff"[..],
+            &[],
+            &log[..log.len() - 10],
+            partial.as_bytes(),
+            include_bytes!("../../tests/fixtures/inspection.log"),
+            include_bytes!("../../tests/survey.log"),
+        ] {
+            assert!(read_recording(b'D', 0, invalid).is_err());
+        }
     }
 
     #[test]
