@@ -105,6 +105,16 @@ For a shared timeline, saved raw CAN clip or candump log, record which text you 
 
 The helper checks raw frames and a second hypothesis using complete normal-addressed classic CAN ISO-TP messages up to 64 bytes within each window. It checks declared lengths, consecutive frame sequence and gaps of at most one second within each message. It does not infer a flow-control partner. Offsets start at zero in the frame or assembled payload. The first 50 matches can include overlapping interpretations of the same traffic. Scrolling, other encodings, sparse traffic and built-in messages may give no match. A match cannot identify a sender or prove how to control the display. Never replay a candidate.
 
+### Review DS2 body module records
+
+Use `diagnose_session` on a shared recording or `analyze_capture` with the complete [DS2 body module JSONL](docs/body-ds2.md). The helper cannot start a DS2 read. For 2007–09 recordings labelled BPM, HVAC, LCM, RAIN or SCLM, inspect `body_memory` and `body_memory_limits`. A null result means no complete supported exchange. An empty `body_memory.faults` array requires an explicit empty reply under the selected layout. Neither result proves the vehicle is fault-free.
+
+Keep the source, module label, origin, profile, block and raw bytes together. File labels cannot authenticate the module or VIN. Treat `present_bit` and `occurrences` as possible interpretations. Null means unknown. Local codes stay separate from `fault_count`, UDS results and automatic SDD matches.
+
+With the optional SDD index, call `lookup_code` only after independently checking the year, engine and module. Filter the results for the exact module and full code. In the [synthetic BPM example](tests/fixtures/body.jsonl), `{"year":2008,"engine":"3.6 TDV8","prefix":"0x0030"}` matches BPM. The other code, `0x0117`, has no matching definition. Keep it unresolved. The same number can occur in several modules, and SCLM has a definition even for `0x0000`.
+
+For HVAC, preserve all three record bytes. The provisional mask cannot produce 130 of the 390 MY07 HVAC numbers in SDD 169. For LCM, never substitute a definition from FLM.
+
 ### Review heater evidence
 
 For the [Webasto evidence](docs/ahcm.md), check `heater_ds2_label` and `heater_fault_candidates` on a tagged 2007–09 3.6 TDV8 serial log. Search AHCM under the selected profile and match the local number and module. In raw CAN, `heater_can_candidates` summarizes the later recording format. Compare the paired channels with all status replies before drawing conclusions. Neither bit alone proves combustion.

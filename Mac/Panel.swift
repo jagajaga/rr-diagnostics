@@ -227,7 +227,7 @@ struct Desk: View {
           if !s.raw { metric("Unknown", Int(a.skipped)) }
           metric("Malformed", Int(a.damaged))
         }
-        if s.counts.keys.contains(where: { $0.hasPrefix("DS2 ") && $0.count == 6 }) {
+        if a.bodyMemory == nil, s.counts.keys.contains(where: { $0.hasPrefix("DS2 ") && $0.count == 6 }) {
           Text("DS2 · complete frames only. Module identity and fault meanings are unverified.")
             .foregroundStyle(amber)
         }
@@ -269,6 +269,7 @@ struct Desk: View {
         let diagnostics = Dictionary(uniqueKeysWithValues: a.udsSources.map { ($0.source, $0) })
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
+            if let memory = a.bodyMemory { BodyEvidence(s: s, memory: memory) }
             HeaterEvidence(s: s, a: a)
             CalendarEvidence(s: s, analysis: a)
             if let status = a.clipStatus {
@@ -277,6 +278,7 @@ struct Desk: View {
             ForEach(
               s.counts.keys.sorted().filter {
                 filter.isEmpty || $0.localizedCaseInsensitiveContains(filter)
+                  || (a.bodyMemory?.source == $0 && a.bodyMemory?.module.localizedCaseInsensitiveContains(filter) == true)
                   || diagnostics[$0]?.moduleCandidate?.localizedCaseInsensitiveContains(filter)
                     == true
               }, id: \.self
@@ -581,14 +583,7 @@ struct Desk: View {
           }
           HStack {
             Button("Open reference…") { s.open() }.disabled(s.busy || s.unsavedLog != nil)
-            Link(
-              "Recording format ↗",
-              destination: URL(
-                string:
-                  action == .heater
-                  ? "https://github.com/jagajaga/rr-diagnostics/blob/main/docs/ahcm.md"
-                  : "https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#parking-aid-reference"
-              )!)
+            Link("Recording format ↗", destination: action.referenceGuide)
           }
         } else if action == .pin8 {
           Text("An acknowledgement cannot verify the wiring, parity or I-bus access.")
@@ -639,8 +634,8 @@ struct Desk: View {
           Text("Isolated test bus only · " + (action.selectable ? route : .hs11).wiring)
             .foregroundStyle(amber)
         }
-        if s.activeHeater != nil {
-          Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopHeater() }.disabled(
+        if s.activeDS2 != nil {
+          Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopDS2() }.disabled(
             s.stopping)
         } else if s.activeSurvey != nil && (s.surveyAction != action || action == .freeze) {
           HStack {

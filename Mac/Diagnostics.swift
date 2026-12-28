@@ -161,6 +161,90 @@ extension CalendarStep {
   }
 }
 
+extension BodyFault {
+  var statusHint: String {
+    guard let presentBit else { return "Status unknown" }
+    return presentBit ? "Possible present flag set" : "Possible present flag clear"
+  }
+  var details: String {
+    var parts = ["Raw " + raw, statusHint]
+    if let occurrences { parts.append("Possible count \(occurrences)") }
+    return parts.joined(separator: " · ")
+  }
+  var location: String { block == 0 ? "Single reply" : "Block \(block)" }
+  var evidence: String { "\(location) · \(code) · \(details)" }
+}
+
+extension BodyMemory {
+  var heading: String { "\(module) candidate · \(source)" }
+  var originLabel: String { "File label · \(year) \(engine) · \(origin)" }
+  var summary: String {
+    if faults.isEmpty { return "No records in this reply. Vehicle condition unknown." }
+    return faults.count == 1 ? "1 local code candidate" : "\(faults.count) local code candidates"
+  }
+  static let caution = "Module identity, code meanings and current fault status are unverified."
+  var limits: String {
+    guard module == "HVAC" else { return Self.caution }
+    return Self.caution + " The candidate HVAC code mask cannot represent 130 of 390 MY07 HVAC codes in SDD 169."
+  }
+  var reportLines: [String] {
+    [heading, originLabel, summary, limits] + faults.map(\.evidence)
+  }
+  func definitions(in db: Sdd, code: String) -> [String] {
+    db.search(year: year, engine: engine, query: code).filter {
+      $0.group == "MY07" && $0.module == module && $0.code.caseInsensitiveCompare(code) == .orderedSame
+    }.map(\.description)
+  }
+}
+
+struct BodyEvidence: View {
+  @ObservedObject var s: Session
+  let memory: BodyMemory
+
+  var body: some View {
+    let matches = s.profile.year == memory.year && s.profile.engine == memory.engine
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text(memory.heading).font(.headline)
+        Spacer()
+        Text(memory.summary).foregroundStyle(amber)
+      }
+      Text(memory.originLabel).foregroundStyle(.secondary)
+      Text(memory.limits).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      if !matches {
+        Text("The file label differs from the selected profile. SDD lookup is disabled.")
+          .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      }
+      ForEach(memory.faults.indices, id: \.self) { i in
+        let entry = memory.faults[i]
+        Divider()
+        HStack(spacing: 12) {
+          Text(entry.code).font(.body.monospaced().bold()).textSelection(.enabled)
+          Text(entry.location).foregroundStyle(.secondary)
+          Text(entry.details).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+        }
+        if matches, let db = s.sdd {
+          let hits = memory.definitions(in: db, code: entry.code)
+          if hits.isEmpty {
+            Text("No matching MY07 \(memory.module) definition.").foregroundStyle(.secondary)
+          }
+          ForEach(hits.indices, id: \.self) { i in
+            Text(hits[i]).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          }
+        }
+      }
+      if matches, s.sdd != nil {
+        Button("Browse \(memory.module) codes") {
+          s.query = memory.module
+          s.libraryTab = .faults
+          s.page = .library
+        }
+      }
+    }.card()
+  }
+}
+
 extension AddressResult {
   var noLocalVIN: Bool { identity != "matched" }
   var vinLabel: String {
@@ -248,7 +332,7 @@ extension Session {
       "RR Diagnostics   /   L322", "Recorded session · " + fileName, "Selected profile · " + title,
       "Input · " + (raw ? "Raw CAN" : "Responses"),
       "VINs · " + (a.vins.isEmpty ? "Unknown" : a.vins.joined(separator: ", ")),
-      "Packets \(a.packets.count) · Sources \(counts.count) · Fault records \(a.faults.count)",
+      "Packets \(a.packets.count) · Sources \(counts.count)" + (a.bodyMemory == nil ? " · Fault records \(a.faults.count)" : ""),
       "Counts reflect only recorded traffic. Missing replies cannot establish vehicle health or fitted equipment.",
     ]
     if let mediaNote { lines.append(mediaNote) }
@@ -256,6 +340,7 @@ extension Session {
       lines += ["", summary, "Route names are candidates. A VIN from another address cannot identify this module."]
       lines += a.addressResults.map(\.evidence)
     }
+    if let memory = a.bodyMemory { lines += [""] + memory.reportLines }
     lines += a.calendarLines
     if raw, !a.configurationBroadcasts.isEmpty {
       lines.append(ConfigurationBroadcast.caution)
@@ -462,7 +547,14 @@ struct SystemsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       SessionBar(s: s)
-      if let a = s.capture, !a.packets.isEmpty {
+      if let memory = s.capture?.bodyMemory {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            BodyEvidence(s: s, memory: memory)
+            Button("Inspect packets") { s.inspect(memory.source) }
+          }
+        }
+      } else if let a = s.capture, !a.packets.isEmpty {
         let index = s.sourceIndex
         let routes = s.recordedRoutes
         let absent = routes.filter { index.uds[$0.source] == nil }
@@ -923,7 +1015,9 @@ struct FaultsView: View {
           Text("OBD freeze frames (\(a.obdFrames.count))").tag(true)
         }.labelsHidden().pickerStyle(.segmented).fixedSize()
       }
-      if let a = s.capture, !a.obdFrames.isEmpty && (showObd || a.faults.isEmpty) {
+      if let memory = s.capture?.bodyMemory {
+        ScrollView { BodyEvidence(s: s, memory: memory) }
+      } else if let a = s.capture, !a.obdFrames.isEmpty && (showObd || a.faults.isEmpty) {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 12) {
             ObdRecords(s: s, frames: a.obdFrames)

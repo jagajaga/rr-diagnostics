@@ -34,10 +34,13 @@ RR_SNAPSHOT_FIXTURE="$PWD/tests/fixtures/snapshot.log" "$app/Contents/MacOS/RRDi
 sed 's/401#0415/401#04FF/g' tests/fixtures/configuration-can.log > "$dest/changed.log"
 RR_BROADCAST_FIXTURE="$PWD/tests/fixtures/configuration-can.log" RR_BROADCAST_COMPARE="$dest/changed.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+for screen in Session Systems "Fault codes"; do
+  RR_SCREEN="$screen" RR_BODY_FIXTURE="$PWD/tests/fixtures/body.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+done
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-for operation in media address inspection identify pin8 parking heater timeline; do
+for operation in media address inspection identify pin8 parking heater body timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package

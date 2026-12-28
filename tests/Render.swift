@@ -46,6 +46,8 @@ import SwiftUI
       try testRelay(telemetryOnly: true)
       return
     }
+    try testBodyMemory()
+    if CommandLine.arguments.contains("--body") { return }
     try testExtendedRecords()
     if CommandLine.arguments.contains("--extended") { return }
     try testObdFrame()
@@ -235,8 +237,8 @@ import SwiftUI
       ).note.contains("confirmation"))
     let heaterState = Session(loadLibrary: false)
     let stop = SurveyControl()
-    heaterState.activeHeater = stop
-    heaterState.stopHeater()
+    heaterState.activeDS2 = stop
+    heaterState.stopDS2()
     precondition(heaterState.activeSurvey == nil && heaterState.stopping)
     precondition(
       heaterCapture(
@@ -997,4 +999,78 @@ import SwiftUI
   s.adopt(analyze(log: log), rawMode: false, synthetic: true, sourceText: log)
   precondition(s.configurationSource == .summary && s.broadcastInput == nil)
   print("Configuration · block coverage, comparison, reporting and capture isolation verified")
+}
+
+@MainActor private func testBodyMemory() throws {
+  let s = Session(loadLibrary: false)
+  let action = AdapterAction.body
+  let path = URL(fileURLWithPath: "tests/fixtures/body.jsonl")
+  let fixture = try String(contentsOf: path, encoding: .utf8)
+  let sample = inspectLog(log: fixture, raw: false)
+  precondition(action.usesDS2 && !action.usesCAN && action.replacesSession)
+  precondition(action.warning(.ms11).contains("Isolated bench"))
+  precondition(action.referenceGuide.lastPathComponent == "body-ds2.md")
+  precondition(sample.bodyMemory?.faults.map(\.code) == ["0x0117", "0x0030"])
+  precondition(sample.faults.isEmpty && sample.heaterFaults.isEmpty)
+  s.adopt(sample, rawMode: false, url: path, sourceText: fixture)
+  precondition(s.serialReview(action) == nil)
+  let report = s.diagnosticReport
+  for term in ["BPM candidate", "synthetic", "0x0117", "0x0030", "Possible count 3",
+               "Possible present flag clear", "Possible present flag set", BodyMemory.caution] {
+    precondition(report.contains(term), term)
+  }
+  precondition(!report.contains("Fault records 0") && !report.contains("HVAC code mask"))
+  var climate = sample.bodyMemory!
+  climate.module = "HVAC"
+  precondition(climate.reportLines.contains { $0.contains("130 of 390") })
+  if let index = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
+    let db = Sdd.open(path: index)
+    let memory = sample.bodyMemory!
+    precondition(memory.definitions(in: db, code: "0x0117").isEmpty)
+    precondition(!memory.definitions(in: db, code: "0x0030").isEmpty)
+  }
+
+  let empty = fixture.split(separator: "\n").prefix(7).joined(separator: "\n")
+    .replacingOccurrences(of: "ED05A0024A", with: "ED05A00048")
+  let zero = analyze(log: empty)
+  precondition(zero.bodyMemory?.faults.isEmpty == true)
+  precondition(zero.bodyMemory!.summary.contains("Vehicle condition unknown"))
+  precondition(analyze(log: String(fixture.dropLast(30))).bodyMemory == nil)
+
+  // Change the file label inside this test only. All adapter work below is injected.
+  let reference = fixture.replacingOccurrences(of: "synthetic", with: "reference")
+  let analysis = analyze(log: reference)
+  s.adopt(analysis, rawMode: false, url: path, synthetic: true, sourceText: reference)
+  precondition(s.serialReview(action) == nil)
+  s.adopt(analysis, rawMode: false, url: path, sourceText: reference)
+  precondition(s.serialReview(.heater) == nil && s.serialReview(.parking) == nil)
+  let review = s.adapterReview(action, route: .hs11)
+  for term in ["BPM", "2008", "3.6 TDV8", "ED0400E9", "ED050400EC", "ED050401ED"] {
+    precondition(review.warning.contains(term), term)
+  }
+  let original = s.profile
+  s.profile = s.options.first { $0.year == 2010 }!
+  precondition(s.serialReview(action) == nil && s.adapterReview(action, route: .hs11) != review)
+  s.profile = original
+  s.transportSerial = true
+  precondition(s.adapterReview(action, route: .hs11) != review)
+  let next = s.adapterReview(action, route: .hs11)
+  s.adopt(analysis, rawMode: false, url: path, sourceText: reference)
+  precondition(s.adapterReview(action, route: .hs11) != next)
+  let saved = reference.replacingOccurrences(of: "reference", with: "recording")
+  s.runAdapter(
+    action, route: .hs11, serial: true, describeAdapter: { "Software peer" },
+    runBody: { log, year, engine, serial, _ in
+      precondition(log == reference && year == 2008 && engine == "3.6 TDV8" && serial)
+      return VehicleCapture(note: "Software peer", log: saved)
+    })
+  precondition(s.activeDS2 != nil && s.activeSurvey == nil && s.adapterActive)
+  let deadline = Date().addingTimeInterval(5)
+  while s.busy && Date() < deadline {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+  }
+  precondition(!s.busy && !s.adapterActive && s.activeDS2 == nil && s.page == .reader)
+  precondition(s.unsavedLog == saved && s.capture?.bodyMemory?.origin == "recording")
+  precondition(s.serialReview(action) == nil)
+  print("DS2 · body module approval, capture, labels, empty reply and report passed")
 }

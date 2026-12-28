@@ -102,6 +102,8 @@ The [follow-up report](reports/L322%20gateway%20and%20clock%20evidence.md) compa
 
 For the **2008 3.6 TDV8**, the [wiring and service evidence](reports/L322%20I%20bus%20through%20OBD.md) shows the cluster mediating diagnostics to an internal I-bus device. **USB devices → Check pin 8 setup** requests adapter settings with the vehicle end disconnected. Save the output. Acknowledgement cannot verify the electrical route.
 
+**Read body faults (DS2)** covers one 2007–09 body, lighting, climate, rain sensor or steering lock candidate at a time. Open a [labelled recording](docs/body-ds2.md) in **Session** to inspect raw bytes, local codes and optional exact SDD matches. An isolated bench read needs a matching independent reference and confirmation. Only software peers have been tested. The HVAC mask misses some SDD codes.
+
 **Read parking aid (DS2)** is an isolated bench experiment for 2007–09. It requires a matching [independent reference](TECHNICAL.md#parking-aid-reference) and explicit confirmation. No parking-aid address is assumed. The software peer exercises the read sequence. The actual Mongoose and vehicle have yet to be tested.
 
 **Session → Open responses** also accepts [I-bus recordings and paired pin 8 CSV](TECHNICAL.md#i-bus-recordings). Review the latest observations in Systems and individual packets in Signal explorer. Obtaining internal I-bus traffic requires a separate observer. No raw forwarding, clock setting or cluster display changes are available.

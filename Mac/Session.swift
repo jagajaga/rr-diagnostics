@@ -9,10 +9,11 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, scan, freeze, monitor, parking, heater
+  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, scan, freeze, monitor, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
+    case .body: return "Read body faults (DS2)"
     case .heater: return "Read heater faults (DS2)"
     case .parking: return "Read parking aid (DS2)"
     case .bench: return "USB self-check"
@@ -46,7 +47,16 @@ enum AdapterAction: String, CaseIterable {
   }
   var usesSurveyControl: Bool { self == .identify || self == .freeze || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
-  var usesDS2: Bool { self == .parking || self == .heater }
+  var usesDS2: Bool { self == .parking || self == .heater || self == .body }
+  var referenceGuide: URL {
+    let path: String
+    switch self {
+    case .heater: path = "docs/ahcm.md"
+    case .body: path = "docs/body-ds2.md"
+    default: path = "TECHNICAL.md#parking-aid-reference"
+    }
+    return URL(string: "https://github.com/jagajaga/rr-diagnostics/blob/main/" + path)!
+  }
   var replacesSession: Bool { usesCAN || usesDS2 }
   var usesCAN: Bool {
     selectable || usesSurveyControl || self == .obd || self == .scan || self == .monitor
@@ -60,6 +70,9 @@ enum AdapterAction: String, CaseIterable {
     case .pin8:
       return
         "Disconnect the vehicle end. Request pin 8 at 9600 baud with even parity, then close the channel. No diagnostic message is sent."
+    case .body:
+      return
+        "Isolated bench only · 2007–09. Check one BPM, HVAC, LCM, RAIN or SCLM on pin 8. Read fault memory only after an exact match to the recorded identity. No clearing or coding."
     case .heater:
       return
         "Isolated bench only · 2007–09 3.6 TDV8. Read identification on pin 8, then fault count and up to eight records. Requires an exact identity match. No reset or activation."
@@ -391,9 +404,9 @@ struct TimelineShare: Identifiable {
   @Published var capture: Analysis?
   @Published var usb = "Scan to list USB hardware on this Mac."
   @Published var adapterActive = false
-  @Published var activeHeater: SurveyControl?
-  func stopHeater() {
-    activeHeater?.stop()
+  @Published var activeDS2: SurveyControl?
+  func stopDS2() {
+    activeDS2?.stop()
     stopping = true
   }
   private(set) var surveyAction = AdapterAction.survey
@@ -427,6 +440,9 @@ struct TimelineShare: Identifiable {
     guard !raw, !example, captureURL != nil, unsavedLog == nil,
       let originalLog, originalLog.utf8.count <= 65536
     else { return nil }
+    if action == .body {
+      return bodyReview(log: originalLog, year: profile.year, engine: profile.engine)
+    }
     if action == .heater {
       return heaterReview(log: originalLog, year: profile.year, engine: profile.engine)
     }
@@ -678,7 +694,7 @@ struct TimelineShare: Identifiable {
     let serial = action != .bench && transportSerial
     let header = action == .timeline
       ? String(timelineSeconds) + " seconds · "
-      : action == .freeze ? title + " · "
+      : action == .freeze || action.usesDS2 ? title + " · "
       : action.scansModules ? profile.engine + " · " : ""
     let warning = header + action.warning(route, serial: serial, year: profile.year)
       + (serialReview(action).map { "\n\n" + $0 } ?? "")
@@ -689,6 +705,7 @@ struct TimelineShare: Identifiable {
   func runAdapter(
     _ action: AdapterAction, route: CanRoute, serial: Bool, requestID: UInt64? = nil,
     measurement: MeasurementReview? = nil,
+    describeAdapter: @escaping @Sendable () -> String = { usbDescriptors(id: "18E1:0104") },
     runMeasurement: @escaping @Sendable (MeasurementReview, MonitorControl) -> VehicleCapture = {
       m, c in
       m.db.recordMeasurements(
@@ -697,6 +714,10 @@ struct TimelineShare: Identifiable {
     },
     runTelemetry: @escaping @Sendable (Bool, MonitorControl) -> VehicleCapture = { serial, control in
       monitorCapture(serial: serial, confirmed: true, control: control)
+    },
+    runBody: @escaping @Sendable (String, UInt16, String, Bool, SurveyControl) -> VehicleCapture = {
+      log, year, engine, serial, control in
+      bodyCapture(log: log, year: year, engine: engine, serial: serial, confirmed: true, control: control)
     },
     runFreeze: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
@@ -738,10 +759,7 @@ struct TimelineShare: Identifiable {
     }
     let reference = action.usesDS2 ? originalLog : nil
     guard !action.usesDS2 || serialReview(action) != nil else {
-      notice =
-        action == .heater
-        ? "Open an independent heater recording with identification and fault memory first."
-        : "Open a matching independent parking-aid recording first."
+      notice = "Open a matching independent pin 8 recording with identification and fault memory first."
       return
     }
     if let requestID {
@@ -772,8 +790,8 @@ struct TimelineShare: Identifiable {
       focusMeasurement = nil
       page = .signals
     }
-    let heater = action == .heater ? SurveyControl() : nil
-    activeHeater = heater
+    let serialControl = action == .heater || action == .body ? SurveyControl() : nil
+    activeDS2 = serialControl
     if survey != nil { surveyAction = action }
     activeSurvey = survey
     surveyStep = 0
@@ -789,21 +807,23 @@ struct TimelineShare: Identifiable {
         adapterActive = false
         activeMonitor = nil
         activeMeasurement = nil
-        activeHeater = nil
+        activeDS2 = nil
         activeSurvey = nil
         scanningFor = nil
       }
       let (report, log) = await Task.detached {
-        let header = [label, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104")]
+        let header = [label, Date().ISO8601Format(), describeAdapter()]
         func responses(_ result: VehicleCapture) -> (String, String) {
           let saved = annotateScan(
             log: result.log, note: result.note, operation: action.rawValue, year: year)
           return ((header + [result.note]).joined(separator: "\n"), saved)
         }
-        if let reference, let heater {
-          let result = heaterCapture(
-            log: reference, year: year, engine: engine, serial: serial, confirmed: true,
-            control: heater)
+        if let reference, let serialControl {
+          let result = action == .body
+            ? runBody(reference, year, engine, serial, serialControl)
+            : heaterCapture(
+              log: reference, year: year, engine: engine, serial: serial, confirmed: true,
+              control: serialControl)
           return ((header + [result.note]).joined(separator: "\n"), result.log)
         }
         if let reference {
@@ -882,6 +902,11 @@ struct TimelineShare: Identifiable {
           page = result.obdFrames.isEmpty ? .systems : .faults
           if result.obdFrames.isEmpty {
             notice = "No OBD freeze frame decoded. Check the packets and adapter output."
+          }
+        } else if action == .body {
+          page = .reader
+          if result.bodyMemory == nil {
+            notice = "No complete body fault read. Check the packets and adapter output."
           }
         } else if action.scansModules || action == .uds || action == .scan || action.usesDS2 {
           page = .systems
@@ -1001,7 +1026,7 @@ struct TimelineShare: Identifiable {
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
-        + a.calendarLines + a.partLines + a.coverageLines
+        + a.calendarLines + a.partLines + a.coverageLines + (a.bodyMemory?.reportLines ?? [])
         + a.events.filter { $0.contains("Marker ") || $0.contains("Clip end") }
         + a.markers.flatMap { m in m.differences.map { "Marker \(m.number) · " + $0 } }
         + a.udsSources.map { $0.source + "  " + $0.evidence }

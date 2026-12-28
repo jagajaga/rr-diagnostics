@@ -118,7 +118,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         );
     }
     if a.packets.iter().any(|p| p.source.starts_with("DS2 ")) {
-        next.insert("DS2 candidates retain complete frames. Verify the module variant and response meaning. Check any labelled AHCM candidates separately. No L322 compatibility is established.".into());
+        next.insert("DS2 candidates retain complete frames. Verify the module variant and response meaning. No L322 compatibility is established.".into());
     }
     let mut by_source = BTreeMap::<&str, usize>::new();
     let mut replies = BTreeMap::<&str, BTreeMap<&str, u8>>::new();
@@ -157,6 +157,19 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         next.insert("Raw CAN observations only. Compare independent times and labels. Do not infer a command or ECU health from traffic.".into());
     } else if a.vin_search.is_some() {
         next.insert("VIN search only. Compare the VIN to the vehicle. A fault survey needs a separate approval and a matching profile.".into());
+    } else if let Some(memory) = &a.body_memory {
+        if memory.module == "HVAC" {
+            next.insert("The candidate HVAC code mask cannot represent 130 of 390 MY07 HVAC codes in SDD 169. Preserve the raw bytes and verify the code against an independent report.".into());
+        }
+        if memory.origin == "synthetic" {
+            next.insert(
+                "Synthetic DS2 example. Do not diagnose a vehicle from these records.".into(),
+            );
+        } else if memory.faults.is_empty() {
+            next.insert("The DS2 reply indicated no entries under this layout. Check module identity and coverage independently before drawing conclusions.".into());
+        } else {
+            next.insert("Verify the DS2 module and vehicle independently. Compare each local number and raw record with the same module's diagnostic report. Preserve leading zeroes and leave unmatched codes unresolved.".into());
+        }
     } else if a.faults.is_empty() {
         next.insert("No supported DTC records found. Obtain a full module scan. This cannot exclude faults.".into());
     } else {
@@ -256,6 +269,8 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
         "limits":"Mode 01 responses in sequential windows, with independent support per source. Adapter receipt times in seconds. No VIN, bank assignment, verified ECU identity or cause inferred. Counts exclude the initial support read."
     }));
     let recording = json!({
+        "body_memory":a.body_memory,
+        "body_memory_limits":"DS2 layout candidates only. Null means no complete supported exchange. An empty faults array means an explicit empty reply under this layout. Module, profile and origin rely on untrusted file labels. Local codes are excluded from fault_count. Bits and counts cannot establish a current or cleared fault.",
         "address_results":a.address_results,
         "address_limits":"Only complete, consistent address scans. Empty list means unavailable. Module names describe candidate routes. Matched means this address returned the same VIN. A fault reply alone cannot identify the ECU. Zero records means an empty reply under mask AF. Silent, refused and skipped reads leave the count unknown.",
         "obd_telemetry":telemetry,

@@ -31,7 +31,7 @@ pub use capture::*;
 pub use mongoose::{gateway_capture, monitor_capture};
 mod gateway;
 pub use gateway::gateway_review;
-pub use mongoose::{heater_capture, heater_review, record_networks};
+pub use mongoose::{body_capture, body_review, heater_capture, heater_review, record_networks};
 pub use wire::timeline::{TimelineControl, TimelineInfo, TimelineProgress, TimelineReview};
 pub use wire::{MAX_MONITOR_KEYS, MonitorControl, MonitorOption};
 uniffi::setup_scaffolding!();

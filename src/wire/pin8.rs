@@ -86,6 +86,29 @@ impl<T: Pipe> Link<'_, T> {
         Ok(())
     }
 
+    pub(super) fn body(
+        &mut self,
+        r: crate::capture::body_ds2::Reference,
+        control: &SurveyControl,
+    ) -> Result<(), String> {
+        control.check()?;
+        self.select_pin8()?;
+        let start = Instant::now();
+        let faults = r.run(|request| {
+            self.exchange_ds2(start, request, Some(control))?;
+            control.check()?;
+            Ok(std::mem::take(&mut self.line.bytes))
+        })?;
+        writeln!(
+            self.journal,
+            "{} candidate · {} local records · current state unverified",
+            r.module,
+            faults.len()
+        )
+        .unwrap();
+        Ok(())
+    }
+
     pub(super) fn heater(
         &mut self,
         r: HeaterReference,

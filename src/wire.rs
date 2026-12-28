@@ -49,6 +49,10 @@ pub(crate) enum Mode {
     CheckPin8,
     Timeline(Box<timeline::Recorder>),
     Parking(crate::gateway::Reference),
+    Body(
+        crate::capture::body_ds2::Reference,
+        std::sync::Arc<SurveyControl>,
+    ),
     Heater(
         crate::capture::heater_ds2::Reference,
         std::sync::Arc<SurveyControl>,
@@ -370,6 +374,7 @@ impl<T: Pipe> Link<'_, T> {
             }
             Mode::Identify | Mode::CheckPin8 => unreachable!(),
             Mode::Parking(reference) => self.parking(reference)?,
+            Mode::Body(reference, control) => self.body(reference, &control)?,
             Mode::Heater(reference, control) => self.heater(reference, &control)?,
             Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Monitor(_) => {
                 if matches!(mode, Mode::Freeze(_)) {
@@ -555,8 +560,9 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     let mut link = link(io);
     let identity_only = matches!(mode, Mode::Identify | Mode::CheckPin8);
     let label = match &mode {
-        Mode::Parking(r) => Some(("PAM", r.vin.clone())),
-        Mode::Heater(r, _) => Some(("AHCM", r.vin.clone())),
+        Mode::Parking(r) => Some(("PAM".to_string(), r.vin.clone())),
+        Mode::Heater(r, _) => Some(("AHCM".to_string(), r.vin.clone())),
+        Mode::Body(r, _) => Some((r.module.clone(), r.vin.clone())),
         _ => None,
     };
     let result = link.run(mode);
@@ -592,6 +598,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 #[cfg(test)]
 mod tests {
     mod address_tests;
+    mod body_tests;
     mod filter_trace;
     mod freeze_tests;
     mod heater_tests;

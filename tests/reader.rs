@@ -1994,3 +1994,67 @@ fn address_scan_rejects_spliced_missing_or_relabelled_replies() {
         }
     }
 }
+
+#[test]
+fn body_ds2_rejects_mixed_sessions_and_ambiguous_evidence() {
+    let sample = include_str!("fixtures/body.jsonl");
+    let a = analyze(sample.into());
+    let m = a.body_memory.unwrap();
+    assert_eq!(m.faults[0].code, "0x0117");
+    assert_eq!(m.faults[1].raw, "3001");
+    assert!(a.vins.is_empty() && a.faults.is_empty() && a.heater_faults.is_empty());
+    assert!(body_review(sample.into(), 2008, "3.6 TDV8".into()).is_none());
+    let reference = sample.replace("synthetic", "reference");
+    let review = |s: &str| body_review(s.into(), 2008, "3.6 TDV8".into());
+    assert!(
+        review(&reference)
+            .unwrap()
+            .ends_with("ED0400E9  ED050400EC  ED050401ED")
+    );
+    let rows = reference.lines().collect::<Vec<_>>();
+    let passive = [rows[0], rows[5], rows[6], rows[7], rows[8]].join("\n");
+    assert_eq!(
+        analyze(passive.clone()).body_memory.unwrap().faults.len(),
+        2
+    );
+    assert!(review(&passive).is_none());
+    assert!(
+        analyze(passive.replace("reference", "recording"))
+            .body_memory
+            .is_none()
+    );
+    for (from, to) in [
+        ("reference", "incomplete"),
+        ("BPM", "FLM"),
+        ("BPM", "DSM"),
+        ("\"pin\":8", "\"pin\":7"),
+        ("DS2", "KWP"),
+        ("738A", "73AA"),
+        ("738A", "736A"),
+        ("SALL", "sall"),
+        ("1.0,", "0.01,"),
+        ("1.05,", "7.0,"),
+        ("0.05,", "0.01,"),
+        ("0.01,", "0.01,\"seq\":1,"),
+        ("\"module\":", "\"module\":\"BPM\",\"module\":"),
+        ("ED05A0024A", "ED05A00048"),
+        ("ED050401ED", "ED050402EE"),
+        ("ED050401ED", "ED050400EC"),
+        ("ED050401ED", "ED050501EC"),
+        ("ED09A0021763300103", "ED09A0021763300104"),
+        ("ED09A0021763300103", "ED0AA011223344556630"),
+    ] {
+        let bad = reference.replace(from, to);
+        assert_ne!(bad, reference);
+        assert!(analyze(bad.clone()).body_memory.is_none(), "{from} -> {to}");
+        assert!(review(&bad).is_none());
+    }
+    for bad in [
+        rows[..8].join("\n"),
+        format!("{reference}{}\n{}\n", rows[7], rows[8]),
+        format!("{}{reference}", " ".repeat(65536)),
+    ] {
+        assert!(analyze(bad.clone()).body_memory.is_none());
+        assert!(review(&bad).is_none());
+    }
+}

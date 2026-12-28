@@ -2,6 +2,8 @@ mod broadcast;
 pub use broadcast::{
     BlockDifference, BroadcastComparison, ConfigurationBroadcast, compare_broadcasts,
 };
+pub(crate) mod body_ds2;
+pub use body_ds2::{BodyFault, BodyMemory};
 mod heater_can;
 pub(crate) mod heater_ds2;
 pub use heater_can::HeaterTrace;
@@ -52,6 +54,7 @@ pub struct Analysis {
     pub module_parts: Vec<ModulePart>,
     pub freeze_frames: Vec<FreezeFrame>,
     pub obd_frames: Vec<ObdFrame>,
+    pub body_memory: Option<BodyMemory>,
     pub heater_faults: Vec<HeaterFault>,
     pub heater_traces: Vec<HeaterTrace>,
     pub calendar_steps: Vec<CalendarStep>,
@@ -724,6 +727,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         let mut a = ds2::read_json(&log);
         crate::gateway::annotate(&log, &mut a);
         heater_ds2::annotate(&log, &mut a);
+        body_ds2::annotate(&log, &mut a);
         return a;
     }
     let mut out = Analysis::default();

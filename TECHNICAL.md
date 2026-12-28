@@ -111,6 +111,10 @@ Two different paths are useful for validation.
 
 **Check pin 8 setup** is for a disconnected vehicle end. After the board gate, it requests resource 0301 at 9600 baud, pin 8 and parity parameter 16 hex with value 2. It attempts channel close even on failure. No firmware jump, vehicle power requirement or diagnostic transmission is part of this check. Direct USB includes the normal initial echo. The [public USB serial transcript](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/evidence/mongoose-probe-2026-09-12/kline_probe.txt) shows a successful pin 7 selection, lists 8 in an error and accepts invalid parity. Channel acknowledgement alone says nothing about actual switching or 8E1 on the wire.
 
+### Body module reference
+
+[Five DS2 fault memory layouts](docs/body-ds2.md) share the pin 8 transport. The reader binds a single module, observed node and exact identification reply to a fixed method. A new read cannot exceed the recorded request sequence. Neither the file label nor a matching identification reply can establish physical module compatibility.
+
 ### Heater reference
 
 The [AHCM bench experiment](docs/ahcm.md#guarded-bench-read) shares the pin 8 transport. It uses its own identification and counted fault exchanges, with a hard limit of eight records. Its reference and the parking-aid reference cannot be substituted for each other.

@@ -103,6 +103,19 @@ import SwiftUI
         a, rawMode: true, url: URL(fileURLWithPath: file), synthetic: true, sourceText: clip)
       session.page = .reader
     }
+    if let file = ProcessInfo.processInfo.environment["RR_BODY_FIXTURE"] {
+      let log = try String(contentsOfFile: file, encoding: .utf8)
+      let a = inspectLog(log: log, raw: false)
+      session.adopt(a, rawMode: false, synthetic: true, sourceText: log)
+      let report = session.diagnosticReport
+      guard let memory = a.bodyMemory, memory.module == "BPM", memory.origin == "synthetic",
+        memory.faults.map(\.code) == ["0x0117", "0x0030"],
+        a.faults.isEmpty, session.serialReview(.body) == nil,
+        memory.reportLines.allSatisfy({ report.contains($0) })
+      else { exit(1) }
+      session.page = .reader
+      print("DS2 · synthetic body module evidence and report verified")
+    }
     if let file = ProcessInfo.processInfo.environment["RR_HEATER_FIXTURE"] {
       let log = try String(contentsOfFile: file, encoding: .utf8)
       let a = analyze(log: log)

@@ -38,6 +38,13 @@ def rejected(name, **args):
     assert 'error' in row or row.get('result', {}).get('isError'), f"Unexpected success for {name}"
 
 
+def ds2_frame(data):
+    check = 0
+    for b in bytes.fromhex(data):
+        check ^= b
+    return data + f'{check:02X}'
+
+
 def check_catalog():
     tools = rpc('tools/list', {})['result']['tools']
     requests = {'request_session', 'request_measurement'}
@@ -302,17 +309,12 @@ try:
     assert observed["candidate_ids"] == ["DS2 43"] and not observed["obd_last_reported_counts"]
     assert not observed["parking_aid_candidates"] and not observed["profile_candidates"]
     # Synthetic peer only. The inline tool has no connection to the adapter.
-    def frame(s):
-        check = 0
-        for b in bytes.fromhex(s):
-            check ^= b
-        return s + f'{check:02X}'
     parts = [dict(event="session",version=1,pin=8,protocol="DS2",module="PAM",
                   vin="SALLMAM738A123456",origin="recording")]
     for t, (q, response) in enumerate([("430400","4307A0112233"),
                                         ("43050401","4320A000008000"+"00"*24),
                                         ("43050402","4320A000"+"00"*24+"004000")]):
-        parts.extend([dict(t=t,dir="tx",data=frame(q)),dict(t=t+.1,dir="rx",data=frame(response))])
+        parts.extend([dict(t=t,dir="tx",data=ds2_frame(q)),dict(t=t+.1,dir="rx",data=ds2_frame(response))])
     pam = json.loads(call("analyze_capture",log="\n".join(map(json.dumps,parts))))
     assert pam["parking_aid_candidates"][2].endswith("slot 18 · 40 · present bit")
     assert not pam["fault_count"] and not pam["profile_candidates"]
@@ -492,7 +494,70 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/ahcm.jsonl'], stdin=
     assert 'synthetic' in result['heater_ds2_label']
     assert [r['code'] for r in result['heater_fault_candidates']]==['0x0608','0x0B04']
     assert result['fault_count']==0 and not result['heater_can_candidates']
+    assert result['body_memory'] is None
     print("Synthetic DS2 heater evidence isolated from confirmed fault records")
+
+body_file = Path('tests/fixtures/body.jsonl')
+with subprocess.Popen([helper, '--capture', str(body_file)] + (['--sdd', index] if index else []),
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize', dict(protocolVersion='2025-11-25', capabilities={}, clientInfo=dict(name='rr-check', version='1')))
+    rpc('notifications/initialized', {}, True)
+    body_log = body_file.read_text()
+
+    def body_result(log):
+        report = json.loads(call('analyze_capture', log=log) if log else call('diagnose_session'))
+        assert report['fault_count'] == 0 and not report['faults'] and not report['uds_sources']
+        assert not report['obd_last_reported_counts'] and not report['heater_fault_candidates']
+        assert not report['parking_aid_candidates'] and not report['profile_candidates']
+        assert not report.get('sdd_candidates') and report['network_evidence']['year'] is None
+        assert 'fault_count' in report['body_memory_limits']
+        return report
+
+    session = body_result(None)
+    assert session['network_evidence']['ds2_packets'] == 3
+    assert any('Synthetic DS2' in check for check in session['next_checks'])
+    memory = session['body_memory']
+    assert memory == body_result(body_log)['body_memory']
+    assert (memory['source'], memory['module'], memory['origin']) == ('DS2 ED', 'BPM', 'synthetic')
+    assert (memory['year'], memory['engine']) == (2008, '3.6 TDV8')
+    assert memory['faults'] == [
+        dict(code='0x0117', raw='1763', present_bit=True, occurrences=3, block=1),
+        dict(code='0x0030', raw='3001', present_bit=False, occurrences=1, block=1),
+    ]
+    rows = list(map(json.loads, body_log.splitlines()))
+
+    def body_trace(*items):
+        return '\n'.join(map(json.dumps, items))
+
+    # A missing block or an interrupted read cannot count as a clean empty memory.
+    for broken in (body_trace(*rows[:-2]), body_trace(dict(rows[0], origin='incomplete'), *rows[1:]),
+                   body_trace(dict(rows[0], pin=7), *rows[1:]), body_trace(dict(rows[0], module='FLM'), *rows[1:])):
+        assert body_result(broken)['body_memory'] is None
+    empty = body_trace(*rows[:-3], dict(rows[-3], data=ds2_frame('ED05A000')))
+    assert body_result(empty)['body_memory']['faults'] == []
+    rain = body_trace(dict(rows[0], module='RAIN'), *rows[1:-4],
+                      dict(rows[-4], data=ds2_frame('ED0404')), dict(rows[-3], data=ds2_frame('ED05A003')))
+    assert body_result(rain)['body_memory']['faults'] == [
+        dict(code='0x0003', raw='03', present_bit=None, occurrences=None, block=0)]
+    climate = body_trace(dict(rows[0], module='HVAC'), *rows[1:-3],
+                         dict(rows[-3], data=ds2_frame('ED05A001')), rows[-2],
+                         dict(rows[-1], data=ds2_frame('ED08A001124402')))
+    report = body_result(climate)
+    sample, = report['body_memory']['faults']
+    assert sample['code'] == '0x1204' and sample['raw'] == '124402'
+    assert any('130 of 390' in warning for warning in report['next_checks'])
+    rejected('analyze_capture', log=body_log, execute=True)
+    if index:
+        def exact_modules(code):
+            found = json.loads(call('lookup_code', year=2008, engine='3.6 TDV8', prefix=code))
+            assert found['sdd_total'] == len(found['sdd_matches'])
+            return {r['module'] for r in found['sdd_matches'] if r['code'].upper() == code.upper()}
+
+        assert not exact_modules('0x0117') and exact_modules('0x0030') == {'BPM'}
+        assert exact_modules('0x0099') == {'LCM'} and exact_modules('0x1204') == {'HVAC'}
+        assert {'BPM', 'SCLM', 'RAIN'} <= exact_modules('0x0001')
+        assert 'SCLM' in exact_modules('0x0000')
+    print('DS2 body memory, untrusted labels, unknown status and empty reply checks passed')
 
 with subprocess.Popen([helper, '--capture', 'tests/fixtures/measurement.log'] + (['--sdd', index] if index else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
     rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))

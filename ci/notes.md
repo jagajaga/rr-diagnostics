@@ -2,10 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Systems → Scan by address…** checks 20 candidate addresses for 2007–09 or 16 for 2010–12. After a matching vehicle VIN, the app can request faults from an address that omitted its own VIN or refused the VIN read with code 11 or 31. The [scan rules](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#scan-faults-by-address) explain when it skips a read or stops.
+**Read body faults (DS2)** adds five 2007–09 candidates covering body electronics, lighting, climate, the rain sensor and the steering column lock. Open a [labelled recording](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/body-ds2.md) in **Session**. Check local numbers and raw bytes in **Systems**, **Fault codes** or an approved MCP report.
 
-**Systems** and reports show which addresses returned faults, an empty list, a refusal or no response. A reply alone cannot identify the fitted module. MCP clients can request the scan with action `address`. Starting the read and sharing its result require separate approvals.
-
-Testing used a software adapter, a Mac virtual serial port and read replies from a Discovery 4 recording. Live L322 compatibility remains unverified.
+Each isolated bench read needs an independent recording, exact identification reply and operator approval. Testing used a software adapter and virtual Mac serial port. The climate decoder cannot represent 130 of the 390 MY07 HVAC entries in SDD 169. Live L322 compatibility is unverified.
 
 **Isolated bench only.** The first check is USB identification with the vehicle end disconnected. Firmware, electrical silence, simultaneous reception and module reads still need physical validation. No ECU writes or tuning. [Bench requirements](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#bounded-can-sessions).
