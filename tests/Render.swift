@@ -3,6 +3,13 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    testHeightSheet()
+    testEventReview()
+    testExtendedObdReview()
+    if CommandLine.arguments.contains("--obd29") {
+      try testRelay(emissionsOnly: true)
+      return
+    }
     if CommandLine.arguments.contains("--workshop") {
       let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"]!
       try testWorkshop(Sdd.open(path: path))
@@ -90,6 +97,7 @@ import SwiftUI
     try testRelay(ds2Only: true)
     try testCalibration()
     try testRelay(calibrationOnly: true)
+    try testRelay(emissionsOnly: true)
     try testRelay(mediaOnly: true)
     try testRelay(timelineOnly: true)
     try testRelay(telemetryOnly: true)
@@ -446,7 +454,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, ds2: "", telemetry: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, obd29: false, ds2: "", telemetry: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =
@@ -1255,4 +1263,62 @@ import SwiftUI
   precondition(s.captureRevision == original && s.capture == nil && s.captureURL == nil)
   precondition(!s.canShare && s.unsavedLog == nil && !s.adapterActive)
   print("USBPcap · private CAN export, raw import and session isolation passed")
+}
+
+@MainActor private func testExtendedObdReview() {
+  let s = Session(loadLibrary: false)
+  let a = AdapterAction.obd29
+  precondition(a.replacesSession && a.usesCAN && !a.selectable)
+  for route in CanRoute.allCases {
+    precondition(a.operation(route) == "obd29")
+    for serial in [false, true] {
+      s.transportSerial = serial
+      let review = s.adapterReview(a, route: route)
+      precondition(review.serial == serial && review.warning.contains(serial ? "USB serial" : "Direct USB"))
+      for term in ["18DB33F1", "18DAF1xx", "29-bit", "500 kbit/s", "pins 6 and 14", "Isolated"] {
+        precondition(review.warning.contains(term))
+      }
+      precondition(!review.warning.contains("7DF") && !review.warning.contains("pins 3 and 11"))
+      let op = (serial ? "cdc-" : "") + a.operation(route)
+      precondition(jlrCapture(operation: op, confirmed: false).note.contains("confirmation"))
+    }
+  }
+  let log = """
+    (1.001) hs0 18DAF110#06410000100000AA
+    (1.100) hs0 18DAF110#04410C0FA0FFFFFF
+    (1.300) hs0 18DAF110#06410000100000AA
+    """
+  let saved = annotateScan(log: log, note: "3 received frames", operation: "obd29", year: 2008)
+  let r = inspectLog(log: saved, raw: false)
+  precondition(r.scanOutcome?.operation == "obd29" && r.damaged == 0)
+  precondition(r.samples.count == 1 && r.samples.first?.source == "hs0 18DAF110")
+  precondition(r.samples.first?.value == 1000 && r.vins.isEmpty && r.faults.isEmpty)
+  print("Emissions · 29-bit review, source and recorded sample passed")
+}
+
+@MainActor private func testHeightSheet() {
+  let s = Session(loadLibrary: false)
+  let year: UInt16 = 2008
+  precondition(s.heights.report(year: year) == nil)
+  s.heights.measured = ["491", "495", "480", "486"]
+  s.heights.indicated = ["-3", "-1", "-1", "2"]
+  let a = s.heights.result(year: year)!
+  precondition(a.front.residualMm == 2 && a.front.belowThreeMm)
+  precondition(a.rear.residualMm == 3 && !a.rear.belowThreeMm)
+  let text = s.heights.report(year: year)!
+  precondition(text.contains("Rear,483,-3,3,-6,-3,3") && text.contains("Front left,491,-3"))
+  precondition(s.heights.report(year: 2010) == nil && !s.canShare)
+  s.heights.indicated[2] = "1.5"
+  precondition(s.heights.result(year: year) == nil)
+  s.profile = s.options.first { $0.year == 2010 }!
+  precondition(s.heights.measured.allSatisfy { $0.isEmpty })
+  let missing = factoryPackages(path: "/nonexistent", vin: "", part: "ABC-123")
+  precondition(!missing.error.isEmpty && missing.software.isEmpty && missing.asBuilt.isEmpty)
+  if let path = ProcessInfo.processInfo.environment["SDD_FILE"] {
+    let hit = factoryPackages(path: path, vin: "", part: "BH42-12K532-NCK")
+    precondition(hit.error.isEmpty && hit.software == "BH42-12K532-NCK.zip")
+    precondition(hit.current && hit.legacy && hit.sizeBytes == 148155)
+    print("Software · exact private package lookup passed")
+  }
+  print("Ride height · offsets, boundary, year reset and report passed")
 }

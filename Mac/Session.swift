@@ -11,7 +11,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, scan, freeze, calibration, monitor, parking, heater, body
+  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, obd29, scan, freeze, calibration, monitor, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -29,6 +29,7 @@ enum AdapterAction: String, CaseIterable {
     case .inspection: return "Detailed two-bus scan"
     case .media: return "Scan media modules"
     case .obd: return "Read OBD identity"
+    case .obd29: return "Read 29-bit emissions"
     case .scan: return "Scan OBD responses"
     case .freeze: return "Read OBD freeze frame"
     case .calibration: return "Read OBD calibration IDs"
@@ -48,7 +49,7 @@ enum AdapterAction: String, CaseIterable {
       ? "Media scan requires a 2010–12 L322. Earlier gateway addresses are unverified."
       : "Two-bus scan available for 2007–12 only."
   }
-  var usesSurveyControl: Bool { self == .identify || self == .freeze || self == .calibration || scansModules }
+  var usesSurveyControl: Bool { self == .identify || self == .freeze || self == .calibration || self == .obd29 || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
   var usesDS2: Bool { self == .parking || self == .heater || self == .body }
   var referenceGuide: URL {
@@ -123,6 +124,9 @@ enum AdapterAction: String, CaseIterable {
     case .scan:
       return
         "Request ECU names, stored, pending and permanent codes, coolant, RPM and speed. Send 09 0A, 03, 07, 0A, 01 05, 01 0C and 01 0D to 7DF. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
+    case .obd29:
+      return
+        "Send 01 00 to 18DB33F1. Read advertised Mode 01 PIDs 04, 05, 0B, 0C, 0D and 10 once, then recheck support. Up to eight requests and eight 18DAF1xx responders. Single frames only. No fault or VIN query."
     case .obd:
       return
         "Send 01 00 and 09 02 to 7DF for supported PIDs and VIN. The adapter can send flow control on 7E0 for replies on 7E8."
@@ -174,7 +178,7 @@ enum AdapterAction: String, CaseIterable {
         + "\n\n" + addresses
         + "\n\nIsolated test buses only. HS 500 kbit/s on 6/14, then MS 125 kbit/s on 3/11. This may start the firmware, wake modules and replace the open session. Close other tools. Hardware and routes are unverified."
     }
-    let path = selectable ? route : .hs11
+    let path = self == .obd29 ? .hs29 : selectable ? route : .hs11
     let addresses = self == .uds ? " " + jlrTargets(operation: operation(route)) + "." : ""
     return (serial && self != .bench ? "USB serial · " : "Direct USB · ") + details(serial)
       + addresses
@@ -188,7 +192,7 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { telemetry || address || calibration || !ds2.isEmpty }
+  var usesSharedTransport: Bool { telemetry || address || calibration || obd29 || !ds2.isEmpty }
   var scanAction: AdapterAction? {
     if !ds2.isEmpty {
       guard let action = AdapterAction(rawValue: ds2), action.usesDS2 else { return nil }
@@ -201,6 +205,7 @@ extension RelayRequest {
     if media { return .media }
     if freeze { return .freeze }
     if calibration { return .calibration }
+    if obd29 { return .obd29 }
     if telemetry { return .monitor }
     return nil
   }
@@ -417,12 +422,14 @@ struct TimelineShare: Identifiable {
 @MainActor final class Session: ObservableObject {
   let options = profiles()
   @Published var configuration = ConfigurationReview()
+  @Published var heights = HeightSheet()
   @Published var configurationSource = ConfigurationTab.summary
   @Published var broadcastReview = BroadcastReview()
   @Published var profile: Profile {
     didSet {
       if oldValue.year != profile.year || oldValue.engine != profile.engine {
         invalidateScanApproval()
+        heights = HeightSheet()
         configuration = ConfigurationReview()
         broadcastReview = BroadcastReview()
       }
@@ -895,7 +902,7 @@ struct TimelineShare: Identifiable {
     let serial = action != .bench && transportSerial
     let header = action == .timeline
       ? String(timelineSeconds) + " seconds · "
-      : action == .freeze || action == .calibration || action.usesDS2 ? title + " · "
+      : action == .freeze || action == .calibration || action == .obd29 || action.usesDS2 ? title + " · "
       : action.scansModules ? profile.engine + " · " : ""
     let warning = header + action.warning(route, serial: serial, year: profile.year)
       + (serialReview(action).map { "\n\n" + $0 } ?? "")
@@ -934,6 +941,10 @@ struct TimelineShare: Identifiable {
     runCalibration: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
       calibrationCapture(serial: serial, confirmed: true, control: control)
+    },
+    runEmissions: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
+      serial, control in
+      emissionsCapture(serial: serial, confirmed: true, control: control)
     },
     runIdentification: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
@@ -1050,6 +1061,7 @@ struct TimelineShare: Identifiable {
         if let survey {
           if action == .freeze { return responses(runFreeze(serial, survey)) }
           if action == .calibration { return responses(runCalibration(serial, survey)) }
+          if action == .obd29 { return responses(runEmissions(serial, survey)) }
           if action == .identify { return responses(runIdentification(serial, survey)) }
           if action == .address { return responses(runAddress(year, engine, serial, survey)) }
           let run = action == .inspection ? runInspection : action == .media ? runMedia : runSurvey
@@ -1062,7 +1074,7 @@ struct TimelineShare: Identifiable {
       usb = report
       if !log.isEmpty {
         var result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
-        let boundRequest = action.usesDS2 || obdMonitor || action == .address || action == .calibration
+        let boundRequest = action.usesDS2 || obdMonitor || action == .address || action == .calibration || action == .obd29
         if boundRequest, requestID != nil { refreshRequest() }
         var savedLog = log
         if action.usesDS2 && (stopping || Self.warning(in: report) != nil) {
@@ -1116,6 +1128,8 @@ struct TimelineShare: Identifiable {
           page = .reader
         } else if recording != nil {
           page = .signals
+        } else if action == .obd29 {
+          page = result.samples.isEmpty ? .reader : .signals
         } else if action == .calibration {
           page = .reader
           if result.calibrations.isEmpty {
@@ -1157,10 +1171,12 @@ struct TimelineShare: Identifiable {
               notice = "Address scan incomplete or request changed. Results stay on this Mac."
               return
             }
-          } else if action == .freeze || action == .calibration || obdMonitor {
+          } else if action == .freeze || action == .calibration || action == .obd29 || obdMonitor {
             refreshRequest()
             let valid: Bool
-            if action == .calibration {
+            if action == .obd29 {
+              valid = serial == transportSerial && emissionsLog(log: savedLog)
+            } else if action == .calibration {
               valid = serial == transportSerial && !result.calibrations.isEmpty
                 && calibrationLog(log: savedLog)
             } else if obdMonitor {
@@ -1177,7 +1193,9 @@ struct TimelineShare: Identifiable {
             }
           }
           requestedCapture = captureRevision
-          page = action == .address ? .systems : obdMonitor ? .signals : .reader
+          if action != .obd29 {
+            page = action == .address ? .systems : obdMonitor ? .signals : .reader
+          }
         }
       } else if action.replacesSession {
         if let requestID {

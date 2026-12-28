@@ -7,13 +7,15 @@ type Windows<'a> = Vec<Vec<&'a Packet>>;
 
 // A second hypothesis for classic CAN. Require complete normal-addressed PDUs
 // inside the same window and source. No flow control, address or sender inference.
-fn assemble(packets: &[&Packet]) -> Option<Vec<Vec<u8>>> {
+pub(super) fn assemble(packets: &[&Packet]) -> Option<Vec<(f64, Vec<u8>)>> {
     let mut messages = vec![];
     let mut pending: Option<Pending> = None;
     for packet in packets {
         let bytes = &packet.bytes;
         match (pending.take(), *bytes.first()?) {
-            (None, n @ 1..=7) => messages.push(bytes.get(1..=usize::from(n))?.to_vec()),
+            (None, n @ 1..=7) => {
+                messages.push((packet.time, bytes.get(1..=usize::from(n))?.to_vec()))
+            }
             (None, 0x10) if bytes.len() == 8 && (8..=64).contains(&bytes[1]) => {
                 pending = Some(Pending {
                     time: packet.time,
@@ -26,7 +28,7 @@ fn assemble(packets: &[&Packet]) -> Option<Vec<Vec<u8>>> {
                 let need = (p.total - p.buf.len()).min(7);
                 p.buf.extend_from_slice(bytes.get(1..=need)?);
                 if p.buf.len() == p.total {
-                    messages.push(p.buf);
+                    messages.push((packet.time, p.buf));
                 } else {
                     p.time = packet.time;
                     p.seq += 1;
@@ -164,7 +166,7 @@ pub fn match_display(
                     if format == "raw CAN" {
                         Some(window.iter().map(|p| p.bytes.clone()).collect::<Vec<_>>())
                     } else {
-                        assemble(window)
+                        assemble(window).map(|items| items.into_iter().map(|(_, b)| b).collect())
                     }
                 })
                 .collect()

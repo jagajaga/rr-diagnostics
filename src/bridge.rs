@@ -17,6 +17,7 @@ use std::{
 
 const LIMIT: usize = 8_388_608;
 const DS2_LIMIT: usize = 65_536;
+const OBD29_LIMIT: usize = 16_384;
 // One fixed action byte and the four-byte review code. The app alone
 // selects the independent reference, address, profile and transport.
 const DS2_ACTIONS: [(u8, &str); 3] = [(b'H', "heater"), (b'Y', "body"), (b'R', "parking")];
@@ -122,6 +123,7 @@ pub struct RelayRequest {
     pub media: bool,
     pub freeze: bool,
     pub calibration: bool,
+    pub obd29: bool,
     pub ds2: String,
     pub telemetry: bool,
     pub timeline: bool,
@@ -171,7 +173,8 @@ impl Peer {
             let ds2 = ds2_action(self.header[0]);
             let measurement = match self.header[0] {
                 _ if ds2.is_some() => None,
-                b'C' | b'S' | b'B' | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'P' | b'T' => None,
+                b'C' | b'S' | b'B' | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E' | b'P'
+                | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -196,6 +199,7 @@ impl Peer {
                 media: self.header[0] == b'A',
                 freeze: self.header[0] == b'F',
                 calibration: self.header[0] == b'K',
+                obd29: self.header[0] == b'E',
                 ds2: ds2.unwrap_or_default().into(),
                 telemetry: self.header[0] == b'P',
                 timeline: self.header[0] == b'T',
@@ -406,6 +410,14 @@ impl AppRelay {
         {
             return false;
         }
+        if request.obd29
+            && (!matches!(flags, 0 | 2)
+                || !(1..=OBD29_LIMIT).contains(&bytes.len())
+                || !std::str::from_utf8(&bytes)
+                    .is_ok_and(|log| crate::emissions_log(log.to_owned())))
+        {
+            return false;
+        }
         if request.telemetry
             && (flags & 1 != 0
                 || bytes.len() > TELEMETRY_LIMIT
@@ -536,6 +548,7 @@ mod tests {
                     && !req.media
                     && !req.freeze
                     && !req.calibration
+                    && !req.obd29
                     && !req.telemetry
                     && req.measurement.is_none()
             );
@@ -560,6 +573,83 @@ mod tests {
             }
             stale = req.id;
             relay.dismiss(req.id);
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        }
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn obd29_grant_requires_approval_and_complete_rechecked_read() {
+        let dir = std::env::temp_dir().join(format!("rr-obd29-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = |header: &[u8]| {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(header).unwrap();
+            socket
+        };
+        let log = include_str!("../tests/fixtures/obd29.log");
+        let _extra = open(b"E1234extra");
+        assert!(relay.poll().is_none());
+        let mut stale = 0;
+        for synthetic in [true, false] {
+            let mut socket = open(b"E1234");
+            let req = relay.poll().unwrap();
+            assert!(
+                req.obd29
+                    && !req.calibration
+                    && !req.freeze
+                    && !req.telemetry
+                    && !req.timeline
+                    && !req.survey
+                    && !req.address
+                    && !req.inspection
+                    && !req.board
+                    && !req.vin_search
+                    && !req.media
+                    && req.ds2.is_empty()
+                    && req.measurement.is_none()
+                    && !req.shared
+            );
+            assert_eq!(req.code, "31323334");
+            assert!(!relay.share(stale, true, false, synthetic, log.into()));
+            assert!(!relay.share(req.id, false, false, synthetic, log.into()));
+            assert!(!relay.share(req.id, true, true, synthetic, log.into()));
+            for invalid in [
+                include_str!("../tests/fixtures/obd-calibration.log").to_owned(),
+                include_str!("../tests/fixtures/obd-telemetry.log").to_owned(),
+                log.replace("hs0", "ms0"),
+                log.replace("obd29", "obd"),
+                log.replace("18DAF110", "7E8"),
+                log.replacen("06410018310000", "06410018310001", 1),
+                log.replace(r#""operator_stop":false"#, r#""operator_stop":true"#),
+                log.replace(
+                    r#""cleanup_uncertain":false"#,
+                    r#""cleanup_uncertain":true"#,
+                ),
+                log.replace(r#""incomplete":false"#, r#""incomplete":true"#),
+                log.lines().take(10).collect::<Vec<_>>().join("\n"),
+                format!("{log}(90) hs0 7E8#04410C0C80\n"),
+                "x".repeat(OBD29_LIMIT + 1),
+            ] {
+                assert_ne!(invalid, log);
+                assert!(!relay.share(req.id, true, false, synthetic, invalid));
+            }
+            assert!(!relay.poll().unwrap().shared);
+            assert!(relay.share(req.id, true, false, synthetic, log.into()));
+            assert!(!relay.share(req.id, true, false, synthetic, log.into()));
+            let mut data = vec![0; log.len() + 5];
+            socket.read_exact(&mut data).unwrap();
+            assert_eq!(data[0], if synthetic { 2 } else { 0 });
+            assert_eq!(&data[1..5], &(log.len() as u32).to_be_bytes());
+            assert_eq!(&data[5..], log.as_bytes());
+            relay.dismiss(req.id);
+            stale = req.id;
             assert_eq!(socket.read(&mut [0]).unwrap(), 0);
         }
         relay.stop();
@@ -593,6 +683,7 @@ mod tests {
         let req = relay.poll().unwrap();
         assert!(
             req.calibration
+                && !req.obd29
                 && !req.freeze
                 && !req.telemetry
                 && !req.shared
@@ -662,6 +753,7 @@ mod tests {
         assert!(
             req.freeze
                 && !req.calibration
+                && !req.obd29
                 && !req.telemetry
                 && !req.shared
                 && !req.timeline
@@ -742,6 +834,7 @@ mod tests {
                 && !req.vin_search
                 && !req.freeze
                 && !req.calibration
+                && !req.obd29
                 && !req.telemetry
                 && !req.shared
                 && req.measurement.is_none()
@@ -798,6 +891,7 @@ mod tests {
                 && !req.shared
                 && !req.freeze
                 && !req.calibration
+                && !req.obd29
                 && !req.timeline
                 && !req.survey
                 && !req.board

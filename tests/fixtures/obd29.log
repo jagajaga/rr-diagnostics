@@ -1,0 +1,12 @@
+# rr-scan-v1 {"operation":"obd29","incomplete":false,"operator_stop":false,"cleanup_uncertain":false,"routes_not_reached":[],"survey_fault_reads_skipped":[],"discovery_fault_reads_skipped":0,"unanswered_windows":0,"missing_primary":0,"missing_secondary":0}
+(1.400000) hs0 18DAF110#06410018310000AA
+(1.400001) hs0 18DAF118#06410000180000AA
+(2.800000) hs0 18DAF110#034104CCAAAAAAAA
+(4.200000) hs0 18DAF110#03410578AAAAAAAA
+(5.600000) hs0 18DAF110#03410BA6AAAAAAAA
+(7.000000) hs0 18DAF110#04410C1C20AAAAAA
+(7.000001) hs0 18DAF118#04410C1C24AAAAAA
+(8.400000) hs0 18DAF118#03410D48AAAAAAAA
+(9.800000) hs0 18DAF110#0441101388AAAAAA
+(11.200000) hs0 18DAF110#06410018310000AA
+(11.200001) hs0 18DAF118#06410000180000AA

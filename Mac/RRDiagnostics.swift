@@ -190,7 +190,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, ds2: "", telemetry: false, timeline: false,
+            media: false, freeze: false, calibration: false, obd29: false, ds2: "", telemetry: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
@@ -460,6 +460,7 @@ import SwiftUI
       }
     }
     let ds2 = ProcessInfo.processInfo.environment["RR_DS2_REQUEST"] ?? ""
+    let obd29 = ProcessInfo.processInfo.environment["RR_OBD29_REQUEST"] == "1"
     let calibration = ProcessInfo.processInfo.environment["RR_CALIBRATION_REQUEST"] == "1"
     let freeze = ProcessInfo.processInfo.environment["RR_FREEZE_REQUEST"] == "1"
     let telemetry = ProcessInfo.processInfo.environment["RR_TELEMETRY_REQUEST"] == "1"
@@ -469,7 +470,7 @@ import SwiftUI
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || telemetry || timeline || timelineIdle {
+    if !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || obd29 || telemetry || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -478,8 +479,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !telemetry && !timeline, vinSearch: search,
-        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, ds2: ds2, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !telemetry && !timeline, vinSearch: search,
+        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, obd29: obd29, ds2: ds2, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
       if !ds2.isEmpty {
         guard let action = session.request?.scanAction, action.usesDS2,
           ConnectionApproval.ds2(in: session) == nil else { exit(1) }
@@ -507,12 +508,14 @@ import SwiftUI
       }
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
       if address, session.request?.scanAction != .address { exit(1) }
+      if obd29, session.request?.scanAction != .obd29 { exit(1) }
       if calibration, session.request?.scanAction != .calibration { exit(1) }
       if freeze, session.request?.scanAction != .freeze { exit(1) }
       if telemetry, session.request?.scanAction != .monitor { exit(1) }
       print(!ds2.isEmpty ? "DS2 · pending " + ds2 + " request without a capture grant"
                    : timelineIdle ? "Dual CAN · local client prompt"
                    : telemetry ? "OBD · pending telemetry request without a capture grant"
+                   : obd29 ? "Emissions · pending 29-bit request without a capture grant"
                    : calibration ? "OBD · pending calibration read without a capture grant"
                    : freeze ? "OBD · pending freeze frame request without a capture grant"
                    : timeline ? "Dual CAN · recording request without a capture grant"
@@ -544,6 +547,34 @@ import SwiftUI
       session.usbRecording = doc
       print("USBPcap · synthetic CAN capture ready for local export")
     }
+    var eventPreview: EventReviewForm?
+    if let file = ProcessInfo.processInfo.environment["RR_EVENT_FIXTURE"] {
+      let log = try String(contentsOfFile: file, encoding: .utf8)
+      let a = inspectLog(log: log, raw: true)
+      session.adopt(a, rawMode: true, synthetic: true, sourceText: log)
+      session.page = .explore
+      if ProcessInfo.processInfo.environment["RR_EVENT_OPEN"] == "1" {
+        var form = EventReviewForm()
+        form.clock = ProcessInfo.processInfo.environment["RR_EVENT_CLOCK"] == "1"
+        let values = form.clock ? ["", "19:32", "21:44", "23:55", "19:32"] : ["", "ONE", "TWO", "SIX", "ONE"]
+        form.rows = values.enumerated().map { EventReviewRow(seconds: String($0.offset + 1), value: $0.element) }
+        form.result = form.compare(a)
+        guard form.result?.total == 1 else { exit(1) }
+        eventPreview = form
+        print("Raw CAN · transient event found in synthetic recording")
+      }
+    }
+    if let screen = ProcessInfo.processInfo.environment["RR_CONFIGURATION_VIEW"] {
+      session.page = .configuration
+      session.configurationSource = screen == "factory" ? .factory : .heights
+      if screen == "paired" {
+        session.heights = HeightSheet(measured: ["491","495","480","486"], indicated: ["-3","-1","-1","2"])
+        guard session.heights.result(year: 2008)?.front.residualMm == 2,
+          session.heights.result(year: 2008)?.rear.belowThreeMm == false,
+          session.capture == nil, !session.canShare else { exit(1) }
+        print("Suspension · offline synthetic height comparison")
+      }
+    }
     for width in [960, 1380] {
       let host = NSHostingView(
         rootView: ZStack {
@@ -553,6 +584,10 @@ import SwiftUI
               ?? .bench,
             initialClient: ProcessInfo.processInfo.environment["RR_CODEX_VIEW"] == "1" ? .codex : .persist,
             initialUSB: true)
+          if let eventPreview {
+            Color.black.opacity(0.45)
+            EventReviewSheet(s: session, form: eventPreview).clipShape(RoundedRectangle(cornerRadius: 12))
+          }
           if let workshopPreview {
             Color.black.opacity(0.45)
             WorkshopSheet(s: session, selection: workshopPreview).clipShape(RoundedRectangle(cornerRadius: 12))

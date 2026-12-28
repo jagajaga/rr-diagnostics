@@ -8,6 +8,11 @@ mod heater_can;
 pub(crate) mod heater_ds2;
 pub use heater_can::HeaterTrace;
 pub use heater_ds2::HeaterFault;
+mod events;
+pub use events::{
+    CanEventMatch, CanEventObservation, CanEventReview, CanEventWindow, match_events,
+    review_can_events,
+};
 mod display;
 pub use display::match_display;
 mod time_evidence;
@@ -175,6 +180,20 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
         [0x42, ..] => obd::describe(data, source),
         [0x41, data @ ..] => {
             let (signal, value) = pid(data)?;
+            // This read does not request the optional scaling PIDs 4F and 50.
+            let signal = if out
+                .scan_outcome
+                .as_ref()
+                .is_some_and(|s| s.operation == "obd29")
+            {
+                match data.first() {
+                    Some(11) => "MAP kPa (default scale)",
+                    Some(16) => "MAF g/s (default scale)",
+                    _ => signal,
+                }
+            } else {
+                signal
+            };
             out.samples.push(Reading {
                 time,
                 source: source.into(),
@@ -453,6 +472,7 @@ impl ScanOutcome {
                 | "identify"
                 | "uds"
                 | "obd"
+                | "obd29"
                 | "freeze"
                 | "calibration"
                 | "scan"
@@ -464,7 +484,11 @@ impl ScanOutcome {
                 | "extended"
         ) || (!self.incomplete && !self.routes_not_reached.is_empty())
             || (self.operation != "uds" && self.discovery_fault_reads_skipped != 0)
-            || (!survey && !uds && self.unanswered_windows != 0)
+            || (!survey && !uds && self.operation != "obd29" && self.unanswered_windows != 0)
+            || (self.operation == "obd29"
+                && (self.missing_primary != 0
+                    || self.missing_secondary != 0
+                    || self.unanswered_windows > 8))
             || ((survey || uds) && (self.missing_primary != 0 || self.missing_secondary != 0))
         {
             return false;

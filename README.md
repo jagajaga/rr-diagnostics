@@ -58,6 +58,18 @@ In **Telemetry**, use **Together** to see related channels against elapsed time.
 
 Save the response log and report. Reopen a complete log through **Session → Open responses** with the same library to recover its channels. Inspect partial results in **Code index → Measurements**. An [MCP request](MCP.md#request-a-manufacturer-measurement) needs separate approval to record and to share.
 
+## Check 29-bit emissions responses
+
+**USB devices → Read 29-bit emissions** asks for advertised signals on an isolated bench. The [fixed read plan](docs/obd29.md) preserves up to eight 29-bit sources. It samples each of six supported parameters once and rechecks the support masks. MAP and MAF use default scales. This is separate from the 11-bit monitor and the manufacturer survey. A [29-bit MCP request](docs/obd29-mcp.md) requires local approval to read and then to share.
+
+## Check ride height and factory records
+
+In **Configuration → Ride height** enter paired workshop measurements and ECU indications for a 2006–09 L322. [Compare the two sides](docs/ride-height.md) and save a report. GAP retired this calculation in favour of guided calibration. RR Diagnostics cannot adjust a sensor.
+
+In **Configuration → Factory files** enter a VIN or exact software number, or select a number from the open session. Choose the original SDD 169 installer. The [local lookup](docs/factory-packages.md) checks as-built and software package names independently. It cannot determine which file to install, change settings or detect a tune.
+
+See the [2008 TDV8 technical report](reports/L322%20live%20controls%20and%20verification.md) for what would verify these functions on the vehicle.
+
 ## Identify emissions software
 
 On an isolated bench, **USB devices → Read OBD calibration IDs** asks which information each source supports. Review the request before starting it. **Session** and **Report** show the calibration identifiers (CALIDs) and verification numbers (CVNs) by response address. The app reads the identifiers again to check that they stayed the same. You can reopen a saved log with **Session → Open responses**. An [MCP request](MCP.md#request-obd-calibration-identifiers) needs separate approval to read and to share.
@@ -107,6 +119,8 @@ For the **2008 3.6 TDV8**, search **Code index** for Webasto, FBH or AHCM. The p
 For a **2010 CAN recording**, open raw CAN and use **View channels** on a matched heater exchange. The [TERRANZ comparison](docs/ahcm.md#compare-the-2010-recordings) shows why the app reports raw numbers and two conflicting status interpretations. No flame verdict is available.
 
 ## Cluster and I-bus
+
+For a message that may only appear when a setting changes, open a raw recording and choose **Signal explorer → Compare events…**. [Check time or driver display labels](docs/display-events.md) against visible events and a control interval. This searches the open recording only.
 
 The [2008 instrument pack report](reports/2008%20L322%20instrument%20pack%20protocols.md) distinguishes enabling the factory Time field from adjusting the hands and showing temporary diagnostic text. All three OBD operations remain unverified.
 

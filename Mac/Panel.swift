@@ -628,6 +628,8 @@ struct Desk: View {
               Text("Isolated test buses only · HS on 6/14, then MS on 3/11").foregroundStyle(amber)
             }
           }
+        } else if action == .obd29 {
+          Text("Isolated bench only · HS 29-bit · 500 kbit/s on 6/14").foregroundStyle(amber)
         } else if action.usesCAN {
           Text("Isolated test bus only · " + (action.selectable ? route : .hs11).wiring)
             .foregroundStyle(amber)
@@ -635,7 +637,7 @@ struct Desk: View {
         if s.activeDS2 != nil {
           Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopDS2() }.disabled(
             s.stopping)
-        } else if s.activeSurvey != nil && (s.surveyAction != action || action == .freeze || action == .calibration) {
+        } else if s.activeSurvey != nil && (s.surveyAction != action || action == .freeze || action == .calibration || action == .obd29) {
           HStack {
             Text(s.surveyAction.label)
             Spacer()
@@ -771,6 +773,7 @@ struct Explorer: View {
             ForEach(s.counts.keys.sorted(), id: \.self) { Text($0).tag($0) }
           }.frame(maxWidth: 260)
           Spacer()
+          if s.raw { EventReviewButton(s: s) }
           if !available.isEmpty {
             Picker(
               "Signal",

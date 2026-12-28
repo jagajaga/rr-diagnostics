@@ -32,6 +32,7 @@ RR_DS2_REQUEST=parking "$app/Contents/MacOS/RRDiagnostics" --verify-package
 # Only in the non-interactive package check. No adapter is opened.
 sed 's/"synthetic"/"reference"/' tests/fixtures/body.jsonl > "$dest/test-only.jsonl"
 RR_DS2_REQUEST=body RR_DS2_REFERENCE="$dest/test-only.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_OBD29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CALIBRATION_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_OBD_FREEZE_FIXTURE="$PWD/tests/fixtures/obd-freeze.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -41,6 +42,11 @@ RR_EXTENDED_FIXTURE="$PWD/tests/fixtures/extended.log" "$app/Contents/MacOS/RRDi
 RR_SNAPSHOT_FIXTURE="$PWD/tests/fixtures/snapshot.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 sed 's/401#0415/401#04FF/g' tests/fixtures/configuration-can.log > "$dest/changed.log"
 RR_BROADCAST_FIXTURE="$PWD/tests/fixtures/configuration-can.log" RR_BROADCAST_COMPARE="$dest/changed.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+for view in factory heights paired; do
+  RR_CONFIGURATION_VIEW="$view" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+done
+RR_EVENT_FIXTURE="$PWD/tests/fixtures/events.log" RR_EVENT_OPEN=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_EVENT_FIXTURE="$PWD/tests/fixtures/events.log" RR_EVENT_OPEN=1 RR_EVENT_CLOCK=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 for screen in Session Systems "Fault codes"; do
   RR_SCREEN="$screen" RR_BODY_FIXTURE="$PWD/tests/fixtures/body.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -52,7 +58,7 @@ done
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-for operation in calibration media address inspection identify pin8 parking heater body timeline; do
+for operation in obd29 calibration media address inspection identify pin8 parking heater body timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package

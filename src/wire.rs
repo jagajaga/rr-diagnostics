@@ -5,7 +5,9 @@ pub(crate) mod freeze;
 mod jlr;
 mod measurement;
 pub(crate) mod monitor;
+mod obd29;
 pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
+pub use obd29::emissions_log;
 mod pin8;
 pub(crate) use pin8::ds2_order_valid;
 mod power;
@@ -73,6 +75,7 @@ pub(crate) enum Mode {
     Address(u16, String, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
+    Obd29(std::sync::Arc<SurveyControl>),
     Scan,
     Freeze(std::sync::Arc<SurveyControl>),
     Calibration(std::sync::Arc<SurveyControl>),
@@ -130,6 +133,7 @@ struct Link<'a, T: Pipe> {
     tx: Transmission,
     freeze: Option<freeze::Window>,
     calibration: Option<calibration::Guard>,
+    obd29: Option<obd29::Guard>,
     journal: String,
     extended: bool,
     discovering: bool,
@@ -171,6 +175,9 @@ impl<T: Pipe> Link<'_, T> {
         // even one with a plausible future sequence, is never bus traffic.
         if word(b, 4) & 0x8000 != 0 {
             return Err("Unexpected adapter reply outside the matching command".into());
+        }
+        if let Some(guard) = self.obd29.as_mut() {
+            guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
         }
         if let Some(guard) = self.calibration.as_mut() {
             guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
@@ -402,6 +409,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Parking(reference, _) => self.parking(reference)?,
             Mode::Body(reference, _) => self.body(reference)?,
             Mode::Heater(reference, _) => self.heater(reference)?,
+            Mode::Obd29(control) => self.read_obd29(&control)?,
             Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_) => {
                 if matches!(mode, Mode::Freeze(_)) {
                     self.freeze = Some(freeze::Window::Idle);
@@ -585,6 +593,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         tx: Transmission::Idle,
         freeze: None,
         calibration: None,
+        obd29: None,
         journal: String::new(),
         extended: false,
         discovering: false,
@@ -606,12 +615,19 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
         _ => None,
     };
     link.ds2 = mode.ds2_control().cloned();
-    let mut result = link.run(mode);
+    let emissions = match &mode {
+        Mode::Obd29(c) => Some(c.clone()),
+        _ => None,
+    };
+    let mut result = emissions
+        .as_deref()
+        .map_or(Ok(()), SurveyControl::check)
+        .and_then(|_| link.run(mode));
     // Finish the in-flight response. Stop must never block channel or device
     // release, but a stop during either close still invalidates the recording.
     let ds2 = link.ds2.take();
     let failures = link.close();
-    if let Some(control) = ds2 {
+    if let Some(control) = ds2.or(emissions) {
         result = result.and_then(|info| control.check().map(|_| info));
     }
     if let Some(recorder) = &link.recorder {
@@ -653,6 +669,7 @@ mod tests {
     mod inspection_tests;
     mod measurement_tests;
     mod media_tests;
+    mod obd29_tests;
     mod parts_tests;
     mod pin8_tests;
     mod power_tests;

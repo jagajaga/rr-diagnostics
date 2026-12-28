@@ -317,6 +317,7 @@ fn operation_mode(operation: &str) -> Option<Mode> {
         "uds-ms11" => Mode::Discover(Bus::Ms11),
         "uds-ms29" => Mode::Discover(Bus::Ms29),
         "obd" => Mode::Obd,
+        "obd29" => Mode::Obd29(Default::default()),
         "scan" => Mode::Scan,
         _ => return None,
     })
@@ -344,6 +345,33 @@ pub fn jlr_capture(operation: String, confirmed: bool) -> VehicleCapture {
     };
     capture(mode, serial.is_some())
 }
+#[uniffi::export]
+pub fn emissions_capture(
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    if !confirmed || control.check().is_err() {
+        return VehicleCapture {
+            note: if confirmed {
+                "Stopped by operator"
+            } else {
+                "Explicit operator confirmation required"
+            }
+            .into(),
+            log: String::new(),
+        };
+    }
+    let mut result = capture(Mode::Obd29(control.clone()), serial);
+    // Also cover a stop during the outer vendor session close.
+    if control.check().is_err() && !result.note.contains("Stopped by operator") {
+        result
+            .note
+            .insert_str(0, "Incomplete session · Stopped by operator\n");
+    }
+    result
+}
+
 #[uniffi::export]
 pub fn survey_capture(
     year: u16,

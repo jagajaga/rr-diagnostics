@@ -1,3 +1,5 @@
+mod suspension;
+pub use suspension::*;
 mod configuration;
 pub use configuration::*;
 pub mod bridge;
@@ -6,6 +8,8 @@ pub use sdd::*;
 mod mongoose;
 pub use mongoose::{UsbTraceReview, inspect_usb_trace};
 mod wire;
+pub use mongoose::emissions_capture;
+pub use wire::emissions_log;
 pub use wire::calibration::calibration_capture;
 pub use wire::freeze::freeze_capture;
 #[uniffi::export]

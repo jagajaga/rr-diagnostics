@@ -1,5 +1,7 @@
 //! Private, offline SDD 169 English fault and measurement library. No installer code is executed.
 //! Only the exact verified distribution and its read-only data tables are supported.
+mod packages;
+pub use packages::{FactoryPackages, factory_packages};
 mod guidance;
 mod measurements;
 #[cfg(test)]
@@ -108,7 +110,7 @@ fn inflate(blocks: &[u8], size: usize) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
-fn load(path: &Path) -> Result<Sdd, String> {
+fn verified_installer(path: &Path) -> Result<File, String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() != SIZE {
@@ -132,6 +134,11 @@ fn load(path: &Path) -> Result<Sdd, String> {
     {
         return Err("Installer SHA-256 mismatch. No data imported.".into());
     }
+    Ok(f)
+}
+
+fn load(path: &Path) -> Result<Sdd, String> {
+    let mut f = verified_installer(path)?;
     let mut entries = Vec::new();
     let mut workshop = Vec::new();
     archive(&mut f, HELP, 1947, |index, text| {
@@ -200,7 +207,7 @@ fn archive(
         if d[..2] != [4, 0]
             || d[85..] != [2, 0]
             || d[62..64] != directory.to_le_bytes()
-            || size > 8_388_608
+            || (size > 8_388_608 && !packages::vin_descriptor(directory, index, size, n, pos))
             || n > 8_388_608
             || pos > 3_465_227_656 - n
         {

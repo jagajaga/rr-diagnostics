@@ -1625,3 +1625,221 @@ struct TelemetryView: View {
     }.card()
   }
 }
+
+// A comparison uses all sources in this snapshot. No adapter or MCP access.
+struct EventReviewRow: Identifiable {
+  let id = UUID()
+  var seconds: String
+  var value: String
+  var control: Bool
+
+  init(seconds: String = "", value: String = "", control: Bool? = nil) {
+    self.seconds = seconds
+    self.value = value
+    self.control = control ?? value.isEmpty
+  }
+}
+
+struct EventReviewForm {
+  var rows = (0..<5).map { EventReviewRow(control: $0 == 0) } { didSet { result = nil } }
+  var clock = true { didSet { result = nil } }
+  var radius = "100" { didSet { result = nil } }
+  var result: CanEventReview?
+
+  var complete: Bool {
+    rows.contains { $0.control } && rows.allSatisfy {
+      !$0.seconds.isEmpty && ($0.control || !$0.value.isEmpty)
+    }
+  }
+
+  func compare(_ analysis: Analysis) -> CanEventReview {
+    let events = rows.map {
+      // Only a checked control may be blank. Invalid input fails in the shared validator.
+      CanEventObservation(
+        seconds: Double($0.seconds) ?? -1, value: $0.control ? "" : ($0.value.isEmpty ? " " : $0.value))
+    }
+    return reviewCanEvents(
+      analysis: analysis, observations: events, radiusMs: UInt16(radius) ?? 0, clock: clock)
+  }
+}
+
+struct EventReviewButton: View {
+  @ObservedObject var s: Session
+  @State private var show = false
+
+  var body: some View {
+    Button("Compare events…") { show = true }
+      .help("Find clock readings or driver display text across all raw CAN sources")
+      .disabled(!s.raw || s.capture == nil || s.busy)
+      .sheet(isPresented: $show) { EventReviewSheet(s: s) }
+  }
+}
+
+struct EventReviewSheet: View {
+  @ObservedObject var s: Session
+  @Environment(\.dismiss) private var dismiss
+  @State private var form: EventReviewForm
+  @State private var revision: UUID
+  @State private var working = false
+
+  init(s: Session, form: EventReviewForm = EventReviewForm()) {
+    self.s = s
+    _revision = State(initialValue: s.captureRevision)
+    _form = State(initialValue: form)
+  }
+
+  private var current: Bool { s.raw && revision == s.captureRevision && s.capture != nil }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 15) {
+      HStack {
+        Text("Compare events").font(.title2.bold())
+        Text("RAW CAN").tagText()
+        Text(s.fileName).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        Spacer()
+        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+      }
+      if current {
+        HStack {
+          Picker("Observed value", selection: $form.clock) {
+            Text("Clock").tag(true)
+            Text("Driver display").tag(false)
+          }.labelsHidden().pickerStyle(.segmented).frame(width: 235)
+          Spacer()
+          Text("Search radius")
+          TextField("ms", text: $form.radius).frame(width: 58)
+          Text("ms").foregroundStyle(.secondary)
+        }.disabled(working)
+        Text(form.clock
+          ? "Enter the times you saw in HH:MM, using three different minute values. Repeat an earlier reading after a different one. Mark a window with none of those readings as a control."
+          : "Enter three different labels you saw, then repeat one after a different label. Mark a window with none of those labels as a control. Use 3–32 printable ASCII characters.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 14) {
+          observations.disabled(working)
+          evidence
+        }
+        Text("Matches show timing and byte positions only. They cannot establish a control command. Never replay a match.")
+          .foregroundStyle(amber).font(.callout).fixedSize(horizontal: false, vertical: true)
+      } else {
+        Text("The recording changed. Reopen this comparison for the current capture.")
+          .foregroundStyle(amber)
+        Spacer()
+      }
+    }.padding(22).frame(width: 772, height: 548)
+      .background(base).environment(\.colorScheme, .dark)
+  }
+
+  private var observations: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Observations").font(.headline)
+        Spacer()
+        Text("\(form.rows.count) / 16").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+      }
+      HStack {
+        Text("Seconds").frame(width: 90, alignment: .leading)
+        Text(form.clock ? "Time" : "Label")
+        Spacer()
+        Text("Control").padding(.trailing, 24)
+      }.font(.caption).foregroundStyle(.secondary)
+      ScrollView {
+        VStack(spacing: 9) {
+          ForEach($form.rows) { $row in
+            HStack {
+              TextField("Seconds", text: $row.seconds).frame(width: 90)
+              if row.control {
+                Text("Control").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+              } else {
+                TextField(form.clock ? "HH:MM" : "Label", text: $row.value)
+              }
+              Toggle("Control", isOn: $row.control).labelsHidden().toggleStyle(.checkbox).frame(width: 42)
+              Button {
+                let key = row.id
+                form.rows.removeAll { $0.id == key }
+              } label: { Image(systemName: "minus.circle") }
+                .buttonStyle(.plain).disabled(form.rows.count <= 5).help("Remove observation")
+            }
+          }
+        }.padding(.trailing, 6)
+      }
+      HStack {
+        Button("Add row") { form.rows.append(EventReviewRow(control: false)) }
+          .disabled(form.rows.count >= 16)
+        Spacer()
+        Button("Compare") { compare() }.buttonStyle(.borderedProminent)
+          .disabled(!form.complete || s.busy)
+      }
+    }.card().frame(width: 350)
+  }
+
+  @ViewBuilder private var evidence: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text("All sources").font(.headline)
+      if working {
+        ProgressView("Comparing events…").controlSize(.small)
+      } else if let result = form.result {
+        if let issue = result.issue {
+          Text(issue).foregroundStyle(amber)
+        } else {
+          let hits = result.total == 1 ? "1 possible match" : "\(result.total) possible matches"
+          Text("\(result.sourcesCompared) compared · " + hits).foregroundStyle(mint)
+          if result.candidates.isEmpty {
+            Text("No consistent match. Other encodings and routes remain possible.").foregroundStyle(.secondary)
+          } else {
+            ScrollView {
+              VStack(alignment: .leading, spacing: 12) {
+                ForEach(result.candidates.indices, id: \.self) { i in
+                  candidate(result.candidates[i])
+                }
+                if result.total > result.limit { Text("First \(result.limit) matches shown.") }
+              }.textSelection(.enabled).padding(.trailing, 7)
+            }
+          }
+        }
+      } else {
+        Text("Use seconds from this recording. Keep the windows separate and choose a radius from 50 to 2,000 ms.")
+        Text("Another CAN identifier on the same bus must stay active throughout the comparison.")
+          .foregroundStyle(.secondary)
+      }
+      Spacer(minLength: 0)
+    }.card()
+  }
+
+  private func candidate(_ hit: CanEventMatch) -> some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Divider()
+      HStack {
+        Text(hit.source).font(.body.monospaced().bold())
+        Spacer()
+        Text("Byte \(hit.byteIndex)").tagText()
+      }
+      Text("\(hit.transport) · \(hit.format)").font(.callout)
+      Text("Continuous source · \(hit.witness)").font(.callout).foregroundStyle(.secondary)
+      HStack {
+        Text("First match")
+        Spacer()
+        Text("Hits / messages")
+      }.font(.caption).foregroundStyle(.secondary)
+      ForEach(hit.windows.indices, id: \.self) { i in
+        let w = hit.windows[i]
+        HStack {
+          Text("\(i + 1)").foregroundStyle(.secondary).frame(width: 18, alignment: .leading)
+          Text(w.firstSeconds.map { String(format: "%.6f s", $0) } ?? "Control")
+          Spacer()
+          Text("\(w.matches) / \(w.messages)")
+        }.font(.callout.monospaced())
+      }
+    }
+  }
+
+  private func compare() {
+    guard !working, current, let capture = s.capture else { return }
+    working = true
+    let snapshot = form
+    Task {
+      let result = await Task.detached(priority: .userInitiated) { snapshot.compare(capture) }.value
+      if current { form.result = result }
+      working = false
+    }
+  }
+}

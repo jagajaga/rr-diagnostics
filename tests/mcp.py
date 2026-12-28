@@ -60,8 +60,8 @@ def check_catalog():
     tools = rpc('tools/list', {})['result']['tools']
     requests = {'request_session', 'request_measurement'}
     read_only = {
-        'analyze_capture', 'collect_usb', 'compare_broadcasts', 'compare_clock', 'compare_display',
-        'compare_scans', 'compare_series', 'compare_states', 'coverage',
+        'analyze_capture', 'collect_usb', 'compare_broadcasts', 'compare_clock', 'compare_display', 'compare_events',
+        'compare_heights', 'compare_scans', 'compare_series', 'compare_states', 'coverage',
         'diagnose_session', 'extract_field', 'identify_vehicle', 'inspect_packets',
         'list_configuration', 'list_measurements', 'list_monitor_options',
         'list_pinpoints', 'list_services', 'lookup_code', 'lookup_workshop',
@@ -183,6 +183,16 @@ try:
     assert 'tools' in intro['result']['capabilities']
     rpc('notifications/initialized',{},True)
     tools = check_catalog()
+    dims = dict(year=2008, measured_mm=[491,495,480,486], indicated_mm=[-3,-1,-1,2])
+    heights = json.loads(call("compare_heights", **dims))
+    assert heights["front"]["residual_mm"] == 2 and heights["front"]["below_three_mm"]
+    assert heights["rear"]["residual_mm"] == 3 and not heights["rear"]["below_three_mm"]
+    for change in (dict(year=2010),dict(measured_mm=[0]*4),dict(indicated_mm=[2]*3),
+                   dict(indicated_mm=[0.1]*4),dict(write=True)):
+        rejected("compare_heights", **{**dims,**change})
+    print("Suspension comparison and refusals passed")
+    if os.getenv("RR_HEIGHT_ONLY") == "1":
+        sys.exit(0)
     print([x['name'] for x in tools])
     check_workshop(json.loads(call('coverage'))['workshop_library'])
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
@@ -506,6 +516,38 @@ with tempfile.TemporaryDirectory() as folder:
             rejected("compare_display", observations=obs, radius_ms=120, execute=True)
             rejected("compare_display", observations=[dict(obs[0], command="X")] + obs[1:], radius_ms=120)
     print("Display observations matched synthetic bytes only in raw mode")
+    event_obs = [dict(seconds=i, value=l) for i,l in enumerate(labels, 1)]
+    readings = ["", "19:32", "21:44", "23:55", "19:32"]
+    clock_obs = [dict(seconds=i, value=l) for i,l in enumerate(readings, 1)]
+    rows = []
+    for n in range(301):
+        rows.append(f"({n/50}) hs0 111#00")
+        if n in (100, 150, 200, 250):
+            i = n // 50 - 1
+            rows.append(f"({n/50}) hs0 123#AA{labels[i].encode().hex()}")
+            rows.append(f"({n/50}) hs0 456#AA{bytes(map(int, readings[i].split(':'))).hex()}")
+    raw.write_text("\n".join(rows)+"\n")
+    for mode in ("--raw", "--capture"):
+        with subprocess.Popen([helper, mode, str(raw)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            rpc("initialize", dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="rr-check", version="1")))
+            rpc("notifications/initialized", {}, True)
+            params = dict(kind="display",observations=event_obs,radius_ms=100)
+            if mode != "--raw":
+                rejected("compare_events", **params)
+                continue
+            assert json.loads(call("compare_display",observations=obs,radius_ms=100))["total"] == 0
+            hit, = json.loads(call("compare_events", **params))["candidates"]
+            assert hit["source"] == "hs0 123" and hit["witness"] == "hs0 111" and hit["byte_index"] == 1
+            assert hit["windows"][0] == dict(messages=0, matches=0, first_seconds=None)
+            assert hit["windows"][1] == dict(messages=1, matches=1, first_seconds=2.0)
+            assert set(hit) == {"source","witness","format","transport","byte_index","windows"}
+            clock, = json.loads(call("compare_events", kind="clock",observations=clock_obs,radius_ms=100))["candidates"]
+            assert clock["source"] == "hs0 456" and clock["format"] == "binary HM"
+            for bad in (dict(kind="other"),dict(kind="clock"),dict(radius_ms=49),dict(radius_ms=500),
+                        dict(observations=event_obs[1:]),dict(execute=True),dict(path=str(raw)),
+                        dict(observations=[dict(event_obs[0],command="X")]+event_obs[1:])):
+                rejected("compare_events", **dict(params, **bad))
+    print("Transient clock and display events required an approved raw source and controls")
 # Display matching end
 
 with subprocess.Popen([helper, '--capture', 'tests/fixtures/ahcm.jsonl'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
@@ -810,7 +852,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer.settimeout(3)
         expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "telemetry": b"P",
-                    "calibration": b"K", "timeline": b"T", "heater": b"H", "parking": b"R",
+                    "calibration": b"K", "obd29": b"E", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
@@ -893,6 +935,87 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             release_board()
     print("MCP DS2 heater, parking aid and body approvals, result isolation and release passed")
     # DS2 requests end
+
+    # OBD29 start
+    emissions_path = Path("tests/fixtures/obd29.log")
+    emissions = emissions_path.read_bytes()
+    shifted_mask = emissions.replace(b"06410018310000", b"06410018310001", 1)
+    assert shifted_mask != emissions
+
+    def check_emissions(report):
+        assert report["scan_outcome"]["operation"] == "obd29"
+        assert not report["obd_telemetry"] and not report["calibrations"]
+        evidence = report["obd29"]
+        engine, second = "hs0 18DAF110", "hs0 18DAF118"
+        assert evidence["sources"] == {engine: "18310000", second: "00180000"}, evidence
+        assert "default scales" in evidence["limits"]
+        assert [(v["source"], v["time"], v["signal"], v["value"]) for v in evidence["samples"]] == [
+            (engine, 2.8, "Engine load %", 80), (engine, 4.2, "Coolant °C", 80),
+            (engine, 5.6, "MAP kPa (default scale)", 166), (engine, 7, "RPM", 1800),
+            (second, 7.000001, "RPM", 1801), (second, 8.4, "Speed km/h", 72),
+            (engine, 9.8, "MAF g/s (default scale)", 50),
+        ], evidence
+
+    for option in ["--capture", "--raw"]:
+        with subprocess.Popen([helper, option, str(emissions_path)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as proc:
+            initialize_board()
+            rejected("request_session", action="obd29")
+            report = json.loads(call("diagnose_session"))
+            if option == "--capture":
+                check_emissions(report)
+                check_emissions(json.loads(call("analyze_capture", log=emissions.decode())))
+                assert "obd29" not in json.loads(call("analyze_capture", log=shifted_mask.decode()))
+            else:
+                assert "obd29" not in report
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "obd29" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+        for extra in [dict(pid=12), dict(address=0x18DAF110), dict(raw=True), dict(confirmed=True),
+                      dict(command="write"), dict(serial=True), dict(path=str(emissions_path))]:
+            rejected("request_session", action="obd29", **extra)
+        wait_board("idle")
+        with ask_board("obd29"):
+            assert "No operator-selected log" in call("diagnose_session")
+        wait_board("closed")
+        for action, flags in [("obd29", 2), ("obd29", 0), ("current", 2)]:
+            with ask_board(action) as peer:
+                rejected("request_session", action="telemetry")
+                reply_board(peer, emissions, flags)
+                state = wait_board("ready", capture=True)
+                assert state["action"] == action and state["synthetic"] == bool(flags & 2)
+                report = json.loads(call("diagnose_session"))
+                assert report["app_session"] == state and not report["raw_can"]
+                check_emissions(report)
+                if flags == 2:
+                    release_board()
+                    assert peer.recv(1) == b""
+            wait_board("idle" if flags == 2 else "closed")
+            assert "No operator-selected log" in call("diagnose_session")
+        for flags, body in [
+            (1, emissions), (3, emissions), (4, emissions), (0, b"\xff"), (2, shifted_mask),
+            (0, Path("tests/fixtures/obd-calibration.log").read_bytes()),
+            (0, Path("tests/fixtures/obd-telemetry.log").read_bytes()),
+            (0, emissions.replace(b"obd29", b"scan")), (0, emissions.replace(b"hs0", b"ms0")),
+            (0, emissions.replace(b"18DAF110", b"7E8")), (2, emissions[:-47]),
+            (0, emissions.replace(b'"incomplete":false', b'"incomplete":true')),
+            (2, emissions.replace(b'"cleanup_uncertain":false', b'"cleanup_uncertain":true')),
+            (0, emissions + b"(12) hs0 7E8#04410C0C80\n"),
+        ]:
+            with ask_board("obd29") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        with ask_board("obd29") as peer:
+            peer.sendall(bytes([0]) + (16385).to_bytes(4, "big"))
+            wait_board("closed")
+        for action in ["freeze", "telemetry", "calibration", "survey"]:
+            with ask_board(action) as peer:
+                reply_board(peer, emissions, 2)
+                wait_board("closed")
+    print("MCP 29-bit emissions scope, masks, samples, validation and revocation passed")
+    # OBD29 end
 
     # OBD calibration start
     calibration_path = Path("tests/fixtures/obd-calibration.log")
@@ -1540,7 +1663,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration",
+        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "obd29",
                        "telemetry", "timeline", "heater", "parking", "body"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)

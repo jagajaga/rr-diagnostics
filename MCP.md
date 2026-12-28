@@ -51,6 +51,10 @@ These are isolated bench operations for 2007–09 L322 profiles. The [pin 8 rout
 3. Inspect the new log and decide separately whether to **Share snapshot**. It includes the VIN label and identification reply. The Mac checks the read against the approved reference. Both relay endpoints require a complete matching DS2 recording of at most 65,536 bytes. A raw, synthetic, reference or incomplete log cannot satisfy the request. The client does not receive the reference file through this grant. File labels and flags cannot establish authenticity.
 4. Wait for the matching action, code and `ready` state in `coverage.app_session`. Use `diagnose_session` and `inspect_packets`. These local codes and flags are provisional and separate from the standard fault count. Keep the vehicle and controller identity unverified until independently confirmed. Revoke in the app or call `request_session` with `{"action":"release"}`.
 
+## Request 29-bit emissions
+
+Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac reviews a fixed plan, checks support before and after the readings and separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). This operation is separate from 11-bit telemetry.
+
 ## Request OBD telemetry
 
 Choose **Ask in app** and turn on the listener. On an isolated bench, call `request_session` with `{"action":"telemetry"}`. No SDD library is needed. Match the code on the Mac, select the transport and choose **Review recording…**. Only the operator can start recording. The [Mode 01 monitor](TECHNICAL.md#obd-monitor) checks advertised signals before polling. The client cannot supply PIDs, addresses or diagnostic bytes.
@@ -304,7 +308,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, address, inspection, media, freeze, [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, address, inspection, media, freeze, [obd29](#request-29-bit-emissions), [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |
@@ -314,6 +318,8 @@ Test logs live in the source repository only. The app sends only an approved sna
 | lookup_code | year, engine as listed by coverage, and prefix |
 | list_configuration | Requires --ccf. Use query up to 256 UTF-8 bytes and zero-based offset. Optional filter of all, differences or unavailable. Search setting identifiers, labels, groups, scopes, values and active, differing or unavailable source names. |
 | list_services | With service_library enabled, use year, engine, query and offset. With service_rules enabled, add [evidence](#check-service-conditions) for engine checks and linked symptoms and faults. |
+| compare_events | [Clock or display events](docs/display-events.md) on an approved raw CAN source. Supply kind, observations with seconds and value, and radius_ms. Include a control and a return to a previous value. |
+| compare_heights | [Ride height comparison](docs/ride-height.md) using year, measured_mm and indicated_mm. Four corners per array. No vehicle access. |
 | compare_clock | Ordered observations with seconds and 24-hour hhmm, plus radius_ms. Requires raw mode and 3–32 non-overlapping windows of radius 1–2,000 ms on one clean recording, clip or candump log. |
 | compare_display | Raw CAN only. Provide 5–16 ordered observations with seconds and label, plus radius_ms from 1 to 2,000. Use disjoint windows, three different labels, a return to a previous label and an empty control. |
 | list_pinpoints | year, engine, query as code or module prefix, optional exact module and offset starting at 0. Up to 50 candidate rules per page. |

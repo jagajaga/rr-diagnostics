@@ -77,7 +77,7 @@ struct ConfigurationView: View {
             .disabled(s.busy || s.unsavedLog != nil)
           Button("Compare recording…") { s.chooseComparison() }
             .disabled(s.busy || s.broadcastInput == nil || s.broadcastReview.loading)
-        } else {
+        } else if s.configurationSource == .summary {
           if s.configuration.report != nil || s.configuration.loading {
             Button("Clear") { s.configuration = ConfigurationReview() }
           }
@@ -87,6 +87,10 @@ struct ConfigurationView: View {
       }
       if s.configurationSource == .recording {
         BroadcastView(s: s)
+      } else if s.configurationSource == .heights {
+        HeightReview(s: s)
+      } else if s.configurationSource == .factory {
+        FactoryReview(s: s).id(s.captureRevision.uuidString + s.title)
       } else if s.configuration.loading {
         ProgressView("Opening summary…").controlSize(.small)
       } else if let report = s.configuration.report, report.error.isEmpty {
@@ -207,6 +211,8 @@ private struct ConfigurationRow: View {
 enum ConfigurationTab: String, CaseIterable {
   case summary = "SDD summary"
   case recording = "Raw CAN"
+  case factory = "Factory files"
+  case heights = "Ride height"
 }
 
 // A new comparison, capture or profile invalidates any pending result.
@@ -374,5 +380,199 @@ private struct BroadcastView: View {
         }
       }
     }.fixedSize(horizontal: false, vertical: true).card()
+  }
+}
+
+struct HeightSheet {
+  static let corners = ["Front left", "Front right", "Rear left", "Rear right"]
+  var measured = Array(repeating: "", count: 4)
+  var indicated = Array(repeating: "", count: 4)
+
+  func result(year: UInt16) -> HeightComparison? {
+    compareHeights(year: year, measuredMm: measured.compactMap { Int16($0) },
+                   indicatedMm: indicated.compactMap { Int16($0) })
+  }
+
+  func report(year: UInt16) -> String? {
+    guard let r = result(year: year) else { return nil }
+    var lines = ["L322 \(year) · standard height · operator measurements in mm",
+      "Corner,Wheel centre to arch,ECU indication"]
+    for i in Self.corners.indices {
+      lines.append("\(Self.corners[i]),\(measured[i]),\(indicated[i])")
+    }
+    lines.append("Axle,Baseline,Left offset,Right offset,Measured L-R,Indicated L-R,Residual")
+    for (name, axle) in [("Front", r.front), ("Rear", r.rear)] {
+      lines.append("\(name),\(axle.baselineMm),\(axle.leftOffsetMm),\(axle.rightOffsetMm),\(axle.measuredSpreadMm),\(axle.indicatedSpreadMm),\(axle.residualMm)")
+    }
+    lines.append("Legacy GAP comparison only. No calibration constants or assessment of safety.")
+    return lines.joined(separator: "\n")
+  }
+}
+
+private struct HeightReview: View {
+  @ObservedObject var s: Session
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        HStack {
+          Text("Standard height comparison").font(.title3.bold())
+          Spacer()
+          Button("Clear") { s.heights = HeightSheet() }
+          Button("Save report…") {
+            if let text = s.heights.report(year: s.profile.year) { s.save(text, "Ride height.txt") }
+          }.disabled(s.heights.result(year: s.profile.year) == nil)
+        }
+        if (2006...2009).contains(s.profile.year) {
+          Text("Use paired workshop readings at settled standard height on level ground. Enter whole millimetres. Use the current signed ECU height, never the stored sensor constant.")
+            .fixedSize(horizontal: false, vertical: true)
+          Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+            GridRow {
+              Text("Corner")
+              Text("Wheel centre to arch")
+              Text("ECU height")
+              Text("From baseline")
+            }.font(.callout.bold()).foregroundStyle(.secondary)
+            ForEach(0..<4) { i in
+              GridRow {
+                Text(HeightSheet.corners[i])
+                TextField("mm", text: $s.heights.measured[i])
+                  .accessibilityLabel(HeightSheet.corners[i] + " measured height")
+                TextField("± mm", text: $s.heights.indicated[i])
+                  .accessibilityLabel(HeightSheet.corners[i] + " ECU indication")
+                if let m = Int16(s.heights.measured[i]), m > 0 {
+                  Text(signed(Int32(m) - (i < 2 ? 493 : 483))).monospacedDigit()
+                } else { Text("—").foregroundStyle(.secondary) }
+              }
+            }
+          }.textFieldStyle(.roundedBorder).card()
+          if let r = s.heights.result(year: s.profile.year) {
+            HStack(spacing: 12) {
+              axle("Front", r.front)
+              axle("Rear", r.rear)
+            }
+          } else {
+            Text("Enter four positive physical heights and four signed ECU readings. Baselines are 493 mm front and 483 mm rear.")
+              .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          }
+          Text("Residual = ECU left–right difference minus physical left–right difference. An even axle can still be high or low on both sides.")
+            .fixedSize(horizontal: false, vertical: true)
+          Text("GAP discontinued this manual method. Use guided calibration for service. No values are sent to the vehicle.")
+            .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        } else {
+          Text("The legacy comparison covers 2006–09 L322 profiles. This year is outside that guide.").card()
+        }
+        Link("Method and limitations ↗", destination: URL(string: "https://github.com/jagajaga/rr-diagnostics/blob/main/docs/ride-height.md")!)
+      }.padding(.trailing, 6)
+    }
+  }
+
+  func signed(_ mm: Int32) -> String { (mm > 0 ? "+" : "") + String(mm) + " mm" }
+
+  func axle(_ name: String, _ a: AxleComparison) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Text(name + " residual").font(.headline)
+        Spacer()
+        Text(signed(a.residualMm)).font(.title3.monospacedDigit().bold())
+      }
+      Text("Measured \(signed(a.measuredSpreadMm))  ·  ECU \(signed(a.indicatedSpreadMm))")
+        .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+      Text(a.belowThreeMm ? "Magnitude below 3 mm" : "Magnitude at least 3 mm")
+        .tagText(a.belowThreeMm ? mint : amber)
+    }.card()
+  }
+}
+
+private struct FactoryReview: View {
+  @ObservedObject var s: Session
+  @State private var vin = ""
+  @State private var part = ""
+  @State private var loading = false
+  @State private var result: FactoryPackages?
+
+  var candidates: [String] {
+    guard let a = s.capture else { return [] }
+    let parts = a.moduleParts.filter { !$0.conflict }.compactMap { $0.value }
+    return Array(Set(parts + a.calibrations.flatMap { $0.identifiers })).sorted()
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        Text("Find factory package names").font(.title3.bold())
+        Text("Check a VIN, a software number or both against your SDD 169 installer. The two searches are independent. A match cannot establish that the software fits this vehicle.")
+          .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+          HStack {
+            Text("L322 VIN").frame(width: 115, alignment: .leading)
+            TextField("17 characters", text: $vin)
+            if let vins = s.capture?.vins, vins.count == 1 {
+              Button("Use session VIN") { vin = vins[0] }
+            }
+          }
+          HStack {
+            Text("Software number").frame(width: 115, alignment: .leading)
+            TextField("Exact part or calibration ID, without .zip", text: $part)
+            if !candidates.isEmpty {
+              Menu("From session") {
+                ForEach(candidates, id: \.self) { value in Button(value) { part = value } }
+              }.fixedSize()
+            }
+          }
+          Divider()
+          HStack {
+            Button("Choose SDD installer…") { lookup() }
+              .disabled(vin.isEmpty && part.isEmpty)
+            if loading {
+              ProgressView().controlSize(.small)
+              Text("Verifying installer…").foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Clear") { vin = ""; part = ""; result = nil }
+          }
+        }.textFieldStyle(.roundedBorder).disabled(loading).card()
+        if let result {
+          VStack(alignment: .leading, spacing: 10) {
+            if !result.error.isEmpty { Text(result.error).foregroundStyle(amber) }
+            else {
+              if !vin.isEmpty {
+                Text("As-built archive").font(.headline)
+                Text(result.asBuilt.isEmpty ? "No exact VIN match" : result.asBuilt)
+              }
+              if !part.isEmpty {
+                Text("Software archive").font(.headline)
+                Text(result.software.isEmpty ? "No exact number match" : result.software)
+                if !result.software.isEmpty {
+                  let lists = [result.current ? "Current" : "", result.legacy ? "Legacy" : ""].filter { !$0.isEmpty }
+                  Text(lists.joined(separator: " + ") + "  ·  " + String(result.sizeBytes) + " bytes").foregroundStyle(.secondary)
+                }
+              }
+            }
+          }.textSelection(.enabled).card()
+        }
+        Text("Local lookup only. The installer is read without launching it. No package is downloaded or flashed. This lookup stays outside the shared session.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Link("Package sources and limits ↗", destination: URL(string: "https://github.com/jagajaga/rr-diagnostics/blob/main/docs/factory-packages.md")!)
+      }.padding(.trailing, 6)
+    }
+    .onChange(of: vin) { result = nil }
+    .onChange(of: part) { result = nil }
+  }
+
+  private func lookup() {
+    let panel = NSOpenPanel()
+    panel.title = "Select the original SDD 169.00.001 full installer"
+    guard !loading, panel.runModal() == .OK, let url = panel.url else { return }
+    loading = true
+    result = nil
+    let queryVIN = vin
+    let queryPart = part
+    Task {
+      let r = await Task.detached(priority: .userInitiated) {
+        factoryPackages(path: url.path, vin: queryVIN, part: queryPart)
+      }.value
+      if queryVIN == vin && queryPart == part { result = r }
+      loading = false
+    }
   }
 }

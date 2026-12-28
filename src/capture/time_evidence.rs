@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
-enum Format {
+pub(super) enum Format {
     Binary,
     Bcd,
     ReverseBinary,
@@ -13,7 +13,7 @@ enum Format {
     Text,
 }
 impl Format {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Binary => "binary HM",
             Self::Bcd => "BCD HM",
@@ -24,7 +24,7 @@ impl Format {
     }
 }
 type Pattern = (usize, Format);
-fn patterns(s: &str) -> Result<Vec<(Format, Vec<u8>)>, String> {
+pub(super) fn patterns(s: &str) -> Result<Vec<(Format, Vec<u8>)>, String> {
     let bad = "Use two-digit 24-hour HH:MM readings";
     let b = s.as_bytes();
     if b.len() != 5 || b[2] != b':' || ![0, 1, 3, 4].iter().all(|i| b[*i].is_ascii_digit()) {

@@ -77,7 +77,7 @@ func testConnection() throws {
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
-  freezeOnly: Bool = false, calibrationOnly: Bool = false, ds2Only: Bool = false,
+  freezeOnly: Bool = false, calibrationOnly: Bool = false, emissionsOnly: Bool = false, ds2Only: Bool = false,
   telemetryOnly: Bool = false, addressOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
@@ -166,6 +166,7 @@ func testConnection() throws {
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     precondition(r.freeze == (action == "freeze"))
     precondition(r.calibration == (action == "calibration"))
+    precondition(r.obd29 == (action == "obd29"))
     precondition(r.ds2 == (["body", "heater", "parking"].contains(action) ? action : ""))
     precondition(r.telemetry == (action == "telemetry"))
     precondition(r.address == (action == "address"))
@@ -635,31 +636,43 @@ func testConnection() throws {
     print("OBD · Mac telemetry review, stop, stale grants, partial logs, second approval and revocation passed")
     return
   }
-  if calibrationOnly {
-    let action = AdapterAction.calibration
+  if calibrationOnly || emissionsOnly {
+    let action: AdapterAction = emissionsOnly ? .obd29 : .calibration
+    let name = action.rawValue
+    let file = emissionsOnly ? "obd29.log" : "obd-calibration.log"
     let blocked: @Sendable (Bool, SurveyControl) -> VehicleCapture = { _, _ in
-      fatalError("Unauthorized calibration request")
+      fatalError("Unauthorized emissions request")
     }
-    let log = try String(contentsOfFile: "tests/fixtures/obd-calibration.log", encoding: .utf8)
+    let log = try String(contentsOfFile: "tests/fixtures/\(file)", encoding: .utf8)
     let frames = log.split(separator: "\n").dropFirst().joined(separator: "\n") + "\n"
     let note = "\(frames.split(separator: "\n").count) received frames"
     let read: @Sendable (Bool, SurveyControl) -> VehicleCapture = { serial, _ in
       precondition(serial)
       return VehicleCapture(note: note, log: frames)
     }
-    precondition(calibrationCapture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
-    precondition(calibrationLog(log: log) && !calibrationLog(log: survey))
+    typealias Read = @Sendable (Bool, SurveyControl) -> VehicleCapture
+    func start(_ request: UInt64, _ runner: @escaping Read) {
+      s.runAdapter(action, route: .hs11, serial: true, requestID: request, describeAdapter: { "" },
+        runCalibration: emissionsOnly ? blocked : runner, runEmissions: emissionsOnly ? runner : blocked)
+    }
+    if emissionsOnly {
+      precondition(emissionsCapture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
+      precondition(emissionsLog(log: log) && !emissionsLog(log: survey))
+    } else {
+      precondition(calibrationCapture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
+      precondition(calibrationLog(log: log) && !calibrationLog(log: survey))
+    }
     s.adopt(analyze(log: log), rawMode: false, synthetic: true, sourceText: log)
     let prior = s.captureRevision
     s.transportSerial = true
-    _ = call("request_session", ["action": "calibration", "pid": 4], reject: true)
+    _ = call("request_session", ["action": name, "pid": 4], reject: true)
     let wrong = ask("freeze")
-    s.runAdapter(action, route: .hs11, serial: true, requestID: wrong, runCalibration: blocked)
+    start(wrong, blocked)
     precondition(!s.busy && !s.canShare)
     s.decline(wrong)
     waitFor("closed")
 
-    let id = ask("calibration")
+    let id = ask(name)
     let review = ConnectionApproval(
       id: id, code: s.request!.code, revision: prior, scan: action, profile: s.title,
       serial: true, detail: action.warning(.hs29, serial: true))
@@ -669,10 +682,10 @@ func testConnection() throws {
     waitFor("waiting")
     s.transportSerial = false
     precondition(review.currentScan(in: s, serial: true) == nil)
-    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runCalibration: blocked)
+    start(id, blocked)
     precondition(!s.busy)
     s.transportSerial = true
-    s.runAdapter(action, route: .hs11, serial: true, requestID: id, describeAdapter: { "" }, runCalibration: read)
+    start(id, read)
     precondition(s.activeSurvey != nil && s.surveyAction == action && s.runningRequest(id))
     s.stopSurvey()
     finish()
@@ -680,13 +693,13 @@ func testConnection() throws {
     precondition(!s.canShare && s.capture?.scanOutcome?.operatorStop == true)
     precondition(s.capture?.calibrations.isEmpty == true && s.activeSurvey == nil && !s.adapterActive)
 
-    let bad = ask("calibration")
-    s.runAdapter(action, route: .hs11, serial: true, requestID: bad, runCalibration: blocked)
+    let bad = ask(name)
+    start(bad, blocked)
     precondition(!s.busy && s.unsavedLog != nil)
     s.discardCapture()
-    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runCalibration: blocked)
+    start(id, blocked)
     precondition(!s.busy)
-    s.runAdapter(action, route: .hs11, serial: true, requestID: bad, describeAdapter: { "" }, runCalibration: { _, _ in
+    start(bad, { _, _ in
       VehicleCapture(note: note + "\nCleanup uncertain", log: frames)
     })
     finish()
@@ -694,20 +707,24 @@ func testConnection() throws {
     precondition(!s.canShare && s.capture?.scanOutcome?.cleanupUncertain == true)
     s.discardCapture()
 
-    let stale = ask("calibration")
-    s.runAdapter(action, route: .hs11, serial: true, requestID: stale, describeAdapter: { "" }, runCalibration: read)
+    let stale = ask(name)
+    start(stale, read)
     s.adopt(analyze(log: survey), rawMode: false, synthetic: true, sourceText: survey)
     let replacement = s.captureRevision
     finish()
     waitFor("closed")
     precondition(!s.canShare && s.captureRevision == replacement && s.unsavedLog == nil)
 
-    let fresh = ask("calibration")
-    s.runAdapter(action, route: .hs11, serial: true, requestID: fresh, describeAdapter: { "" }, runCalibration: read)
+    let fresh = ask(name)
+    start(fresh, read)
     finish()
     waitFor("waiting")
-    precondition(s.canShare && s.captureRevision != replacement && s.page == .reader)
-    precondition(s.capture?.calibrations.count == 2 && s.activeSurvey == nil)
+    precondition(s.canShare && s.captureRevision != replacement && s.page == (emissionsOnly ? .signals : .reader))
+    precondition(s.activeSurvey == nil)
+    if emissionsOnly {
+      precondition(s.capture?.samples.count == 7 && s.capture?.responders.count == 2)
+      precondition(s.capture?.samples.filter { $0.signal.contains("default scale") }.count == 2)
+    } else { precondition(s.capture?.calibrations.count == 2) }
     _ = call("inspect_packets", ["offset": 0], reject: true)
     let share = ConnectionApproval(
       id: fresh, code: s.request!.code, revision: s.captureRevision, scan: nil, profile: s.title,
@@ -720,15 +737,21 @@ func testConnection() throws {
     s.share(fresh, revision: s.captureRevision)
     waitFor("ready")
     let reply = call("diagnose_session")
-    precondition((reply["app_session"] as? Object)?["action"] as? String == "calibration")
-    let rows = reply["calibrations"] as! [Object]
-    let source = rows.first { $0["source"] as? String == "hs0 7E9" }
-    precondition(rows.count == 2 && source?["cvns"] as? [String] == ["00001234"])
+    precondition((reply["app_session"] as? Object)?["action"] as? String == name)
+    if emissionsOnly {
+      let data = reply["obd29"] as! Object
+      let samples = data["samples"] as! [Object]
+      precondition(samples.count == 7)
+    } else {
+      let rows = reply["calibrations"] as! [Object]
+      let source = rows.first { $0["source"] as? String == "hs0 7E9" }
+      precondition(rows.count == 2 && source?["cvns"] as? [String] == ["00001234"])
+    }
     precondition(reply["fault_count"] as? Int == 0)
     s.discardCapture()
     waitFor("closed")
     precondition(!share.currentShare(in: s, serial: true))
-    print("Mode 09 · separate approval, transport, stop, stale scan, report sharing and revocation passed")
+    print("\(name) · separate approval, transport, stop, stale scan, report sharing and revocation passed")
     return
   }
   if freezeOnly {
@@ -1622,4 +1645,55 @@ func testConnection() throws {
   print(
     "Diagnostics · source grouping, availability masks, profile checks, report, CSV and stop guards passed"
   )
+}
+
+@MainActor func testEventReview() {
+  let labels = ["", "ONE", "TWO", "SIX", "ONE"]
+  let times = ["", "19:32", "21:44", "23:55", "19:32"]
+  var log = ""
+  for tick in 0...300 {
+    let second = Double(tick) / 50
+    log += "(\(second)) hs0 111#00\n"
+    if (100...250).contains(tick) && tick % 50 == 0 {
+      let i = tick / 50 - 1
+      let label = labels[i].utf8.map { String(format: "%02X", $0) }.joined()
+      let clock = times[i].split(separator: ":").map { String(format: "%02X", Int($0)!) }.joined()
+      log += "(\(second)) hs0 123#AA\(label)\n(\(second)) hs0 456#AA\(clock)\n"
+    }
+  }
+  let analysis = inspectLog(log: log, raw: true)
+  let s = Session(loadLibrary: false)
+  s.adopt(analysis, rawMode: true, synthetic: true, sourceText: log)
+  let revision = s.captureRevision
+  var form = EventReviewForm()
+  precondition(!form.complete && form.rows.count == 5 && form.clock)
+  for values in [times, labels] {
+    form.rows = values.enumerated().map {
+      EventReviewRow(seconds: String($0.offset + 1), value: $0.element)
+    }
+    precondition(form.complete && form.result == nil)
+    form.result = form.compare(analysis)
+    let r = form.result!
+    precondition(r.issue == nil && r.total == 1 && r.candidates.count == 1)
+    let hit = r.candidates[0]
+    precondition(hit.source == (form.clock ? "hs0 456" : "hs0 123"))
+    precondition(hit.byteIndex == 1 && hit.witness == "hs0 111")
+    precondition(hit.windows.count == 5 && hit.windows[0].firstSeconds == nil)
+    precondition(hit.windows[1].firstSeconds == 2 && hit.windows[1].matches == 1)
+    form.clock.toggle()
+    precondition(form.result == nil)
+  }
+  form.clock = false
+  form.result = form.compare(analysis)
+  form.rows[1].control = true
+  precondition(form.result == nil && form.compare(analysis).issue != nil)
+  form.rows[1].control = false
+  form.result = form.compare(analysis)
+  form.radius = "49"
+  precondition(form.result == nil && form.compare(analysis).issue != nil)
+  form.radius = "100"
+  form.rows[2].value = ""
+  precondition(!form.complete && form.compare(analysis).issue != nil)
+  precondition(s.raw && revision == s.captureRevision && !s.canShare && !s.adapterActive)
+  print("Clock and display · native event comparison and stale results checked")
 }

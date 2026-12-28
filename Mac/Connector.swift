@@ -200,14 +200,14 @@ struct ConnectionApproval: Identifiable {
     case .address: return "Address scan"
     case .inspection: return "Detailed scan"
     case .media: return "Media scan"
-    case .freeze, .calibration, .monitor, .heater, .parking, .body: return scan.label
+    case .freeze, .calibration, .obd29, .monitor, .heater, .parking, .body: return scan.label
     default: return "Start test scan"
     }
   }
 
   var confirmButton: String {
     guard let scan else { return "Share" }
-    if scan.usesDS2 || scan == .freeze || scan == .calibration { return "Read" }
+    if scan.usesDS2 || scan == .freeze || scan == .calibration || scan == .obd29 { return "Read" }
     if scan == .identify { return "Find VIN" }
     return scan == .monitor ? "Record" : "Start scan"
   }
@@ -441,7 +441,9 @@ private struct AppRequests: View {
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
-            if r.calibration {
+            if r.obd29 {
+              Text("Reading 29-bit emissions…")
+            } else if r.calibration {
               Text("Reading OBD calibration IDs…")
             } else if r.freeze {
               Text("Reading OBD freeze frame 00…")
@@ -466,7 +468,7 @@ private struct AppRequests: View {
               Text("USB serial").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218).disabled(s.busy)
             Spacer()
-            Button(r.vinSearch ? "Review VIN search…" : (r.freeze || r.calibration || action.usesDS2) ? "Review read…"
+            Button(r.vinSearch ? "Review VIN search…" : (r.freeze || r.calibration || r.obd29 || action.usesDS2) ? "Review read…"
               : r.telemetry ? "Review recording…" : "Review scan…") {
               if action.usesDS2 {
                 approval = ConnectionApproval.ds2(in: s)
@@ -485,7 +487,7 @@ private struct AppRequests: View {
           } else if r.telemetry {
             Text("Check support, then send up to 36 requests for RPM, coolant temperature, speed, engine load, manifold pressure and airflow.")
               .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          } else if action == .address || action == .inspection || action == .media || action == .freeze || action == .calibration {
+          } else if action == .address || action == .inspection || action == .media || action == .freeze || action == .calibration || action == .obd29 {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text(action.usesDS2
