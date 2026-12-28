@@ -154,6 +154,120 @@ def check_workshop(enabled, session=False):
     print('Exact workshop lookup, logger context, suffix and same-source VIN checks passed')
 
 
+def check_raw_monitors():
+    # Real stdio helper, simulated local approval socket. No USB permission.
+    import socket
+    import time
+    global proc
+    profile = dict(year=2008, engine="3.6 TDV8")
+    log = Path("tests/fixtures/unscaled.log").read_text()
+
+    def initialize():
+        rpc("initialize", dict(protocolVersion="2025-11-25", capabilities={},
+                              clientInfo=dict(name="rr-check", version="1")))
+        rpc("notifications/initialized", {}, True)
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as empty, subprocess.Popen(
+            [helper, "--app"], env=dict(os.environ, HOME=empty),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        initialize()
+        rejected("list_monitor_options", **profile)
+        rejected("request_measurement", **profile, key=0)
+        assert "monitor" not in json.loads(call("analyze_capture", log=log))
+        print("Raw monitor options and conversions withheld without library access")
+    if not index:
+        return
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as home, socket.socket(socket.AF_UNIX) as listener:
+        directory = Path(home) / ".rr-diagnostics"
+        directory.mkdir(mode=0o700)
+        listener.bind(str(directory / "v1.sock"))
+        listener.settimeout(3)
+        listener.listen(1)
+        with subprocess.Popen([helper, "--app", "--sdd", index], env=dict(os.environ, HOME=home),
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            initialize()
+            options = json.loads(call("list_monitor_options", **profile))
+            choices = options["choices"]
+            assert options["total"] == len(choices) == 30 and "raw count" in options["note"]
+            assert all(r["raw_count"] == r["title"].startswith("raw count") for r in choices)
+            raw = {r["identifier"]: r for r in choices if r["raw_count"]}
+            assert {(did, r["module"], r["source"]) for did, r in raw.items()} == {
+                ("D902", "TCCM", "hs0 18DAF119"), ("D906", "TCCM", "hs0 18DAF119"),
+                ("D118", "PBM", "hs0 18DAF12A")}
+            assert all(("raw count" in r["review"]) == ("raw count" in r["title"]) for r in choices)
+            assert len({r["key"] for r in choices}) == len(choices)
+            for did, prefix, values in [
+                ("D902", "0462D902", [127, 128, 255]), ("D118", "0562D118", [32767, 32768, 65535])
+            ]:
+                # Synthetic response layouts only. Reuse the fixture's VIN.
+                source = raw[did]["source"]
+                rows = [s.replace("hs0 18DAF119", source) for s in log.splitlines()[:4]]
+                width = 2 if did == "D902" else 4
+                rows += [f"({i+1}) {source}#{prefix}{v:0{width}X}" for i, v in enumerate(values)]
+                report = json.loads(call("analyze_capture", log="\n".join(rows)))
+                points = report["monitor"]["samples"]
+                assert [p["value"] for p in points] == values
+                assert all(p["source"] == source and "raw count" in p["signal"]
+                           and did in p["signal"] for p in points)
+            key = raw["D906"]["key"]
+            for bad in (dict(confirmed=True), dict(execute=True), dict(identifier="D906"),
+                        dict(additional_keys=[key]), dict(additional_keys=[raw["D118"]["key"]])):
+                rejected("request_measurement", **profile, key=key, **bad)
+            assert json.loads(call("coverage"))["app_session"]["state"] == "idle"
+            # A different valid DID on the same controller must never pass
+            # just because the older one-key format omits the plan header.
+            wrong = json.loads(call("request_measurement", **profile, key=raw["D902"]["key"]))
+            peer, _ = listener.accept()
+            with peer:
+                peer.settimeout(3)
+                assert peer.recv(12, socket.MSG_WAITALL)[:5] == b"M" + bytes.fromhex(wrong["code"])
+                payload = log.encode()
+                peer.sendall(bytes([2]) + len(payload).to_bytes(4, "big") + payload)
+                deadline = time.monotonic() + 3
+                while True:
+                    state = json.loads(call("coverage"))["app_session"]
+                    if state["state"] == "closed":
+                        break
+                    assert state["state"] == "waiting" and time.monotonic() < deadline, state
+                    time.sleep(.01)
+                assert "No operator-selected log" in call("diagnose_session")
+            request = json.loads(call("request_measurement", **profile, key=key))
+            assert request["state"] == "waiting" and request["action"] == "measurement"
+            peer, _ = listener.accept()
+            with peer:
+                peer.settimeout(3)
+                expected = b"M" + bytes.fromhex(request["code"]) + (2008).to_bytes(2, "big") + bytes(1)
+                assert peer.recv(12, socket.MSG_WAITALL) == expected + key.to_bytes(4, "big")
+                assert "No operator-selected log" in call("diagnose_session")
+                rejected("request_measurement", **profile, key=raw["D902"]["key"])
+                payload = log.encode()
+                peer.sendall(bytes([2]) + len(payload).to_bytes(4, "big") + payload)
+                deadline = time.monotonic() + 3
+                while True:
+                    state = json.loads(call("coverage"))["app_session"]
+                    if state["state"] == "ready":
+                        break
+                    assert state["state"] == "waiting" and time.monotonic() < deadline, state
+                    time.sleep(.01)
+                assert state["code"] == request["code"] and state["synthetic"]
+                result = json.loads(call("diagnose_session"))["monitor"]
+                assert "raw count" in result["note"]
+                points = result["samples"]
+                assert [p["value"] for p in points] == [32767, 32768, 65535]
+                assert all(p["source"] == raw["D906"]["source"] and "raw count" in p["signal"]
+                           and "D906" in p["signal"] for p in points)
+                assert json.loads(call("request_session", action="release"))["state"] == "idle"
+                assert "No operator-selected log" in call("diagnose_session")
+                assert peer.recv(1) == b""
+            print("Raw monitor labels, module isolation, synthetic grant, unsigned values and release passed")
+
+
+if os.getenv("RR_RAW_MONITOR_ONLY") == "1":
+    check_raw_monitors()
+    sys.exit(0)
+
+
 if os.getenv('RR_MCP_WORKSHOP_ONLY') == '1':
     # A private index is optional. Include the previous cache to test migration.
     cases = [(None, False)]
@@ -177,6 +291,7 @@ if os.getenv('RR_MCP_WORKSHOP_ONLY') == '1':
     sys.exit(0)
 
 
+check_raw_monitors()
 proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 try:
     intro = rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
@@ -259,7 +374,7 @@ try:
         rejected('list_measurements',**profile,query='')
     if index:
         options=json.loads(call("list_monitor_options",**monitor_profile))
-        assert options["total"]==27 and len({r["module"] for r in options["choices"]})==11
+        assert options["total"]==30 and len({r["module"] for r in options["choices"]})==11
         assert any(r["identifier"]=="0504" and r["source"]=="hs0 18DAF110" for r in options["choices"])
         assert json.loads(call("list_monitor_options",year=2006,engine="4.2 V8 SC"))["choices"]==[]
         assert not any(r["module"]=="TCM" and r["identifier"]=="DD02" for r in

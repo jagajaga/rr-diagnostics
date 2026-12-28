@@ -340,22 +340,38 @@ The [dedicated MCP grant](MCP.md#request-obd-telemetry) requires a fresh recordi
 This is an isolated bench experiment. The design combines [UDS ReadDataByIdentifier](https://uds.readthedocs.io/en/stable/pages/knowledge_base/service.html), [published live read research](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0022-live-reading-the-same-reads-repeated-at-a-stated-cadence.md), the [compiled survey routes](#two-bus-survey) and [verified SDD 169 snapshot layouts](#recorded-measurements). These sources do not demonstrate that a particular ECU will respond to a live read. The driver never sweeps identifiers.
 
 * A verified private library must name the L322 year group and the exact module. Engine family and displacement filters apply wherever present. A single compiled route must exist. Generic and module-only definitions are ineligible.
-* A candidate layout contains one module and one identifier. The data must fit one classic ISO-TP single frame after the positive response service and two identifier bytes. The entire layout is withheld for conversion warnings, different lengths, conflicting names or overlapping bit assignments. Equivalent rows collapse after profile filtering. For the 4.4 TDV8, TCM DD02 has incompatible temperature and voltage interpretations in the same byte. That combination is excluded.
+* A candidate layout contains one module and one identifier. The data must fit one classic ISO-TP single frame after the positive response service and two identifier bytes. Different lengths, conflicting names or overlapping bit assignments exclude the entire layout. Conversion warnings exclude the layout except for the [full-width map case](#unscaled-monitor-readings) below. Equivalent rows collapse after profile filtering. For the 4.4 TDV8, TCM DD02 has incompatible temperature and voltage interpretations in the same byte. That combination is excluded.
 * Rust resolves the selection again before accessing USB. The module must answer the VIN request with a recognized VIN matching year and engine on its own response address. The driver then polls one to six distinct identifiers on that same route in the approved order. Every request is a separate 22 read in the default session. It checks power and cancellation between reads. No session change, security access, reset, actuator control or write occurs.
 * At most 30 polls start in a 60-second window after identity checks, with at least 250 ms between reads. The scheduler plans whole rounds, so four identifiers receive up to seven polls each. Service, identifier, length and source must match. A refusal, silence, extra observed reply, incomplete envelope or non-increasing measurement timestamp halts polling. The 50 ms quiet check cannot exclude every delayed response. A pending response may extend the current request. Device timestamps can wrap. Neither timing nor bus behavior is physically verified.
 * A saved response log carries the advisory operation `measurement`. The app and helper recompute channels from the response bytes with a verified library. Replay requires one source, a recognized VIN and strictly increasing measurement times. The original single-identifier format still requires the same identifier on every data reply. Multi-identifier logs carry an ordered numeric `monitor_dids` array. The decoder checks every reply in order against the entire planned number of rounds and the independently resolved layouts. A missing reply, wrong identifier or partial round prevents automatic reconstruction. Interrupted or malformed sessions retain raw evidence. The log carries no permission to transmit.
 
 | Profile | Choices | Fields | Candidate modules |
 | --- | ---: | ---: | ---: |
-| 2007–09 3.6 TDV8 | 27 | 42 | 11 |
-| 2007–09 4.2 V8 SC | 40 | 59 | 11 |
-| 2007–09 4.4 V8 AJ | 41 | 60 | 11 |
-| 2010 3.6 TDV8 | 24 | 37 | 8 |
-| 2011–12 4.4 TDV8 | 29 | 42 | 8 |
-| 2010–12 5.0 V8 SC | 30 | 49 | 8 |
-| 2010–12 5.0 V8 | 31 | 50 | 8 |
+| 2007–09 3.6 TDV8 | 30 | 45 | 11 |
+| 2007–09 4.2 V8 SC | 43 | 62 | 11 |
+| 2007–09 4.4 V8 AJ | 44 | 63 | 11 |
+| 2010 3.6 TDV8 | 27 | 40 | 8 |
+| 2011–12 4.4 TDV8 | 32 | 45 | 8 |
+| 2010–12 5.0 V8 SC | 35 | 54 | 8 |
+| 2010–12 5.0 V8 | 36 | 55 | 8 |
 
-With `RR_SDD_TEST_INDEX` pointing to the private verified cache, run `cargo test --locked --lib measurement -- --ignored --nocapture` on the build Mac. Across the individual years, the software peer exercised 589 profile and route choices, 17,670 polls and 27,030 synthetic samples. It compares all reopened sample times, labels, sources and values with the stream. Unit tests omit the poll delay. A separate [synthetic paired recording](tests/fixtures/interleaved.log) exercises PCM 0504 and 0505 on the 2008 TDV8 profile. The private SDD 169 MY07 V8DIESEL snapshot definitions give a two-byte count and a factor of 0.36 kg/h per count for both banks. This still needs comparison with a known-good live reference. The shared horizontal axis uses elapsed time from the first measurement reply. Separate vertical scales allow different units. CSV rows retain the device clock and response order without interpolation. [The synthetic log](tests/fixtures/measurement.log) is an offline regression fixture.
+With `RR_SDD_TEST_INDEX` pointing to the private verified cache, run `cargo test --locked --lib measurement -- --ignored --nocapture` on the build Mac. Across the individual years, the software peer exercised 655 profile and route choices, 19,650 polls and 29,010 synthetic samples. It compares all reopened sample times, labels, sources and values with the stream. Unit tests omit the poll delay. A separate [synthetic paired recording](tests/fixtures/interleaved.log) exercises PCM 0504 and 0505 on the 2008 TDV8 profile. The private SDD 169 MY07 V8DIESEL snapshot definitions give a two-byte count and a factor of 0.36 kg/h per count for both banks. This still needs comparison with a known-good live reference. The shared horizontal axis uses elapsed time from the first measurement reply. Separate vertical scales allow different units. CSV rows retain the device clock and response order without interpolation. [The synthetic log](tests/fixtures/measurement.log) is an offline regression fixture.
+
+### Unscaled monitor readings
+
+The English SDD 169 `gradex/Snapshot/Fully Qualified DID Formatting.xml` and the referenced files in `gradex/Converters` establish the payload sizes below. To check a candidate, match the module, L322 year group and engine restrictions before looking up the converter. The generic D906 bit entry and the module-only TCCM D118 entry describe other contexts. A DID on its own cannot identify the signal.
+
+| 2008 3.6 TDV8 module | DID | Field | Bytes | Raw observations at adjacent map breakpoints |
+| --- | --- | --- | ---: | --- |
+| Transfer case (TCCM) | D902 | Clutch calibration angle | 1 | 127 maps to 254000 and 128 to −256000 |
+| Transfer case (TCCM) | D906 | Control motor angle | 2 | 32767 maps to 2047937 and 32768 to −2048000 |
+| Parking brake (PBM) | D118 | Motor current | 2 | 32767 maps to 3276700 and 32768 to −3276800 |
+
+These are converter table numbers. Interpreting them directly in degrees or amperes would be misleading. D906 maps 65535 to zero. The MY10 PBM D118 converter maps 32767 to 327.6, unlike MY07. There is no verified common divisor or signed physical scale. The table names refer to controller variables. Reading the clutch calibration angle field cannot perform a calibration.
+
+The [reader](src/sdd/measurements.rs) accepts only one qualified row covering the entire one- or two-byte payload, with zero shift, a full mask, a verified map entry and no assigned unit. It retains the unsigned big-endian value. The same criteria include two extra MY10 petrol PCM layouts (0917 and F456). They do not add a route to the earlier petrol or diesel profiles. The [synthetic recording](tests/fixtures/unscaled.log) exercises values 32767, 32768 and 65535. None of these candidates establishes live ECU support.
+
+The [measurement grant](src/wire/measurement/grant.rs) derives the expected route and reply widths from the operator-selected catalogue keys. The Mac checks before offering to share and the helper checks again before exposing a recording. The older one-key format omits the plan from its header, so both endpoints compare each reassembled positive reply. A matching incomplete prefix remains marked incomplete. With the verified index set in `RR_SDD_TEST_INDEX`, run `RR_RAW_MONITOR_ONLY=1 /usr/bin/python3 tests/mcp.py` and `out/render --measurements` to exercise synthetic relay requests and refusals.
 
 ### VIN search
 

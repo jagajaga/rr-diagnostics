@@ -1,4 +1,5 @@
 use super::*;
+use crate::wire::measurement::grant::{MAX_LOG, MonitorPlan};
 use crate::{Analysis, inspect_log};
 use serde_json::{Value, json};
 
@@ -37,7 +38,7 @@ fn receive(
     mut socket: UnixStream,
     kind: u8,
     expires: Instant,
-    expected_dids: Option<Vec<u16>>,
+    expected_plan: Option<MonitorPlan>,
 ) -> io::Result<Outcome> {
     socket.set_read_timeout(Some(REQUEST))?;
     let mut header = [0; 5];
@@ -63,7 +64,9 @@ fn receive(
         matches!(header[0], 0 | 2) && (1..=OBD29_LIMIT).contains(&size)
     } else if kind == b'P' {
         matches!(header[0], 0 | 2) && (1..=TELEMETRY_LIMIT).contains(&size)
-    } else if matches!(kind, b'S' | b'I' | b'D' | b'A' | b'M' | b'G') {
+    } else if matches!(kind, b'M' | b'G') {
+        expected_plan.is_some() && matches!(header[0], 0 | 2) && (1..=MAX_LOG).contains(&size)
+    } else if matches!(kind, b'S' | b'I' | b'D' | b'A') {
         matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
     } else if kind == b'V' {
         matches!(header[0], 0 | 2) && (1..=65536).contains(&size)
@@ -106,11 +109,7 @@ fn receive(
                 "Expected a complete DS2 recording for this request",
             ));
         }
-        if let Some(expected) = expected_dids
-            && crate::capture::measurement_dids(&log) != Some(expected)
-        {
-            return Err(io::Error::other("Unexpected measurement plan"));
-        }
+        let lines = expected_plan.as_ref().map(|_| log.lines().count());
         if kind == b'F' && !crate::capture::freeze_log(&log) {
             return Err(io::Error::other("Expected complete OBD freeze frame scan"));
         }
@@ -157,6 +156,11 @@ fn receive(
         } else {
             inspect_log(log, header[0] & 1 != 0)
         };
+        if let Some(plan) = expected_plan
+            && !plan.matches(lines.unwrap_or_default(), &data)
+        {
+            return Err(io::Error::other("Unexpected measurement result"));
+        }
         if kind == b'L' && data.calibrations.is_empty() {
             return Err(io::Error::other("Missing 29-bit calibration inventory"));
         }
@@ -188,7 +192,7 @@ impl Pending {
     fn start(
         action: String,
         kind: u8,
-        selection: Option<(RelayMeasurement, Vec<u16>)>,
+        selection: Option<(RelayMeasurement, MonitorPlan)>,
     ) -> io::Result<Self> {
         let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
         let mut header = [kind; 5];
@@ -198,7 +202,7 @@ impl Pending {
             u32::from_be_bytes(header[1..].try_into().unwrap())
         );
         let mut message = header.to_vec();
-        let (measurement, expected_dids) = selection.unzip();
+        let (measurement, expected_plan) = selection.unzip();
         if let Some(m) = measurement {
             let code = ENGINES
                 .iter()
@@ -221,7 +225,7 @@ impl Pending {
         let result = outcome.clone();
         let expires = Instant::now() + REQUEST;
         std::thread::Builder::new().spawn(move || {
-            let value = receive(reader, kind, expires, expected_dids).unwrap_or(Outcome::Closed);
+            let value = receive(reader, kind, expires, expected_plan).unwrap_or(Outcome::Closed);
             *result.lock().unwrap() = value;
         })?;
         Ok(Self {
@@ -301,16 +305,13 @@ impl AppClient {
             .collect();
         // The helper keeps its own verified order to check the returned log.
         // Single-key logs use the original format with no plan in the header.
-        let mut dids = db.monitor_dids(m.year, &m.engine, &keys)?;
-        if dids.len() == 1 {
-            dids.clear();
-        }
-        self.submit("measurement".into(), Some((m, dids)))
+        let plan = db.monitor_plan(m.year, &m.engine, &keys)?;
+        self.submit("measurement".into(), Some((m, plan)))
     }
     fn submit(
         &self,
         action: String,
-        selection: Option<(RelayMeasurement, Vec<u16>)>,
+        selection: Option<(RelayMeasurement, MonitorPlan)>,
     ) -> Result<String, String> {
         let mut current = self.0.lock().unwrap();
         let kind = match action.as_str() {
@@ -657,13 +658,35 @@ mod tests {
             writer.write_all(log.as_bytes()).unwrap();
             receive(reader, kind, Instant::now() + REQUEST, expected)
         };
-        let plan = || Some(vec![1284, 1285]);
+        let db = crate::Sdd::test_group_library();
+        let selection = |keys: &[u32]| Some(db.monitor_plan(2008, "3.6 TDV8", keys).unwrap());
+        let plan = || selection(&[0, 2]);
         assert!(read(b'G', 2, group, plan()).is_ok());
         assert!(read(b'G', 2, single, plan()).is_err());
         assert!(read(b'G', 3, group, plan()).is_err());
-        assert!(read(b'G', 2, group, Some(vec![1285, 1284])).is_err());
-        assert!(read(b'M', 2, group, Some(vec![])).is_err());
-        assert!(read(b'M', 2, single, Some(vec![])).is_ok());
+        assert!(read(b'G', 2, group, selection(&[2, 0])).is_err());
+        assert!(read(b'M', 2, group, selection(&[0])).is_err());
+        assert!(read(b'M', 2, single, selection(&[0])).is_ok());
+        for wrong in [
+            single.replace("18DAF110", "18DAF119"),
+            single.replace("620504", "620505"),
+            single.replace("4D373338", "4D373339"),
+            single.replace("05620504", "04620504"),
+            single.replace("05620504", "05620505"),
+            format!("{single}(3) hs0 18DAF110#037F223100000000\n"),
+            group.replace("620505", "620504"),
+        ] {
+            let grouped = wrong.contains("monitor_dids");
+            assert!(
+                read(
+                    if grouped { b'G' } else { b'M' },
+                    2,
+                    &wrong,
+                    if grouped { plan() } else { selection(&[0]) }
+                )
+                .is_err()
+            );
+        }
         // Partial captures retain their warning. A separate current-session
         // approval still permits sharing an existing measurement recording.
         for (kind, expected) in [(b'G', plan()), (b'C', None)] {

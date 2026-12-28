@@ -1625,6 +1625,50 @@ func testConnection() throws {
   waitFor("idle")
   _ = call("inspect_packets", ["offset": 0], reject: true)
   print("SDD relay · two banks, distinct timestamps, ordered consent and separate sharing passed")
+
+  s.discardCapture()
+  let unscaled = choices.first {
+    $0["module"] as? String == "TCCM" && $0["identifier"] as? String == "D906"
+  }!
+  precondition((unscaled["title"] as! String).hasPrefix("raw count"))
+  let rawKey = (unscaled["key"] as! NSNumber).uint32Value
+  // This is a valid PCM log, but the operator selected a transfer-case measurement.
+  let mismatch = askMeasurement(rawKey)
+  let incorrect = s.measurementReview(requestID: mismatch)!
+  s.runAdapter(
+    .monitor, route: .hs11, serial: incorrect.serial, requestID: mismatch, measurement: incorrect,
+    runMeasurement: { _, _ in VehicleCapture(note: "Synthetic mismatched recording", log: log) })
+  finish()
+  precondition(!s.canShare && s.unsavedLog == log && s.notice.contains("stays on this Mac"))
+  waitFor("closed")
+  _ = call("inspect_packets", ["offset": 0], reject: true)
+  s.discardCapture()
+  let rawID = askMeasurement(rawKey)
+  let rawReview = s.measurementReview(requestID: rawID)!
+  precondition(rawReview.warning.contains("raw count") && rawReview.warning.contains("22 D9 06"))
+  let rawLog = try String(contentsOfFile: "tests/fixtures/unscaled.log", encoding: .utf8)
+  s.runAdapter(
+    .monitor, route: .hs11, serial: rawReview.serial, requestID: rawID, measurement: rawReview,
+    runMeasurement: { approved, _ in
+      precondition(approved.keys == [rawKey])
+      return VehicleCapture(note: "Synthetic TCCM replies", log: rawLog)
+    })
+  // The fake callback supplies a log but has no hardware tick stream.
+  s.pendingReadings = db.reopenMeasurement(log: rawLog).samples
+  finish()
+  precondition(s.canShare && s.unsavedLog == rawLog && s.diagnosticReport.contains("raw count"))
+  waitFor("waiting")
+  _ = call("inspect_packets", ["offset": 0], reject: true)
+  s.share(rawID, revision: s.captureRevision)
+  waitFor("ready")
+  let monitor = call("diagnose_session")["monitor"] as! Object
+  let counts = monitor["samples"] as! [Object]
+  precondition(counts.map { ($0["value"] as! NSNumber).doubleValue } == [32767, 32768, 65535])
+  precondition(counts.allSatisfy { ($0["signal"] as! String).contains("raw count") })
+  _ = call("request_session", ["action": "release"])
+  waitFor("idle")
+  _ = call("inspect_packets", ["offset": 0], reject: true)
+  print("SDD relay · synthetic raw TCCM counts, report, sharing and release passed")
 }
 
 @MainActor func testDiagnostics() throws {

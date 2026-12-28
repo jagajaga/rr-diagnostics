@@ -1,6 +1,7 @@
 //! Operator-selected 0x22 reads. Addresses come from the compiled survey,
 //! never from the log, the UI, or the SDD index. No DID sweep.
 mod freeze;
+pub(crate) mod grant;
 use super::{
     Link, Mode, MonitorControl, Pipe,
     jlr::Read,
@@ -28,6 +29,7 @@ pub struct MonitorOption {
     pub module: String,
     pub identifier: String,
     pub title: String,
+    pub raw_count: bool,
     pub source: String,
     pub review: String,
 }
@@ -36,6 +38,7 @@ struct Selection {
     did: u16,
     size: u16,
     fields: Vec<Measurement>,
+    raw_count: bool,
 }
 
 fn review(items: &[Selection]) -> String {
@@ -65,7 +68,7 @@ fn review(items: &[Selection]) -> String {
         let names = item
             .fields
             .iter()
-            .map(|f| f.name.as_str())
+            .map(|f| item.label(f))
             .collect::<Vec<_>>()
             .join(", ");
         writeln!(
@@ -77,22 +80,36 @@ fn review(items: &[Selection]) -> String {
         )
         .unwrap();
     }
+    if items.iter().any(|s| s.raw_count) {
+        text.push_str(
+            "A raw count preserves unsigned bytes only. Sign and physical units are unknown.\n",
+        );
+    }
     text.push_str("SDD snapshot layouts only. Live support and scaling are unverified. May wake modules and replace the session. Logs contain the VIN.");
     text
 }
 
 impl Selection {
+    fn label(&self, f: &Measurement) -> String {
+        if self.raw_count {
+            format!("raw count ({}-bit) · {}", self.size * 8, f.name)
+        } else {
+            f.name.clone()
+        }
+    }
+
     fn option(&self) -> MonitorOption {
         let f = &self.fields[0];
         let r = self.route.candidate();
         let title = if self.fields.len() == 1 {
-            f.name.clone()
+            self.label(f)
         } else {
             format!("{} (+{} fields)", f.name, self.fields.len() - 1)
         };
         let review = review(std::slice::from_ref(self));
         MonitorOption {
             key: f.key,
+            raw_count: self.raw_count,
             module: r.module,
             identifier: f.identifier.clone(),
             title,
@@ -111,18 +128,22 @@ impl Selection {
         self.fields
             .iter()
             .map(|m| {
-                let value = db
-                    .series(
-                        year,
-                        engine,
-                        m.key,
-                        &packet.source,
-                        false,
-                        std::slice::from_ref(packet),
-                    )
-                    .first()
-                    .and_then(|p| p.value)
-                    .ok_or("Unexpected measurement layout")?;
+                let series = db.series(
+                    year,
+                    engine,
+                    m.key,
+                    &packet.source,
+                    false,
+                    std::slice::from_ref(packet),
+                );
+                let [point] = series.as_slice() else {
+                    return Err("Unexpected measurement layout".into());
+                };
+                let value = match (self.raw_count, point.value) {
+                    (true, None) if point.state.is_none() => f64::from(point.raw),
+                    (false, Some(value)) => value,
+                    _ => return Err("Unexpected measurement conversion".into()),
+                };
                 let unit = if m.unit == "int" || m.unit.is_empty() {
                     String::new()
                 } else {
@@ -131,7 +152,7 @@ impl Selection {
                 Ok(Reading {
                     time: packet.time,
                     source: packet.source.clone(),
-                    signal: format!("{} {} · {}{unit}", m.module, m.identifier, m.name),
+                    signal: format!("{} {} · {}{unit}", m.module, m.identifier, self.label(m)),
                     value,
                 })
             })
@@ -162,12 +183,19 @@ impl Sdd {
                 }
                 let did = u16::from_str_radix(&id, 16).ok()?;
                 let size = fields.first()?.length;
-                let fields = unique_layout(fields, size)?;
+                // Exactly one qualified row, never a partial or conflicting map.
+                let raw_count = fields.len() == 1 && self.full_width_map(&fields[0]);
+                let fields = if raw_count {
+                    fields
+                } else {
+                    unique_layout(fields, size)?
+                };
                 if id.len() != 4 || did == 0xf190 {
                     return None;
                 }
                 Some(Selection {
                     route,
+                    raw_count,
                     did,
                     size,
                     fields,
@@ -681,13 +709,13 @@ mod tests {
         for p in crate::profiles() {
             let s = db.selections(p.year, &p.engine);
             let expected = match (p.year, p.engine.as_str()) {
-                (2007..=2009, "3.6 TDV8") => (27, 42, 11),
-                (2007..=2009, "4.2 V8 SC") => (40, 59, 11),
-                (2007..=2009, "4.4 V8 AJ") => (41, 60, 11),
-                (2010, "3.6 TDV8") => (24, 37, 8),
-                (2011..=2012, "4.4 TDV8") => (29, 42, 8),
-                (2010..=2012, "5.0 V8 SC") => (30, 49, 8),
-                (2010..=2012, "5.0 V8") => (31, 50, 8),
+                (2007..=2009, "3.6 TDV8") => (30, 45, 11),
+                (2007..=2009, "4.2 V8 SC") => (43, 62, 11),
+                (2007..=2009, "4.4 V8 AJ") => (44, 63, 11),
+                (2010, "3.6 TDV8") => (27, 40, 8),
+                (2011..=2012, "4.4 TDV8") => (32, 45, 8),
+                (2010..=2012, "5.0 V8 SC") => (35, 54, 8),
+                (2010..=2012, "5.0 V8") => (36, 55, 8),
                 _ => (0, 0, 0),
             };
             let modules = s

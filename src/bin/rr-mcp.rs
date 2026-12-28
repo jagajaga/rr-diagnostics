@@ -292,7 +292,7 @@ impl Diagnostics {
                 .is_some_and(|s| s.operation == "measurement")
             {
                 let values = db.recorded_monitor(a);
-                result["monitor"] = json!({"note":"Candidate snapshot conversions. Complete, single-source recordings only. Different identifiers are sampled sequentially. Check time stamps before comparing. No verified physical reading.","samples":values});
+                result["monitor"] = json!({"note":"Candidate snapshot layouts. Signals marked raw count are unsigned, unscaled values with no physical unit. Complete, single-source recordings only. Different identifiers are sampled sequentially. Check time stamps before comparing. No verified physical reading.","samples":values});
             }
             result["sdd_note"] = json!(
                 "Requires one recognized VIN. First 25 distinct source and code pairs, up to 8 candidates each. Confirm module and suffix. No cause proven."
@@ -694,7 +694,7 @@ impl Diagnostics {
         let view = self.snapshot();
         let db = self.measurement_db(&view, p.year, &p.engine, false)?;
         let choices = db.monitor_options(p.year, p.engine);
-        Ok(json!({"total":choices.len(),"choices":choices,"max_keys":MAX_MONITOR_KEYS,"note":"Use unique keys from one module and source for interleaved reads. Operator review in Mac Telemetry required. Isolated bench only. No hardware support inferred."}).to_string())
+        Ok(json!({"total":choices.len(),"choices":choices,"max_keys":MAX_MONITOR_KEYS,"note":"Choices marked raw count have no verified conversion or physical unit. Use unique keys from one module and source for interleaved reads. Operator review in Mac Telemetry required. Isolated bench only. No hardware support inferred."}).to_string())
     }
     #[tool(
         description = "Extract time, raw counts, converted value and state for one recorded SDD candidate. Use the same year, engine, exact source and numeric key returned by list_measurements. Up to 500 points per page. No commands.",

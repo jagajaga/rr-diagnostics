@@ -190,7 +190,9 @@ mod tests {
                     for field in &choice.fields {
                         expected.push(format!(
                             "{} {} · {}",
-                            field.module, field.identifier, field.name
+                            field.module,
+                            field.identifier,
+                            choice.label(field)
                         ));
                     }
                 }
@@ -209,6 +211,6 @@ mod tests {
                 assert!(db.freeze_values(vin.clone(), frame).is_empty());
             }
         }
-        assert_eq!(totals, (589, 901));
+        assert_eq!(totals, (655, 967));
     }
 }

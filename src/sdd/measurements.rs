@@ -4,6 +4,8 @@ use super::*;
 use crate::Packet;
 use std::collections::BTreeSet;
 
+const UNVERIFIED_MAP: &str = "Map scaling unverified. Raw counts only.";
+
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Tables {
     fields: Vec<Measurement>,
@@ -175,7 +177,7 @@ impl Tables {
                 } else if did == 0x9a06 && start == 1 && shift == 4 {
                     "Disputed heater bit. SDD and a published L322 monitor use different bytes. Raw counts only."
                 } else if c.linear.is_none() {
-                    "Map scaling unverified. Raw counts only."
+                    UNVERIFIED_MAP
                 } else {
                     ""
                 };
@@ -276,6 +278,24 @@ fn response(packet: &Packet, raw: bool) -> Option<(u16, &[u8])> {
 }
 
 impl Sdd {
+    // Only the complete unsigned payload is unambiguous. Never use a
+    // warning alone to authorize a raw field, or infer units from its name.
+    pub(crate) fn full_width_map(&self, f: &Measurement) -> bool {
+        self.verified
+            && f.warning == UNVERIFIED_MAP
+            && f.unit.is_empty()
+            && !f.name.is_empty()
+            && !f.module.is_empty()
+            && !f.group.is_empty()
+            && f.start == 0
+            && f.shift == 0
+            && matches!((f.length, f.end, f.mask), (1, 0, 0xff) | (2, 1, 0xffff))
+            && self
+                .tables
+                .converters
+                .get(&f.converter)
+                .is_some_and(|c| c.linear.is_none())
+    }
     pub(crate) fn qualified_fields(&self, year: u16, engine: &str) -> Vec<Measurement> {
         let Some((groups, kind)) = applicable(year, engine) else {
             return vec![];
@@ -466,6 +486,108 @@ pub(super) fn verify(db: &Sdd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn map_database() -> Sdd {
+        // Synthetic table. Exercise the same parser as the verified library.
+        let mut db = Sdd::invalid(String::new());
+        db.tables.converter(r#"<COMPONENT><MapConverter id="M"><Properties><outType unit="deg"/></Properties></MapConverter></COMPONENT>"#).unwrap();
+        for (did, size, mask) in [(0xd902, 1, 0xff), (0xd906, 2, 0xffff)] {
+            db.tables.import(&format!(r#"<COMPONENT><KeyedData><Properties><keySize>{did}</keySize><dataSize>{size}</dataSize>
+              <enable><STRING-TEST-TACTIC id="module"><Properties><string2>TCCM</string2></Properties></STRING-TEST-TACTIC></enable></Properties>
+              <ReadParameter mask="{mask}" lsbNumber="0" msbNumber="{}"><Properties><name>Test angle</name><enable>
+              <STRING-TEST-TACTIC id="model"><Properties><string2>L322</string2></Properties></STRING-TEST-TACTIC>
+              <STRING-TEST-TACTIC id="year"><Properties><string2>MY07</string2></Properties></STRING-TEST-TACTIC>
+              </enable></Properties><SHORTCUT id="M"/></ReadParameter></KeyedData></COMPONENT>"#,size-1)).unwrap();
+        }
+        db.verified = true;
+        db
+    }
+
+    #[test]
+    fn raw_maps_reject_partial_or_conflicting_fields() {
+        let mut db = map_database();
+        let base = db.tables.fields[1].clone();
+        assert!(db.full_width_map(&base));
+        for change in [
+            |m: &mut Measurement| m.mask >>= 1,
+            |m: &mut Measurement| m.unit = "A".into(),
+            |m: &mut Measurement| m.start = 1,
+            |m: &mut Measurement| m.end = 0,
+            |m: &mut Measurement| m.shift = 1,
+            |m: &mut Measurement| m.length = 3,
+            |m: &mut Measurement| m.warning = "Disputed bit".into(),
+            |m: &mut Measurement| m.converter = "unknown".into(),
+            |m: &mut Measurement| m.group.clear(),
+            |m: &mut Measurement| m.module.clear(),
+        ] {
+            let mut field = base.clone();
+            change(&mut field);
+            assert!(!db.full_width_map(&field));
+        }
+        let count = |db: &Sdd| db.monitor_options(2008, "3.6 TDV8".into()).len();
+        assert_eq!(count(&db), 2);
+        db.tables.fields.push(base);
+        assert_eq!(count(&db), 1);
+        db.tables.fields.pop();
+        db.tables.converters.get_mut("M").unwrap().linear = Some((0., 1.));
+        assert_eq!(count(&db), 0);
+        db.tables.converters.get_mut("M").unwrap().linear = None;
+        db.verified = false;
+        assert_eq!(count(&db), 0);
+    }
+
+    #[test]
+    fn raw_maps_keep_unsigned_counts_and_reject_wrong_routes() {
+        let db = map_database();
+        let engine = "3.6 TDV8";
+        let src = "hs0 18DAF119";
+        let vin = "SALLMAM738A123456";
+        let log = include_str!("../../tests/fixtures/unscaled.log");
+        let a = db.reopen_measurement(log.into());
+        assert_eq!(
+            a.samples.iter().map(|r| r.value).collect::<Vec<_>>(),
+            [32767., 32768., 65535.]
+        );
+        assert!(
+            a.samples
+                .iter()
+                .all(|r| r.signal == "TCCM D906 · raw count (16-bit) · Test angle")
+        );
+        let points = db.series(2008, engine, 1, src, false, &a.packets);
+        assert_eq!(points.len(), 3);
+        assert!(
+            points
+                .iter()
+                .all(|p| p.value.is_none() && p.state.is_none())
+        );
+        assert_eq!(points[2].raw, 65535);
+        for bad in [
+            log.replace("18DAF119", "18DAF12A"),
+            log.replace("hs0", "ms0"),
+            log.replace("0562D9068000", "0462D9068000"),
+            log.replace("0562D9068000", "0562D9028000"),
+            log.replace("incomplete\":false", "incomplete\":true"),
+        ] {
+            assert!(db.reopen_measurement(bad).samples.is_empty());
+        }
+        let mut frame = crate::FreezeFrame {
+            source: src.into(),
+            code: "P0000-00".into(),
+            time: 1.,
+            status: 9,
+            record: 1,
+            count: 2,
+            data: vec![0xd9, 2, 128, 0xd9, 6, 0xff, 0xff],
+        };
+        let values = db.freeze_values(vin.into(), frame.clone());
+        assert_eq!(
+            values.iter().map(|r| r.value).collect::<Vec<_>>(),
+            [128., 65535.]
+        );
+        assert!(values[0].signal.contains("raw count (8-bit)"));
+        frame.data.pop();
+        assert!(db.freeze_values(vin.into(), frame).is_empty());
+    }
+
     fn database() -> Sdd {
         let mut db = Sdd::invalid("".into());
         db.tables.converter(r#"<COMPONENT><LinearConverter id="X" offsetFirst="true" offset="-10" multiplier="0.5"><Properties><outType unit="unit"/></Properties><quantityState><Properties><range><quantity lowValue="3" highValue="3"/></range><name>Test state</name></Properties></quantityState></LinearConverter></COMPONENT>"#).unwrap();

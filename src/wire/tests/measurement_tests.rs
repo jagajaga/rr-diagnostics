@@ -494,12 +494,21 @@ fn all_catalogue_monitor_routes() {
             assert_eq!(peer.polls, 30);
             let fresh = control.drain();
             assert!(fresh.len() >= 30 && fresh.len() % 30 == 0);
-            let replay = db.reopen_measurement(crate::annotate_scan(
-                log,
-                note,
-                "measurement".into(),
+            let recording = crate::annotate_scan(log, note, "measurement".into(), p.year);
+            assert!(db.matches_measurement(
                 p.year,
+                p.engine.clone(),
+                vec![opt.key],
+                recording.clone()
             ));
+            if opt.raw_count {
+                let step = if field.length == 1 { 1 } else { 257 };
+                for (i, sample) in fresh.iter().enumerate() {
+                    assert!(sample.signal.contains("raw count"));
+                    assert_eq!(sample.value, ((i + 1) * step) as f64);
+                }
+            }
+            let replay = db.reopen_measurement(recording);
             assert_eq!(fresh.len(), replay.samples.len());
             for (a, b) in fresh.iter().zip(replay.samples) {
                 assert_eq!(
@@ -515,9 +524,9 @@ fn all_catalogue_monitor_routes() {
         "{total} profile and route choices · {} polls · {channels} samples",
         total * 30
     );
-    assert_eq!(total, 3 * (27 + 40 + 41) + 24 + 2 * 29 + 3 * (30 + 31));
+    assert_eq!(total, 3 * (30 + 43 + 44) + 27 + 2 * 32 + 3 * (35 + 36));
     assert_eq!(
         channels,
-        30 * (3 * (42 + 59 + 60) + 37 + 2 * 42 + 3 * (49 + 50))
+        30 * (3 * (45 + 62 + 63) + 40 + 2 * 45 + 3 * (54 + 55))
     );
 }

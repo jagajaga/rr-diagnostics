@@ -587,6 +587,39 @@ import SwiftUI
   s.sdd = db
   s.useSddMonitor = true
   let choices = s.monitorOptions
+  precondition(choices.count == 30 && Set(choices.map(\.key)).count == 30)
+  precondition(choices.allSatisfy { $0.rawCount == $0.title.hasPrefix("raw count") })
+  let raw = choices.filter { $0.rawCount }
+  precondition(raw.count == 3)
+  func countOption(_ module: String, _ id: String, _ source: String) -> MonitorOption {
+    let option = raw.first { $0.module == module && $0.identifier == id }!
+    precondition(option.source == source && option.review.contains("raw count"))
+    s.monitorKey = option.key
+    let review = s.measurementReview()!
+    precondition(s.stillCurrent(review) && review.warning.contains(option.review))
+    return option
+  }
+  let first = countOption("TCCM", "D902", "hs0 18DAF119")
+  let second = countOption("TCCM", "D906", "hs0 18DAF119")
+  let brake = countOption("PBM", "D118", "hs0 18DAF12A")
+  s.monitorKeys = [first.key, second.key]
+  let grouped = s.measurementReview()!
+  precondition(grouped.options == [first, second])
+  for label in ["raw count", "22 D9 02", "22 D9 06"] {
+    precondition(grouped.warning.contains(label))
+  }
+  s.monitorKeys = [first.key, brake.key]
+  precondition(!s.stillCurrent(grouped) && s.measurementReview() == nil)
+  let log = try! String(contentsOfFile: "tests/fixtures/unscaled.log", encoding: .utf8)
+  let counts = db.reopenMeasurement(log: log).samples
+  precondition(counts.map(\.value) == [32767, 32768, 65535])
+  precondition(counts.allSatisfy {
+    $0.source == second.source && $0.signal.contains("D906") && $0.signal.contains("raw count")
+  })
+  precondition(SignalSeries.group(counts).first?.label.contains("raw count") == true)
+  let csv = SignalSeries.csv(counts).split(separator: "\n")
+  precondition(csv.count == 4 && csv.dropFirst().allSatisfy { $0.contains("raw count") })
+  print("SDD · raw count options, module grouping, unsigned values and CSV passed")
   let pcm = choices.filter { $0.module == "PCM" }
   let bank1 = pcm.first { $0.identifier == "0504" }!
   let bank2 = pcm.first { $0.identifier == "0505" }!

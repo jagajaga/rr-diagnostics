@@ -213,7 +213,12 @@ import SwiftUI
     if let path = ProcessInfo.processInfo.environment["RR_MONITOR_LOG"], let db = session.sdd {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let result = db.reopenMeasurement(log: log)
-      if result.scanOutcome?.monitorDids == [0x0504, 0x0505] {
+      if URL(fileURLWithPath: path).lastPathComponent == "unscaled.log" {
+        guard result.samples.map(\.value) == [32767, 32768, 65535],
+          result.samples.allSatisfy({ $0.signal.contains("D906 · raw count") && $0.source == "hs0 18DAF119" })
+        else { exit(1) }
+        session.useSddMonitor = true
+      } else if result.scanOutcome?.monitorDids == [0x0504, 0x0505] {
         guard result.samples.count == 30, result.samples.first?.value == 36,
           result.samples.last?.time == 9.05 else { exit(1) }
         session.useSddMonitor = true

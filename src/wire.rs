@@ -5,7 +5,7 @@ pub(crate) mod calibration;
 pub(crate) mod fault29;
 pub(crate) mod freeze;
 mod jlr;
-mod measurement;
+pub(crate) mod measurement;
 pub(crate) mod monitor;
 mod obd29;
 mod segmented;

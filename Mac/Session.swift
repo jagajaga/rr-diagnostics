@@ -1100,7 +1100,7 @@ struct TimelineShare: Identifiable {
       usb = report
       if !log.isEmpty {
         var result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
-        let boundRequest = action.usesDS2 || obdMonitor || action == .address || action == .calibration || action.usesExtendedObd
+        let boundRequest = measurement != nil || action.usesDS2 || obdMonitor || action == .address || action == .calibration || action.usesExtendedObd
         if boundRequest, requestID != nil { refreshRequest() }
         var savedLog = log
         if action.usesDS2 && (stopping || Self.warning(in: report) != nil) {
@@ -1197,6 +1197,16 @@ struct TimelineShare: Identifiable {
             else {
               if request?.id == requestID { decline(requestID) }
               notice = "Address scan incomplete or request changed. Results stay on this Mac."
+              return
+            }
+          } else if let measurement {
+            refreshRequest()
+            guard request?.id == requestID, request?.measurement != nil,
+              year == profile.year, engine == profile.engine, sdd === measurement.db,
+              measurement.db.matchesMeasurement(year: year, engine: engine, keys: measurement.keys, log: savedLog)
+            else {
+              if request?.id == requestID { decline(requestID) }
+              notice = "The recording could not be matched to the approved measurements. It stays on this Mac."
               return
             }
           } else if action.readsObd || obdMonitor {
