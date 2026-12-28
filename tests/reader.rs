@@ -432,6 +432,7 @@ fn ibus_separate_from_diagnostic_responses() {
         let log = std::fs::read_to_string(path).unwrap();
         let a = analyze(log);
         assert_eq!((a.packets.len(), a.damaged), (299, 0));
+        assert_eq!(a.clock_input_count, 0);
         assert_eq!(
             a.events.iter().filter(|e| e.contains("time query")).count(),
             3
@@ -450,6 +451,135 @@ fn ibus_separate_from_diagnostic_responses() {
                 .ends_with("17:50")
         );
     }
+}
+
+#[test]
+fn ibus_clock_reference_formats() {
+    // BMW reference examples, not L322 traffic. See TECHNICAL.md.
+    for (hex, time, other) in [
+        ("3B06804001011AE7", "01:26", None),
+        ("3B068040010718E3", "07:24", None),
+        ("3B068040010C00F0", "12:00", Some("00:00")),
+        ("3B068040018C0070", "12:00", None),
+        ("3B068040018B3B4C", "23:59", None),
+        ("3B06804001173BD0", "23:59", None),
+        ("3B068040010000FC", "00:00", None),
+    ] {
+        let a = analyze(format!("(?) ibus {hex}"));
+        assert_eq!(a.clock_input_count, 1, "{hex}");
+        let row = &a.clock_inputs[0];
+        assert_eq!(row.entered, time);
+        assert_eq!(row.alternative.as_deref(), other);
+        assert!(!row.comparison_available && row.seconds.is_none());
+        assert!(a.responders.is_empty() && a.faults.is_empty());
+        assert!(a.events[0].contains("BMW time input candidate"));
+    }
+    // Wrong direction, identifier, property, hour, minute and size. Valid XOR.
+    for prefix in [
+        "80063B4001011A",
+        "3B06814001011A",
+        "3B06804002011A",
+        "3B068040011800",
+        "3B068040018000",
+        "3B068040018D00",
+        "3B06804001013C",
+        "3B07804001011A00",
+    ] {
+        let xor = (0..prefix.len()).step_by(2).fold(0u8, |acc, i| {
+            acc ^ u8::from_str_radix(&prefix[i..i + 2], 16).unwrap()
+        });
+        let a = analyze(format!("(0) ibus {prefix}{xor:02X}"));
+        assert_eq!((a.damaged, a.clock_input_count), (0, 0));
+    }
+    let bad = analyze("(1) ibus 3B06804001011AE6".into());
+    assert_eq!((bad.damaged, bad.clock_input_count), (1, 0));
+}
+
+#[test]
+fn ibus_clock_display_meridiem() {
+    for (text, expected) in [
+        ("12:01AM", Some("00:01")),
+        ("12:01PM", Some("12:01")),
+        (" 1:59PM", Some("13:59")),
+        ("11:00PM", Some("23:00")),
+        ("00:01PM", None),
+        ("13:01PM", None),
+        ("24:01  ", None),
+        ("23:60  ", None),
+        ("09:02XX", None),
+        (" 1:20  ", None),
+    ] {
+        let mut frame = vec![0x80, 0x0c, 0xe7, 0x24, 1, 0];
+        frame.extend(text.bytes());
+        frame.push(frame.iter().fold(0, |a, b| a ^ b));
+        let data = frame.iter().map(|b| format!("{b:02X}")).collect::<String>();
+        let a = analyze(format!(
+            "(0) ibus 3B06804001011AE7\n(1) ibus {data}\n(2) ibus 800CE724010031373A343920207F"
+        ));
+        assert_eq!(a.damaged, 0);
+        assert_eq!(a.clock_inputs[0].after.as_deref(), expected, "{text}");
+    }
+}
+
+#[test]
+fn ibus_clock_pin8_timing_only() {
+    let csv = include_str!("fixtures/ibus-clock.csv");
+    let a = analyze(csv.into());
+    assert_eq!((a.damaged, a.skipped, a.clock_input_count), (0, 0, 1));
+    let row = &a.clock_inputs[0];
+    assert_eq!(row.before.as_deref(), Some("17:49"));
+    assert_eq!(row.after.as_deref(), Some("01:26"));
+    assert_eq!((row.pin8_request, row.pin8_reply), (Some(1), Some(3)));
+    assert_eq!(row.packet, 2);
+    assert_eq!(a.responders, ["DS2 43"]);
+    assert!(a.faults.is_empty() && a.uds_sources.is_empty());
+    assert!(inspect_log(csv.into(), true).clock_inputs.is_empty());
+    for log in [
+        csv.replace("4304A0E7", "4304A0E6"),
+        csv.replace("0.3,pin8", "0.1,pin8"),
+        format!("{csv}\ninvalid"),
+        csv.replace("4304A0E7", "43040047"),
+        format!("{csv}\n{}", "1,ibus,3B0580410101FF\n".repeat(100000)),
+    ] {
+        let a = analyze(log);
+        assert!(a.truncated || a.damaged > 0);
+        let row = &a.clock_inputs[0];
+        assert!(!row.comparison_available);
+        assert!(
+            row.before.is_none()
+                && row.after.is_none()
+                && row.pin8_request.is_none()
+                && row.pin8_reply.is_none()
+        );
+    }
+    let tied = analyze(csv.replace("0.1,pin8", "0.2,pin8"));
+    assert!(tied.clock_inputs[0].pin8_request.is_none());
+}
+
+#[test]
+fn ibus_clock_never_skip_intervening_entries() {
+    let a=analyze("(0) ibus 800CE724010031373A343920207F\n(5) ibus 3B06804001011AE7\n(5.1) ibus 3B068040010718E3\n(5.2) ibus 800CE724010020313A3236414D6D".into());
+    assert_eq!(a.clock_inputs[0].before.as_deref(), Some("17:49"));
+    assert!(a.clock_inputs[0].after.is_none() && a.clock_inputs[1].before.is_none());
+    assert_eq!(a.clock_inputs[1].after.as_deref(), Some("01:26"));
+    for time in ["0", "5.001", "?"] {
+        let a = analyze(format!(
+            "(0) ibus 3B06804001011AE7\n({time}) ibus 800CE724010020313A3236414D6D"
+        ));
+        assert!(a.clock_inputs[0].after.is_none());
+    }
+    for last in [
+        "(1) ibus 3B0580410101FF",
+        "(?) ibus 3B0580410101FF",
+        "(3) ds2 4304A0E7",
+    ] {
+        let a = analyze(format!(
+            "(0) ibus 3B06804001011AE7\n(2) ibus 800CE724010020313A3236414D6D\n{last}"
+        ));
+        assert!(!a.clock_inputs[0].comparison_available && a.clock_inputs[0].after.is_none());
+    }
+    let a = analyze("(?) ibus 3B06804001011AE7\n".repeat(21));
+    assert_eq!((a.clock_input_count, a.clock_inputs.len()), (21, 20));
 }
 
 #[test]

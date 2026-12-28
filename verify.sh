@@ -7,6 +7,7 @@ app="$dest/RRDiagnostics.app"
 codesign --verify --strict "$app"
 lipo -verify_arch arm64 "$app/Contents/MacOS/RRDiagnostics"
 RR_DIAGNOSTICS_SCREENSHOTS="$PWD/out" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_IBUS_CLOCK_FIXTURE="$PWD/tests/fixtures/ibus-clock.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 for screen in Systems "Fault codes"; do
   RR_SCREEN="$screen" RR_SURVEY_FIXTURE="$PWD/tests/survey.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done

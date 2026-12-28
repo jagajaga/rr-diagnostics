@@ -926,23 +926,33 @@ private struct CalendarEvidence: View {
   let analysis: Analysis
 
   var body: some View {
+    ForEach(analysis.clockInputs, id: \.packet) { input in
+      let source = analysis.packets[Int(input.packet)].source
+      evidence(
+        "Time input candidate", source: source, value: "Entry " + input.entry,
+        detail: input.timing, note: ClockInput.caution, observation: input.displays)
+    }
+    if analysis.clockInputCount > analysis.clockInputs.count {
+      Text("Showing the first 20 of \(analysis.clockInputCount) time inputs. Inspect frames for the rest.")
+        .foregroundStyle(.secondary)
+    }
     ForEach(analysis.calendarSteps.indices, id: \.self) { i in
       let step = analysis.calendarSteps[i]
       evidence(
-        "Possible time jump", source: step.source, from: step.before, to: step.after,
+        "Possible time jump", source: step.source, value: step.before + "  →  " + step.after,
         detail: step.frameSummary, note: CalendarStep.caution, step: step)
     }
     ForEach(analysis.calendarCandidates, id: \.source) { clock in
       evidence(
-        "Calendar candidate", source: clock.source, from: clock.first, to: clock.last,
+        "Calendar candidate", source: clock.source, value: clock.first + "  →  " + clock.last,
         detail: "\(clock.frames) frames · \(clock.minuteRollovers) minute rollovers · \(analysis.sequenceGaps) log gaps",
         note: "Bytes 2–7 track elapsed time. The source and clock-setting method are unknown.")
     }
   }
 
   private func evidence(
-    _ title: String, source: String, from: String, to: String, detail: String, note: String,
-    step: CalendarStep? = nil
+    _ title: String, source: String, value: String, detail: String, note: String,
+    observation: String? = nil, step: CalendarStep? = nil
   ) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
@@ -952,9 +962,10 @@ private struct CalendarEvidence: View {
         Button("Inspect frames") { s.inspect(source) }
       }
       HStack(spacing: 12) {
-        Text(from + "  →  " + to).font(.body.monospaced()).textSelection(.enabled)
+        Text(value).font(.body.monospaced()).textSelection(.enabled)
         if let step { Text(step.shiftLabel).tagText(amber) }
       }
+      if let observation { Text(observation).monospacedDigit().fixedSize(horizontal: false, vertical: true) }
       if let step { Text(step.timing).monospacedDigit() }
       Text(detail).foregroundStyle(.secondary)
       Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

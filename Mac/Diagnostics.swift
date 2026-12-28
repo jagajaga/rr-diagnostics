@@ -39,7 +39,8 @@ struct SourceIndex {
         if let text = p.description {
           if text.hasPrefix("PAM candidate") || text.hasPrefix("AHCM candidate") {
             serialEvidence[p.source, default: []].append(text)
-          } else if text.hasPrefix("Pin 8 window") || text.hasPrefix("BMW display time candidate") {
+          } else if text.hasPrefix("Pin 8 window") || text.hasPrefix("BMW display time candidate")
+            || text.hasPrefix("BMW time input candidate") {
             serialEvidence[p.source] = ["Last in file · " + text]
           }
         }
@@ -152,6 +153,25 @@ extension Fault {
     var text = category + String(format: " · Status %02X", status)
     if service == 0x59, let availability { text += String(format: " · Mask %02X", availability) }
     return text
+  }
+}
+
+extension ClockInput {
+  static let caution = "BMW reference only. Timing cannot confirm a clock change or an OBD route."
+  var entry: String {
+    entered + (alternative.map { " or " + $0 } ?? "")
+  }
+  var timing: String {
+    let time = seconds.map { String(format: "%.6f s", $0) } ?? "Untimed"
+    var line = "Packet \(packet + 1) · " + time
+    if let tx = pin8Request, let rx = pin8Reply {
+      line += " · Between pin 8 packets \(tx + 1) and \(rx + 1)"
+    }
+    return line
+  }
+  var displays: String {
+    guard comparisonAvailable else { return "Comparison withheld · check timestamps and recording integrity." }
+    return "Display within 5 s · Before \(before ?? "unknown") · After \(after ?? "unknown")"
   }
 }
 
@@ -385,6 +405,10 @@ extension Analysis {
 
   var calendarLines: [String] {
     var lines = events.filter { $0.hasPrefix("Calendar candidate") }
+    if !clockInputs.isEmpty {
+      lines += ["I-bus time inputs · \(clockInputs.count) of \(clockInputCount) candidates", ClockInput.caution]
+      for input in clockInputs { lines += [input.timing + " · Entry " + input.entry, input.displays] }
+    }
     for step in calendarSteps {
       lines.append(
         "Possible time jump · \(step.source) · \(step.before) → \(step.after) · \(step.shiftLabel) beyond elapsed time"

@@ -22,6 +22,7 @@ mod ds2_result;
 pub(crate) use ds2_result::ds2_recording;
 pub use ds2_result::ds2_result_matches;
 mod ibus;
+pub use ibus::ClockInput;
 mod paired;
 pub(crate) mod timeline;
 pub use timeline::EventMarker;
@@ -56,6 +57,8 @@ pub struct VinSearchEvidence {
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub clock_inputs: Vec<ClockInput>,
+    pub clock_input_count: u32,
     pub calibrations: Vec<CalibrationSource>,
     pub telemetry_sources: Vec<TelemetrySource>,
     pub configuration_broadcasts: Vec<ConfigurationBroadcast>,
@@ -939,6 +942,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         out.uds_sources = uds::summarize(&out);
         archive::summarize(&mut out);
         extended::summarize(&log, &mut out);
+        ibus::compare(&mut out, &[]);
     } else {
         time_evidence::detect(&mut out);
         broadcast::detect(&mut out);

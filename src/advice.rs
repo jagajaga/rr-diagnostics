@@ -306,6 +306,13 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     "timeline":timeline,"calendar_steps":a.calendar_steps,"step_limits":"Up to 20 changes between stable calendar runs. Approximate shift excludes elapsed host time. A marker within two seconds is a timing comparison only. No cause, dashboard association or command inferred.",
     "configuration_broadcasts":a.configuration_broadcasts,"broadcast_limits":"Raw CAN hypotheses only. Profile from repeated VIN fragments, no authentication. Slots start at 1. Consecutive numbered runs do not establish atomicity. Gaps are unknown. No setting, ownership or write inferred.",
     "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."}});
+    if a.clock_input_count > 0 {
+        report["ibus_clock_inputs"] = json!({
+            "count": a.clock_input_count,
+            "first_20": a.clock_inputs,
+            "limits": "BMW reference candidates only. Zero-based packet offsets. Display readings within 5 seconds and enclosing pin 8 exchanges are timing evidence only. Null means missing or withheld. No proof of acceptance, forwarding, hand movement or L322 compatibility."
+        });
+    }
     if let (Some(fields), serde_json::Value::Object(extra)) = (report.as_object_mut(), recording) {
         fields.extend(extra);
     }

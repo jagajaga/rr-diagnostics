@@ -451,6 +451,18 @@ import SwiftUI
       }
       print("SDD · packaged workshop reference verified")
     }
+    if let file = ProcessInfo.processInfo.environment["RR_IBUS_CLOCK_FIXTURE"] {
+      let log = try String(contentsOfFile: file, encoding: .utf8)
+      let a = analyze(log: log)
+      session.adopt(a, rawMode: false, synthetic: true, sourceText: log)
+      guard let input = a.clockInputs.first, a.clockInputCount == 1, input.packet == 2,
+        input.entry == "01:26", input.timing.contains("Between pin 8 packets 2 and 4"),
+        session.diagnosticReport.contains("Before 17:49 · After 01:26"),
+        session.diagnosticReport.contains(ClockInput.caution), !session.canShare
+      else { exit(1) }
+      session.page = .reader
+      print("I-bus · synthetic time input, display comparison and report verified")
+    }
     if let file = ProcessInfo.processInfo.environment["RR_FAULT29_FIXTURE"] {
       let log = try String(contentsOfFile: file, encoding: .utf8)
       let a = inspectLog(log: log, raw: false)

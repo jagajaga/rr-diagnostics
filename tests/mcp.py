@@ -344,6 +344,25 @@ try:
     assert observed["network_evidence"]["ibus_packets"] == 1
     assert observed["first_50_pin8_windows"][0].endswith("timing only · status A0")
     assert observed["display_time_candidates"]["last"].endswith("17:49")
+    # I-bus time input start
+    assert "ibus_clock_inputs" not in observed
+    clock_log = Path("tests/fixtures/ibus-clock.csv").read_text()
+    clock = json.loads(call("analyze_capture", log=clock_log))
+    inputs = clock["ibus_clock_inputs"]
+    assert inputs["count"] == 1 and "timing evidence only" in inputs["limits"]
+    assert inputs["first_20"] == [dict(packet=2, seconds=0.2, entered="01:26",
+        alternative=None, before="17:49", after="01:26", comparison_available=True,
+        pin8_request=1, pin8_reply=3)]
+    assert clock["candidate_ids"] == ["DS2 43"] and clock["fault_count"] == 0
+    damaged = json.loads(call("analyze_capture", log=clock_log.replace("4304A0E7", "4304A0E6")))
+    withheld = damaged["ibus_clock_inputs"]["first_20"][0]
+    assert not withheld["comparison_available"]
+    assert all(withheld[k] is None for k in ("before", "after", "pin8_request", "pin8_reply"))
+    twelve = json.loads(call("analyze_capture", log="(?) ibus 3B068040010C00F0"))
+    entry = twelve["ibus_clock_inputs"]["first_20"][0]
+    assert entry["seconds"] is None and entry["alternative"] == "00:00" and entry["entered"] == "12:00"
+    print("I-bus clock observations, damaged pairs and noon ambiguity passed")
+    # I-bus time input end
     assert observed["candidate_ids"] == ["DS2 43"] and not observed["obd_last_reported_counts"]
     assert not observed["parking_aid_candidates"] and not observed["profile_candidates"]
     pam = json.loads(call("analyze_capture",log=parking_trace()))

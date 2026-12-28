@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 pub(super) const HEADER: &str = "seconds,channel,frame";
 struct Pending {
+    index: usize,
     start: f64,
     request: Vec<u8>,
     frames: usize,
@@ -26,6 +27,7 @@ pub(super) fn read(log: &str) -> Analysis {
     let mut pending: Option<Pending> = None;
     let mut previous = 0.;
     let mut windows = vec![];
+    let mut spans = vec![];
     for (i, line) in log.lines().enumerate().skip(1) {
         if i >= 100000 {
             a.truncated = true;
@@ -61,6 +63,7 @@ pub(super) fn read(log: &str) -> Analysis {
                 let msg = format!("Recorded request · service {:02X}", bytes[2]);
                 a.events.push(format!("{t:.6}  {source}  {msg}"));
                 pending = Some(Pending {
+                    index: a.packets.len(),
                     start: t,
                     request: bytes.clone(),
                     frames: 0,
@@ -88,6 +91,7 @@ pub(super) fn read(log: &str) -> Analysis {
                     p.start, p.frames
                 );
                 windows.push((a.packets.len() - 1, text));
+                spans.push((p.index, a.packets.len() - 1));
             }
             _ => {
                 a.damaged += 1;
@@ -110,5 +114,6 @@ pub(super) fn read(log: &str) -> Analysis {
             .push("Damaged or truncated paired trace. Withholding timing associations.".into());
     }
     a.responders = sources.into_iter().collect();
+    ibus::compare(&mut a, &spans);
     a
 }
