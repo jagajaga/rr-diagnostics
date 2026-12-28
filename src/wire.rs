@@ -6,6 +6,7 @@ mod measurement;
 mod monitor;
 pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
 mod pin8;
+mod power;
 pub use monitor::MonitorControl;
 mod archive;
 mod targeted;
@@ -96,6 +97,7 @@ struct Link<'a, T: Pipe> {
     channel: Option<u16>,
     opened: bool,
     filters: Vec<u32>,
+    supply: power::Supply,
     tx_done: bool,
     freeze: Option<freeze::Window>,
     journal: String,
@@ -372,13 +374,6 @@ impl<T: Pipe> Link<'_, T> {
         self.power()?;
         Ok(info)
     }
-    fn power(&mut self) -> Result<(), String> {
-        let v = self.command(DEVICE, 12, &[3, 0, 0, 0])?;
-        if v.len() != 28 || long(&v, 20) != 3 || long(&v, 24) == 0 {
-            return Err("Missing vehicle power indication".into());
-        }
-        Ok(())
-    }
     fn add_filter(&mut self, node: u16, payload: &[u8]) -> Result<(), String> {
         let reply = self.command(node, 13, payload)?;
         if reply.len() != 24 {
@@ -504,6 +499,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         channel: None,
         opened: false,
         filters: vec![],
+        supply: Default::default(),
         tx_done: false,
         freeze: None,
         journal: String::new(),
@@ -549,6 +545,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     if !failures.is_empty() {
         note.push_str(&format!(" Cleanup incomplete · {}", failures.join(", ")))
     }
+    link.supply.report(&mut note);
     note.push_str(&link.journal);
     (note, link.log)
 }
@@ -562,6 +559,7 @@ mod tests {
     mod media_tests;
     mod parts_tests;
     mod pin8_tests;
+    mod power_tests;
     mod snapshot_tests;
     mod timeline_tests;
     mod vin_tests;
