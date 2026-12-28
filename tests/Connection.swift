@@ -304,7 +304,7 @@ func testConnection() throws {
         precondition(!s.cleanUDSSource(entry.source))
       }
     }
-    for term in ["Read skipped", "Read refused", "No fault reply", "0 in reply", "VIN refused"] {
+    for term in ["Read skipped", "Read refused · 11", "No fault reply", "0 in reply", "VIN refused · 31", "VIN refused · 22"] {
       precondition(report.contains(term), term)
     }
     s.showRouteCoverage = true

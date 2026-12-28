@@ -216,7 +216,7 @@ import SwiftUI
         scan.addressResults.count == 20, scan.faults.count == 3,
         scan.addressResults.allSatisfy({ report.contains($0.evidence) }),
         let target = scan.addressResults.first(where: { $0.module == "TCM" }),
-        target.noLocalVIN, target.records == 1, target.vinLabel == "VIN refused",
+        target.noLocalVIN, target.records == 1, target.vinNrc == 0x31, target.vinLabel == "VIN refused · 31",
         session.sourceIndex.title(target.source) == target.source,
         !session.cleanUDSSource(target.source)
       else { exit(1) }
