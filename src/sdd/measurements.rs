@@ -207,8 +207,8 @@ impl Tables {
 }
 
 impl Measurement {
-    fn matches(&self, group: &str, kind: &str, engine: &str) -> bool {
-        (self.group.is_empty() || self.group == group)
+    fn matches(&self, group: &[&str], kind: &str, engine: &str) -> bool {
+        (self.group.is_empty() || group.contains(&self.group.as_str()))
             && (self.engine.is_empty() || self.engine == kind)
             && (self.subtype.is_empty()
                 || matches!(
@@ -253,7 +253,7 @@ impl Measurement {
 // Raw logs may contain unrelated broadcasts. Interpret only single-frame candidates.
 // Response mode already reassembles ISO-TP and strips PCI in the reader.
 fn response(packet: &Packet, raw: bool) -> Option<(u16, &[u8])> {
-    if packet.source.starts_with("K-line ") {
+    if packet.source.starts_with("K-line ") || packet.source.starts_with("DS2 ") {
         return None;
     }
     let mut data = packet.bytes.as_slice();

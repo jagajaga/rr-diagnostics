@@ -202,3 +202,96 @@ fn l322_public_capture() {
     assert_eq!(summary(&a)["packets_by_source"]["csv0 0000073B"], 382);
     assert_eq!(summary(&a)["packets_by_source"]["csv0 00000733"], 379);
 }
+
+#[test]
+fn ds2_framing_is_separate() {
+    // Synthetic traffic. No vehicle requests are issued.
+    let a = analyze("(0.0) ds2 4304A0E7\n(1.0) ds2 12047F69".into());
+    assert_eq!(a.packets.len(), 2);
+    assert_eq!(a.responders, ["DS2 43"]);
+    assert_eq!(a.skipped, 1);
+    assert!(a.faults.is_empty());
+    assert_eq!(
+        summary(&a)["obd_last_reported_counts"],
+        serde_json::json!({})
+    );
+    for bad in ["12047F68", "12057F69", "120311", "12047F6X", "12047F6900"] {
+        assert_eq!(analyze(format!("(0) ds2 {bad}")).damaged, 1);
+    }
+}
+#[test]
+fn ds2_direction_and_fragmentation() {
+    let header = r#"{"event":"session","version":1}"#;
+    let chunk = |t: f64, dir: &str, bytes: &str| {
+        serde_json::json!({"t":t,"dir":dir,"data":bytes}).to_string()
+    };
+    let tx = chunk(0., "tx", "12040016");
+    let echo = chunk(0.01, "rx", "12040016");
+    let reply = chunk(0.1, "rx", "1204A0B6");
+    for lines in [
+        vec![tx.clone(), echo.clone(), reply.clone()],
+        vec![tx.clone(), chunk(0.1, "rx", "120400161204A0B6")],
+        vec![
+            tx.clone(),
+            chunk(0.01, "rx", "12"),
+            chunk(0.02, "rx", "04A0B6"),
+        ],
+        vec![tx.clone(), reply.clone()],
+    ] {
+        let a = analyze(format!("{header}\n{}", lines.join("\n")));
+        assert_eq!(a.damaged, 0);
+        assert_eq!(a.packets.len(), 1);
+        assert_eq!(a.packets[0].bytes, [0x12, 4, 0xa0, 0xb6]);
+        assert_eq!(a.responders, ["DS2 12"]);
+        assert!(a.faults.is_empty());
+    }
+    for tail in [
+        echo.clone(),
+        format!("{echo}\n{echo}\n{reply}"),
+        chunk(0.1, "rx", "1204A0"),
+        chunk(0.1, "rx", "1304A0B7"),
+        chunk(0.1, "rx", "1204A0B7"),
+        chunk(8., "rx", "1204A0B6"),
+        chunk(0.1, "rx", "1204A0B600"),
+    ] {
+        let a = analyze(format!("{header}\n{tx}\n{tail}"));
+        assert!(a.damaged + a.skipped > 0 && a.packets.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "optional external BMW serial captures, no L322 data"]
+fn ds2_public_recordings() {
+    let dir = std::path::PathBuf::from(std::env::var("RR_DS2_FIXTURES").unwrap());
+    let scan = analyze(std::fs::read_to_string(dir.join("car-koeo-scan.jsonl")).unwrap());
+    assert_eq!(scan.responders, ["DS2 00", "DS2 12", "DS2 44"]);
+    assert_eq!(scan.skipped, 12);
+    assert!(
+        scan.events
+            .iter()
+            .any(|e| e.contains("DS2 56 · incomplete reply · 13 bytes received · expected 16"))
+    );
+    assert!(scan.faults.is_empty());
+    for (name, lengths) in [("ident", vec![46]), ("dtc", vec![35, 9])] {
+        let log = std::fs::read_to_string(dir.join(format!("car-koeo-{name}.jsonl"))).unwrap();
+        let a = analyze(log);
+        assert_eq!(a.damaged, 0);
+        assert_eq!(a.responders, ["DS2 12"]);
+        assert_eq!(
+            a.packets.iter().map(|p| p.bytes.len()).collect::<Vec<_>>(),
+            lengths
+        );
+        assert!(a.faults.is_empty() && a.samples.is_empty() && a.vins.is_empty());
+    }
+}
+
+#[test]
+fn legacy_profiles() {
+    for vin in ["SALLMAM338A123456", "SALMF13409A123456"] {
+        assert_eq!(identify(vin.into()).unwrap().engine, "4.2 V8 SC");
+    }
+    assert!(identify("SALLMAM33AA123456".into()).is_none());
+    assert!(breakpoint_note(2004).contains("2004.5"));
+    assert!(breakpoint_note(2006).contains("MY07"));
+    assert!(breakpoint_note(2008).is_empty());
+}

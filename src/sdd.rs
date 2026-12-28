@@ -289,12 +289,20 @@ fn parse_help(text: &str, entries: &mut Vec<Definition>) -> Result<(), String> {
     }
     Ok(())
 }
-fn applicable(y: u16, e: &str) -> Option<(&'static str, &'static str)> {
-    let group = match y {
-        2005 => "MY04_5",
-        2006 => "MY06",
-        2007..=2009 => "MY07",
-        2010..=2012 => "MY10",
+#[uniffi::export]
+pub fn breakpoint_note(year: u16) -> String {
+    match year{
+        2004=>"MY04_5 covers 2004.5 onward. Confirm build applicability before using a match.",
+        2006=>"SDD lists both MY06 and MY07 for 2006. Verify the breakpoint and ECU before using a match.",
+        _=>""
+    }.into()
+}
+fn applicable(y: u16, e: &str) -> Option<(&'static [&'static str], &'static str)> {
+    let group: &[&str] = match y {
+        2004..=2005 => &["MY04_5"],
+        2006 => &["MY06", "MY07"],
+        2007..=2009 => &["MY07"],
+        2010..=2012 => &["MY10"],
         _ => return None,
     };
     let engine = match e {
@@ -381,7 +389,7 @@ impl Sdd {
         self.entries
             .iter()
             .filter(|r| {
-                r.group == group
+                group.contains(&r.group.as_str())
                     && (r.engine.is_empty() || r.engine == kind)
                     && (q.is_empty() || r.code.starts_with(&q) || r.module.starts_with(&q))
             })

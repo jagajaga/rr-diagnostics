@@ -117,8 +117,11 @@ pub fn profiles() -> Vec<Profile> {
         };
         for engine in engines {
             let network = match year {
-                2002..=2004 => "Early architecture · DS2 unavailable · KWP capture only",
-                2005..=2006 => "Transition years · verify CAN and legacy modules by VIN",
+                2002..=2004 => {
+                    "Early architecture · DS2 and KWP recordings · no active legacy reads"
+                }
+                2005 => "Transition year · verify CAN and legacy modules by VIN",
+                2006 => "MY06 or MY07 · confirm module routing by VIN and build",
                 2007..=2009 => "Mixed networks · 500 and 125 kbit/s CAN · legacy modules possible",
                 _ => "Late architecture · CAN capture only · verify equipment by VIN",
             };
@@ -162,7 +165,7 @@ pub fn identify(vin: String) -> Option<Profile> {
         b'A' | b'B' => "4.4 V8 BMW",
         b'C' => "3.0 Td6",
         b'5' => "4.4 V8 AJ",
-        b'4' => "4.2 V8 SC",
+        b'3' | b'4' => "4.2 V8 SC",
         b'2' | b'7' => "3.6 TDV8",
         b'D' => "5.0 V8",
         b'E' => "5.0 V8 SC",

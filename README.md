@@ -16,7 +16,7 @@ On Apple Silicon with macOS 14 or newer, expand RRDiagnostics-arm64.zip and drag
 
 In **Code index**, choose **Import installer** and select your authorized copy of [SDD_169.00.001_FULL.exe](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe) from [JLR](https://topix.jaguar.jlrext.com/topix/ui/mylinks). The app checks the full file hash without launching the installer. It saves a private English index at `~/Library/Application Support/RRDiagnostics/SDD169.json`. To remove it, turn off library sharing in connected clients, quit the app and clients, and delete that file.
 
-Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 candidate records before checking equipment. Expand possible causes where available. Always verify the module, fault suffix and actual build. The separate workshop references include related models. There is no SDD mapping for 2002–04 in the app. See [the full research report](reports/L322%20diagnostic%20evidence%20and%20gaps.md).
+Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 candidate records before checking equipment. Expand possible causes where available. Always verify the module, fault suffix and actual build. The separate workshop references include related models. No SDD group is available for 2002–03. Check midyear applicability for 2004 and the two candidate groups for 2006. See the [coverage audit](reports/L322%20diagnostic%20evidence%20and%20gaps.md) and [legacy networks and SDD tables](reports/L322%20legacy%20networks%20and%20SDD%20tables.md).
 
 ### Explore measurements
 
@@ -26,7 +26,7 @@ For a recording, choose a source in **Session**, then **SDD fields** in **Signal
 
 ## Investigate a capture
 
-1. Open a diagnostic response log or unfiltered classic CAN capture in **Session**. For raw traffic use candump or CSV with the header `epoch,seq,ms,id,dlc,data`. The app builds its source list from the file. The bundled example is synthetic.
+1. Open a diagnostic response log or unfiltered classic CAN capture in **Session**. **Open responses** supports ISO-TP, KWP and [classical DS2 frames or serial JSONL](TECHNICAL.md#legacy-ds2-framing). For raw traffic use candump or CSV with the header `epoch,seq,ms,id,dlc,data`. The app builds its source list from the file. The bundled example is synthetic.
 2. Select any source. **Signal explorer** shows timestamps, bytes and available interpretations. Unknown payloads remain accessible.
 3. To test a field, enter an optional hex prefix, zero-based starting bit, width from 1 to 32, signedness, byte order, scale and offset. Start counts from the beginning of the payload including the prefix. Big endian counts from the most significant bit and little endian from the least. The plot displays up to 3,000 recent points. CSV exports the full selected series.
 4. **AI connection** sets up Codex, Cursor, Claude Desktop or VS Code. Other clients can use the manual configuration. Share only logs you intend the client to read. See [the tool reference](MCP.md).

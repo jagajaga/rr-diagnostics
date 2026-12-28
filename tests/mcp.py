@@ -56,6 +56,10 @@ try:
         matches = json.loads(call('list_measurements',**profile,query=''))
         assert matches['total']==6426 and len(matches['entries'])==50
         specific=json.loads(call('list_measurements',**profile,query='',l322_only=True))
+        early=json.loads(call('list_measurements',year=2004,engine="3.0 Td6",query="",offset=0,l322_only=True))
+        assert early['total']==9 and "2004.5" in early['breakpoint_note']
+        transition=json.loads(call('list_measurements',year=2006,engine="4.2 V8 SC",query="",offset=0,l322_only=True))
+        assert transition['total']==15+58+37+40 and 'MY07' in transition['breakpoint_note']
         assert specific['total']==52 and all(x['group']=='MY07' for x in specific['entries'])
         for year, engine, subtype in [(2010,'3.6 TDV8','3.6L'),(2011,'4.4 TDV8','4.4L')]:
             subset=[]
@@ -82,6 +86,19 @@ try:
     assert json.loads(call('diagnose_session'))['obd_last_reported_counts']=={'can0 7E8':{'stored':1}}
     assert 'C1A20' in call('read_events',offset=0)
     assert 'P0401' in call('analyze_capture',log=fixture.read_text())
+    legacy=json.loads(call('analyze_capture',log='(0.5) ds2 4304A0E7'))
+    assert legacy['candidate_ids']==['DS2 43'] and legacy['fault_count']==0 and not legacy['obd_last_reported_counts']
+    if os.getenv('RR_DS2_FIXTURES'):
+        for name, count in [('ident',1),('dtc',2)]:
+            data=(Path(os.environ['RR_DS2_FIXTURES']) / f'car-koeo-{name}.jsonl').read_text()
+            trace=json.loads(call('analyze_capture',log=data))
+            assert trace['packet_count']==count and trace['fault_count']==0 and trace['malformed']==0
+            assert trace['candidate_ids']==['DS2 12']
+        scan=(Path(os.environ['RR_DS2_FIXTURES'])/'car-koeo-scan.jsonl').read_text()
+        trace=json.loads(call('analyze_capture',log=scan))
+        assert trace['unsupported']==12 and trace['candidate_ids']==['DS2 00','DS2 12','DS2 44']
+        assert trace['malformed']>0 and trace['fault_count']==0
+        print('DS2 physical BMW reference frames passed')
     assert 'P0401' in call('compare_scans',before=fixture.read_text(),after='(1) can0 7E8#024300')
     assert json.loads(call('inspect_packets',source='can0 7E8',offset=0))['total']==5
     field=dict(source='can0 7E8',prefix='410C',start_bit=16,bits=16,little_endian=False,signed=False,scale=0.25,bias=0)

@@ -317,11 +317,15 @@ struct Desk: View {
         HStack {
           metric("Sources", s.counts.count)
           metric("Packets", a.packets.count)
-          if !s.raw {
+          if !s.raw && !s.counts.keys.allSatisfy({ $0.hasPrefix("DS2 ") && $0.count == 6 }) {
             metric("DTC records", a.faults.count)
-            metric("Unknown", Int(a.skipped))
           }
+          if !s.raw { metric("Unknown", Int(a.skipped)) }
           metric("Malformed", Int(a.damaged))
+        }
+        if s.counts.keys.contains(where: { $0.hasPrefix("DS2 ") && $0.count == 6 }) {
+          Text("DS2 · complete frames only. Module identity and fault meanings are unverified.")
+            .foregroundStyle(amber)
         }
         if a.sequenceGaps > 0 {
           Text("Incomplete capture · \(a.sequenceGaps) sequence gaps or resets").foregroundStyle(
@@ -400,7 +404,7 @@ struct Desk: View {
             mint)
           Text("Start a session").font(.title2.bold())
           Text(
-            "Use responses for ISO-TP or K-line diagnostics. Choose raw CAN for candump traffic or a logger CSV (epoch,seq,ms,id,dlc,data)."
+            "Use responses for ISO-TP, KWP or DS2 recordings. Choose raw CAN for candump traffic or a logger CSV (epoch,seq,ms,id,dlc,data)."
           ).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
             .fixedSize(horizontal: false, vertical: true)
           Button("Inspect a USB adapter") { s.page = .adapter }
@@ -424,6 +428,10 @@ struct Desk: View {
   }
   var library: some View {
     VStack(alignment: .leading, spacing: 15) {
+      if s.sdd != nil && !breakpointNote(year: s.profile.year).isEmpty {
+        Text(breakpointNote(year: s.profile.year)).foregroundStyle(amber).fixedSize(
+          horizontal: false, vertical: true)
+      }
       if let db = s.sdd, db.hasMeasurements() {
         HStack {
           Picker("Library", selection: $s.showMeasurements) {
@@ -465,7 +473,7 @@ struct Desk: View {
         Text(
           s.sdd == nil
             ? "Select your licensed SDD_169.00.001_FULL.exe to index English fault and measurement data locally. The installer will never run."
-            : (s.profile.year < 2005
+            : (s.profile.year < 2004
               ? "No year group mapped for this profile. Check the vehicle build date and workshop documentation."
               : "Filtered by year group and engine family. Confirm the responding module and fault suffix before using a match.")
         )

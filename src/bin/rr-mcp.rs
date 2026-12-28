@@ -68,7 +68,7 @@ impl Diagnostics {
             .as_deref()
             .filter(|x| x.has_measurements())
             .ok_or("Import SDD 169 with measurements and explicitly enable library sharing.")?;
-        if year < 2005
+        if year < 2004
             || !profiles()
                 .iter()
                 .any(|p| p.year == year && p.engine == engine)
@@ -96,6 +96,10 @@ impl Diagnostics {
             if let [vin] = a.vins.as_slice()
                 && let Some(profile) = identify(vin.clone())
             {
+                if !breakpoint_note(profile.year).is_empty() {
+                    result["breakpoint_note"] = json!(breakpoint_note(profile.year));
+                    return result.to_string();
+                }
                 let mut seen = BTreeSet::new();
                 let mut records = vec![];
                 for f in &a.faults {
@@ -142,7 +146,7 @@ impl Diagnostics {
                 .collect();
             fields.retain(|m| found.contains(&m.key))
         }
-        Ok(json!({"total":fields.len(),"source":p.source,"note":MEASUREMENT_NOTE,"entries":fields.iter().skip(p.offset).take(50).collect::<Vec<_>>(), "capture_incomplete":p.source.is_some() && self.capture.as_ref().is_some_and(|a|a.damaged>0 || a.truncated || a.sequence_gaps>0)}).to_string())
+        Ok(json!({"breakpoint_note":breakpoint_note(p.year),"total":fields.len(),"source":p.source,"note":MEASUREMENT_NOTE,"entries":fields.iter().skip(p.offset).take(50).collect::<Vec<_>>(), "capture_incomplete":p.source.is_some() && self.capture.as_ref().is_some_and(|a|a.damaged>0 || a.truncated || a.sequence_gaps>0)}).to_string())
     }
     #[tool(
         description = "Extract time, raw counts, converted value and state for one recorded SDD candidate. Use the same year, engine, exact source and numeric key returned by list_measurements. Up to 500 points per page. No commands.",
@@ -164,7 +168,7 @@ impl Diagnostics {
             self.raw,
             &capture.packets,
         );
-        Ok(json!({"total":series.len(),"source":p.source,"field":m,"note":MEASUREMENT_NOTE,"capture_incomplete":capture.damaged>0 || capture.truncated || capture.sequence_gaps>0,"points":series.iter().skip(p.offset).take(500).collect::<Vec<_>>()}).to_string())
+        Ok(json!({"breakpoint_note":breakpoint_note(p.year),"total":series.len(),"source":p.source,"field":m,"note":MEASUREMENT_NOTE,"capture_incomplete":capture.damaged>0 || capture.truncated || capture.sequence_gaps>0,"points":series.iter().skip(p.offset).take(500).collect::<Vec<_>>()}).to_string())
     }
     #[tool(
         description = "Discover candidate signals by comparing four independent off/on raw candump logs. At least three samples per bus, ID and length in every log. Correlation only.",
@@ -212,7 +216,7 @@ impl Diagnostics {
             url = Some(chart.url);
             refs.extend(chart.codes)
         }
-        json!({"sdd169":self.sdd.is_some(),"sdd_total":hits.len(),"sdd_matches":hits.iter().take(50).collect::<Vec<_>>(),"total":refs.len(),"results":refs.iter().take(50).collect::<Vec<_>>(),"chart":url,"applicability":"Verify by VIN and module version"}).to_string()
+        json!({"breakpoint_note":breakpoint_note(c.year),"sdd169":self.sdd.is_some(),"sdd_total":hits.len(),"sdd_matches":hits.iter().take(50).collect::<Vec<_>>(),"total":refs.len(),"results":refs.iter().take(50).collect::<Vec<_>>(),"chart":url,"applicability":"Verify by VIN and module version"}).to_string()
     }
 
     #[tool(
@@ -241,7 +245,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Analyze inline response-only candump or K-line log up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
+        description = "Analyze inline response-only candump, KWP, DS2 or version 1 serial JSONL up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
         annotations(read_only_hint = true)
     )]
     fn analyze_capture(&self, Parameters(p): Parameters<Log>) -> Result<String, String> {

@@ -73,7 +73,7 @@ struct RecordedMeasurements: View {
         Text(
           "The recorded VIN is ambiguous, unknown or conflicts with this profile. Verify the vehicle before viewing matches."
         ).foregroundStyle(amber)
-      } else if s.profile.year < 2005 {
+      } else if s.profile.year < 2004 {
         Text("This profile has no verified SDD year group.").foregroundStyle(amber)
       } else {
         if s.example && observing { Text("Synthetic recording").tagText(amber) }

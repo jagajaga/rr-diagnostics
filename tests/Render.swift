@@ -54,7 +54,9 @@ import SwiftUI
     s.vin = "SALLMAM738A123456"
     for w in [960, 1380] {
       for (idx, p)
-        in (Page.allCases + [.adapter, .reader, .adapter, .adapter, .reader, .library, .library])
+        in (Page.allCases + [
+          .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader,
+        ])
         .enumerated()
       {
         let demo = idx >= Page.allCases.count
@@ -75,7 +77,12 @@ import SwiftUI
         s.showMeasurements = idx >= 13
         s.measureRecorded = idx == 13
         s.specificFields = idx == 14
-        if idx >= 12 {
+        if idx == 15 {
+          let frame = "(1.0) ds2 4304A0E7"
+          s.adopt(analyze(log: frame), rawMode: false, log: frame, synthetic: true)
+          precondition(s.counts["DS2 43"] == 1 && s.capture?.faults.isEmpty == true)
+        }
+        if idx >= 12 && idx < 15 {
           let path = ProcessInfo.processInfo.environment["RR_2010_CSV"]
           let raw =
             try path.map { try String(contentsOfFile: $0, encoding: .utf8) }

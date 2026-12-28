@@ -26,10 +26,14 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
                 .into(),
         );
     }
+    if a.packets.iter().any(|p| p.source.starts_with("DS2 ")) {
+        next.insert("DS2 candidates retain complete frames. Verify the module variant and response meaning. No DS2 fault count or L322 compatibility is inferred.".into());
+    }
     let mut by_source = BTreeMap::<String, usize>::new();
     let mut replies = BTreeMap::<&str, BTreeMap<&str, u8>>::new();
     for pkt in &a.packets {
-        if let [sid @ (0x43 | 0x47 | 0x4a), n, ..] = pkt.bytes.as_slice()
+        if !pkt.source.starts_with("DS2 ")
+            && let [sid @ (0x43 | 0x47 | 0x4a), n, ..] = pkt.bytes.as_slice()
             && pkt.description.is_some()
         {
             let category = match sid {

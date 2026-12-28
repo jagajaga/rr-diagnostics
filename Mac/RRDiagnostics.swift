@@ -35,6 +35,16 @@ import SwiftUI
       session.page = .library
       print("SDD · packaged synthetic TDV8 conversion verified")
     }
+    if let folder = ProcessInfo.processInfo.environment["RR_DS2_FIXTURES"] {
+      let url = URL(fileURLWithPath: folder).appendingPathComponent("car-koeo-scan.jsonl")
+      let trace = analyze(log: try String(contentsOf: url, encoding: .utf8))
+      guard trace.responders == ["DS2 00", "DS2 12", "DS2 44"], trace.skipped == 12,
+        trace.faults.isEmpty
+      else { exit(1) }
+      session.adopt(trace, rawMode: false, url: url)
+      session.page = .reader
+      print("DS2 · packaged external reference scan verified")
+    }
     for width in [960, 1380] {
       let host = NSHostingView(rootView: Desk(s: session).frame(width: CGFloat(width), height: 720))
       let window = NSWindow(

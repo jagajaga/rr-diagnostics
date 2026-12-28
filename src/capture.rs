@@ -1,3 +1,4 @@
+mod ds2;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 use std::collections::{BTreeSet, HashMap};
 
@@ -300,6 +301,9 @@ fn logger_row(line: &str) -> Option<(u32, u32, u32, String, Vec<u8>)> {
 
 #[uniffi::export]
 pub fn inspect_log(log: String, raw: bool) -> Analysis {
+    if !raw && log.lines().next().is_some_and(ds2::json_header) {
+        return ds2::read_json(&log);
+    }
     let mut out = Analysis::default();
     let mut pending = HashMap::<String, Pending>::new();
     let mut sources = BTreeSet::new();
@@ -339,6 +343,10 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
             } else {
                 out.damaged += 1
             }
+            continue;
+        }
+        if !raw && line.split_whitespace().nth(1) == Some("ds2") {
+            ds2::line(line, &mut out, &mut sources);
             continue;
         }
         if line.split_whitespace().nth(1) == Some("kwp") {
