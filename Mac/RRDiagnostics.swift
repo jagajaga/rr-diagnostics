@@ -9,11 +9,9 @@ import SwiftUI
     // A build account without an Aqua login cannot present a foreground window.
     _ = NSApplication.shared
     let session = Session(loadLibrary: false)
-    guard let url = Bundle.main.url(forResource: "sample", withExtension: "log"),
-      let text = try? String(contentsOf: url, encoding: .utf8),
-      analyze(log: text).responders.count == 3,
-      session.live.modules.count == 6,
-      Bundle.main.url(forResource: "RRDiagnostics", withExtension: "icns") != nil
+    guard Bundle.main.url(forResource: "sample", withExtension: "log") == nil,
+      Bundle.main.url(forResource: "RRDiagnostics", withExtension: "icns") != nil,
+      session.capture == nil, session.page == .systems
     else { exit(1) }
     if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
       let db = Sdd.open(path: path)
@@ -69,6 +67,22 @@ import SwiftUI
       session.page = .reader
       print("UDS · packaged two-bus example verified")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_TELEMETRY_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = analyze(log: log)
+      let lines = SignalSeries.group(analysis.samples)
+      guard lines.count == 1, lines[0].signal == "RPM",
+        lines[0].values.map(\.value) == [800, 832, 936]
+      else { exit(1) }
+      session.adopt(analysis, rawMode: false, url: URL(fileURLWithPath: path), synthetic: true)
+      session.page = .signals
+      print("Telemetry · packaged RPM channel verified")
+    }
+    if let screen = ProcessInfo.processInfo.environment["RR_SCREEN"],
+      let page = Page(rawValue: screen)
+    {
+      session.page = page
+    }
     if ProcessInfo.processInfo.environment["RR_MCP_VIEW"] == "1" { session.page = .assistant }
     for width in [960, 1380] {
       let host = NSHostingView(
@@ -92,7 +106,7 @@ import SwiftUI
         )
       }
     }
-    print("RRDiagnostics · offscreen windows and bundled capture verified")
+    print("RRDiagnostics · offscreen windows and package verified")
   }
 }
 

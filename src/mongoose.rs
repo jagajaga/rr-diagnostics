@@ -310,6 +310,20 @@ pub fn survey_capture(
     }
     capture(Mode::Survey(year, engine, control), serial)
 }
+#[uniffi::export]
+pub fn monitor_capture(
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::MonitorControl>,
+) -> VehicleCapture {
+    if !confirmed || !control.begin() {
+        return VehicleCapture {
+            note: "A new recording and explicit operator confirmation are required".into(),
+            log: String::new(),
+        };
+    }
+    capture(Mode::Monitor(control), serial)
+}
 fn capture(mode: Mode, serial: bool) -> VehicleCapture {
     let reject = |message: &str| VehicleCapture {
         note: message.to_owned(),

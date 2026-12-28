@@ -219,3 +219,64 @@ func testConnection() throws {
   print(
     "App and MCP · matching, revocation, stale session, raw and review of synthetic scans passed")
 }
+
+@MainActor func testDiagnostics() throws {
+  let s = Session(loadLibrary: false)
+  precondition(s.page == .systems && s.capture == nil && s.diagnosticReport.isEmpty)
+  let scan = try String(contentsOfFile: "tests/survey.log", encoding: .utf8)
+  let dec = analyze(log: scan)
+  s.adopt(dec, rawMode: false, log: scan, synthetic: true)
+  let x = s.sourceIndex
+  precondition(x.ordered.count == 4 && x.ordered.first == "hs0 18DAF110")
+  precondition(x.title("hs0 18DAF110") == "Powertrain" && x.title("hs0 18DAF118") == "hs0 18DAF118")
+  precondition(x.result("hs0 18DAF12B") == "0 in reply" && x.result("ms0 18DAF180") == "Negative")
+  precondition(x.result("unseen") == "No data")
+  precondition(
+    s.vehicleMatches && s.eligibleReferences
+      && dec.faults[0].statusFlags == ["Test failed", "Confirmed"])
+  let extra = "(0.13) hs0 18DAF110#07590201132B2209"
+  let other = analyze(log: scan + extra)
+  precondition(other.faults[0].availability == 0xaf && other.faults[1].availability == 1)
+  precondition(other.faults[1].statusFlags == ["Test failed"])
+  precondition(
+    s.diagnosticReport.contains("P132B-22") && s.diagnosticReport.contains("Mask AF")
+      && s.diagnosticReport.contains("without matching UDS evidence"))
+  s.choose(s.options.first { $0.year == 2006 }!)
+  precondition(!s.vehicleMatches && !s.eligibleReferences && s.unsavedLog == scan)
+  let fixture = try String(contentsOfFile: "tests/sample.log", encoding: .utf8)
+  s.adopt(analyze(log: fixture + scan), rawMode: false, log: fixture + scan, synthetic: true)
+  precondition(s.sourceIndex.identity == nil && s.sourceIndex.warnings.contains("Multiple VINs"))
+  precondition(!s.diagnosticReport.contains("without matching UDS evidence"))
+  s.sessionJournal = "Incomplete session · Stopped by operator"
+  precondition(s.captureWarning?.contains("Partial") == true)
+  s.sessionJournal += " Cleanup incomplete"
+  precondition(s.captureWarning?.contains("Stop testing") == true)
+  s.focusFaultSource = "unknown"
+  s.discardCapture()
+  precondition(s.captureWarning == nil && !s.example && !s.raw && s.fileName.isEmpty)
+  precondition(s.focusFaultSource == nil && s.sourceIndex.ordered.isEmpty && s.capture == nil)
+  let mixed = fixture + "(1) can1 7E8#04410C0C80\n"
+  s.adopt(analyze(log: mixed), rawMode: false, log: mixed, synthetic: true)
+  let groups = SignalSeries.group(s.capture!.samples)
+  precondition(groups.count == 2 && groups[0].source == "can0 7E8")
+  precondition(groups[0].values.count == 3 && groups[0].maximum == 936 && groups[0].minimum == 800)
+  precondition(groups[0].csv.split(separator: "\n").count == 4 && !groups[0].csv.contains("can1"))
+  precondition(s.capture!.faults.first(where: { $0.service == 0x58 })?.statusFlags == [])
+  s.adopt(inspectLog(log: scan, raw: true), rawMode: true, log: scan, synthetic: true)
+  precondition(
+    s.sourceIndex.identity == nil && s.sourceIndex.groups.isEmpty && s.sourceIndex.uds.isEmpty)
+  let obd = "(1) hs0 7E8#024300\n(2) hs0 7E9#0447010401\n(3) hs0 7E8#024A01"
+  s.adopt(analyze(log: obd), rawMode: false, log: obd, synthetic: true)
+  precondition(s.diagnosticReport.contains("Stored 0 · Pending unknown · Permanent unknown"))
+  precondition(s.diagnosticReport.contains("Stored unknown · Pending 1 · Permanent unknown"))
+  precondition(s.sourceIndex.result("hs0 7E8") == "0 in reply")
+  precondition(SourceIndex(inspectLog(log: obd, raw: true)).replyCounts.isEmpty)
+  let monitor = MonitorControl()
+  precondition(monitorCapture(serial: false, confirmed: false, control: monitor).log.isEmpty)
+  monitor.stop()
+  precondition(monitorCapture(serial: false, confirmed: true, control: monitor).log.isEmpty)
+  precondition(monitor.drain().isEmpty)
+  print(
+    "Diagnostics · source grouping, availability masks, profile checks, report, CSV and stop guards passed"
+  )
+}

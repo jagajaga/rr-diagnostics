@@ -33,6 +33,7 @@ pub struct Fault {
     pub code: String,
     pub service: u8,
     pub status: Option<u8>,
+    pub availability: Option<u8>,
 }
 fn dtc(bytes: &[u8]) -> String {
     DTC {
@@ -45,6 +46,7 @@ fn dtc(bytes: &[u8]) -> String {
 
 fn pid(data: &[u8]) -> Option<(&'static str, f64)> {
     match data {
+        [4, x] => Some(("Engine load %", f64::from(*x) * 100. / 255.)),
         [5, x] => Some(("Coolant °C", f64::from(*x) - 40.)),
         [11, x] => Some(("MAP kPa", (*x).into())),
         [12, a, b] => Some(("RPM", f64::from(u16::from_be_bytes([*a, *b])) / 4.)),
@@ -74,6 +76,7 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
                 time,
                 code,
                 service: data[0],
+                availability: if width == 4 { Some(data[2]) } else { None },
                 status: if width > 2 { Some(d[width - 1]) } else { None },
             })
         }

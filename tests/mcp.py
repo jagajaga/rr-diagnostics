@@ -43,7 +43,7 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==17 and [x['name'] for x in tools if not x['annotations']['readOnlyHint']]==['request_session']
+    assert len(tools)==16 and [x['name'] for x in tools if not x['annotations']['readOnlyHint']]==['request_session']
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
     rejected('request_session',action='current')
     rejected('collect_usb',wait_seconds=0)
@@ -191,7 +191,7 @@ try:
     off='(1) can0 234#00\n'*3
     on='(1) can0 234#80\n'*3
     assert json.loads(call('compare_states',off_1=off,on_1=on,off_2=off,on_2=on))['candidates'][0]['bit_lsb0']==7
-    assert json.loads(call('simulate_change',action='pump'))['simulation_only']
+    assert all(t['name']!='simulate_change' for t in tools)
     rejected('compare_series',reference=[100],observed=[])
     rejected('simulate_change',action='write_ccf')
     rejected('send_can',data='00')

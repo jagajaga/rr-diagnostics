@@ -1,6 +1,8 @@
 //! MongoosePro JLR application framing. Evidence and limits in TECHNICAL.md.
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
 mod jlr;
+mod monitor;
+pub use monitor::MonitorControl;
 mod survey;
 pub(crate) use jlr::Bus;
 use std::fmt::Write;
@@ -27,6 +29,7 @@ pub(crate) enum Mode {
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
     Scan,
+    Monitor(std::sync::Arc<MonitorControl>),
 }
 
 fn word(b: &[u8], i: usize) -> u16 {
@@ -242,7 +245,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Discover(bus) => self.open_raw(bus, false)?,
             Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,
             Mode::Identify => unreachable!(),
-            Mode::Obd | Mode::Scan => {
+            Mode::Obd | Mode::Scan | Mode::Monitor(_) => {
                 self.channel = Some(ISO);
                 self.command(ISO, 6, &[0, 0, 0, 0, 0x20, 0xa1, 7, 0])?;
                 self.command(ISO, 0x12, &[1, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0])?;
@@ -252,15 +255,21 @@ impl<T: Pipe> Link<'_, T> {
                         2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe8, 0, 0, 0, 7, 0xe0, 0,
                     ],
                 )?;
-                if matches!(mode, Mode::Scan) {
+                if matches!(mode, Mode::Scan | Mode::Monitor(_)) {
                     self.add_filter(
                         ISO,
                         &[
                             2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe9, 0, 0, 0, 7, 0xe1, 0,
                         ],
                     )?;
-                    for service in [&[9, 10][..], &[3], &[7], &[10], &[1, 5], &[1, 12], &[1, 13]] {
-                        self.obd_read(service)?;
+                    if let Mode::Monitor(control) = mode {
+                        self.record_obd(&control)?;
+                    } else {
+                        for service in
+                            [&[9, 10][..], &[3], &[7], &[10], &[1, 5], &[1, 12], &[1, 13]]
+                        {
+                            self.obd_read(service)?;
+                        }
                     }
                 } else {
                     self.obd_read(&[1, 0])?;
@@ -430,6 +439,7 @@ mod tests {
         id: u32,
         vin: Vec<u8>,
         stop_after_vin: Option<std::sync::Arc<SurveyControl>>,
+        stop_monitor: Option<std::sync::Arc<MonitorControl>>,
     }
     impl Pipe for Fake {
         fn send(&mut self, b: &[u8]) -> Result<(), String> {
@@ -509,6 +519,39 @@ mod tests {
                 }
                 r.extend(done);
                 match &b[32..] {
+                    [1, 0] if self.fault.starts_with("monitor") => {
+                        let mut frame = hex(FIRST);
+                        frame[35..39].copy_from_slice(
+                            &if self.fault == "monitor empty" {
+                                0u32
+                            } else {
+                                0x08100000u32
+                            }
+                            .to_be_bytes(),
+                        );
+                        r.extend(frame);
+                    }
+                    [1, pid @ (12 | 5)] if self.fault.starts_with("monitor") => {
+                        let mut frame = hex(FIRST);
+                        if self.fault == "monitor wrong" {
+                            frame[31] = 0xe9;
+                        }
+                        frame[32..].copy_from_slice(if *pid == 12 {
+                            &[4, 0x41, 12, 12, 128, 0, 0, 0]
+                        } else {
+                            &[3, 0x41, 5, 120, 0, 0, 0, 0]
+                        });
+                        if self.fault == "monitor mismatch" {
+                            frame[34] = 5;
+                        }
+                        r.extend(frame.clone());
+                        if self.fault == "monitor duplicate" {
+                            r.extend(frame);
+                        }
+                        if let Some(control) = &self.stop_monitor {
+                            control.stop();
+                        }
+                    }
                     [1, 0] => r.extend(hex(FIRST)),
                     [9, 2] => r.extend(hex(VIN)),
                     [3] => {
@@ -994,6 +1037,69 @@ mod tests {
         let mut passive = Fake::default();
         exchange(&mut passive, Mode::Listen(Bus::Hs11));
         assert!(!passive.ops.contains(&8));
+    }
+    #[test]
+    fn monitor_advertised_sources_and_cleanup() {
+        let c = std::sync::Arc::new(MonitorControl::new());
+        assert!(
+            crate::monitor_capture(false, false, c.clone())
+                .log
+                .is_empty()
+        );
+        assert!(c.begin());
+        assert!(!c.begin());
+        let mut f = Fake {
+            fault: "monitor",
+            ..Default::default()
+        };
+        let (note, log) = exchange(&mut f, Mode::Monitor(c.clone()));
+        assert!(!note.contains("Incomplete"), "{note}");
+        let points = c.drain();
+        assert_eq!(points.len(), 36);
+        assert!(c.drain().is_empty());
+        assert_eq!(crate::analyze(log).samples.len(), 36);
+        assert_eq!(points[0].value, 800.);
+        assert_eq!(points[1].value, 80.);
+        assert!(points.iter().all(|r| r.source == "hs0 7E8"));
+        assert_eq!(f.reads.len(), 37);
+        assert_eq!(f.reads[0], [1, 0]);
+        for pair in f.reads[1..].chunks_exact(2) {
+            assert_eq!(pair, [vec![1, 12], vec![1, 5]]);
+        }
+        assert!(f.ops.ends_with(&[14, 14, 7, 5]));
+    }
+    #[test]
+    fn monitor_rejects_unexpected_and_stops() {
+        for reason in [
+            "monitor wrong",
+            "monitor duplicate",
+            "monitor mismatch",
+            "monitor empty",
+            "silent",
+        ] {
+            let c = std::sync::Arc::new(MonitorControl::new());
+            let mut f = Fake {
+                fault: reason,
+                ..Default::default()
+            };
+            let (note, _) = exchange(&mut f, Mode::Monitor(c.clone()));
+            assert!(note.contains("Incomplete"), "{note}");
+            assert!(c.drain().is_empty());
+            assert!(f.reads.len() <= 2);
+            assert!(f.ops.ends_with(&[14, 14, 7, 5]));
+        }
+        let c = std::sync::Arc::new(MonitorControl::new());
+        let mut f = Fake {
+            fault: "monitor",
+            stop_monitor: Some(c.clone()),
+            ..Default::default()
+        };
+        let (note, _) = exchange(&mut f, Mode::Monitor(c.clone()));
+        assert!(note.contains("Stopped by operator"));
+        assert_eq!(c.drain().len(), 1);
+        assert_eq!(f.reads.len(), 2);
+        assert!(!c.begin());
+        assert!(f.ops.ends_with(&[14, 14, 7, 5]));
     }
     #[test]
     fn services_and_timeout() {

@@ -1,6 +1,6 @@
 # What RR Diagnostics can establish
 
-The target vehicle is a 2008 Range Rover L322 3.6 TDV8. There is no physical ECU validation for any model. The program can inspect evidence supplied by an operator and run a separate simulation. It cannot certify a car as fault-free.
+The target vehicle is a 2008 Range Rover L322 3.6 TDV8. There is no physical ECU validation for any model. The program can inspect evidence supplied by an operator and run bounded adapter checks. It cannot certify a car as fault-free.
 
 The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.md) separates documented functions, captured evidence and unknowns. Importing SDD 169 adds English fault definitions for 57 module labels across four groups. One label can cover multiple variants. These counts cannot establish which modules are fitted.
 
@@ -15,15 +15,15 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 | Symptom rules | Optional private lookup of 9,594 rules across four SDD groups, with profile and subtype checks in the app and MCP | Actual equipment, ECU identity, permissions, procedure contents and test execution |
 | Two-bus survey | [2007–12 address candidates](TECHNICAL.md#two-bus-survey), conditional fault reads, stop control, serial peer simulation, per-source UDS results | Matching L322 hardware and engine, exact ECU routes, responses from modules without VIN, pre-2007 plans, DS2 and MOST |
 | Recorded measurements | Optional SDD 169 snapshot layouts, plots and CSV from recorded responses, model-specific filter, 2010 raw frame comparison | Verified source-to-module mapping, live read capability, paired workshop measurements |
-| ECM | Experimental two-address OBD reads on an isolated bench, generic response parsing, optional L322 fault help, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, freeze frames, verified live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
+| ECM | Experimental two-address OBD reads and six-channel polling for an isolated bench, generic response parsing, optional L322 fault help, related 3.6 references, selected petrol chart IDs | Factory DID/PID map, freeze frames, verified live reads, cylinder balance, DPF, EGR, injector programming and adaptation |
 | Twin turbos | Related-model references, generic signal comparisons on supplied samples | Native actuator feedback, sweep, calibration, boost control, ECU tuning |
-| Suspension | Five bulletin references, simulated offsets and compressor | Real sensor values, operating conditions, calibration and rollback |
-| ABS/DSC, transmission, transfer case, gateway | Example cards and generic log analysis | Module discovery, actual-status interpretation, service routines and adaptations |
+| Suspension | Candidate RLM replies, recorded UDS fault status and five bulletin references | Real sensor values, operating conditions, calibration and rollback |
+| ABS/DSC, transmission, transfer case, gateway | Recorded sources, UDS fault status and candidate routes where documented | Module discovery, actual-status interpretation, service routines and adaptations |
 | Door modules and mirrors | Published references below | Module identification, coding, automatic folding |
 | Exterior lighting | Published references below | Circuit-specific diagnosis, verified LED options and configuration |
 | HVAC, audio, seats, park assist, steering, restraints, immobilizer, instrument cluster, TPMS, differential and other options | Generic log analysis if supported records exist | Module-specific support, DS2, MOST and other legacy protocols |
-| Configuration and service | Temporary simulated changes | CCF and per-module backup, authorization, edit, verification and recovery |
-| AI integration | Optional USB metadata, operator-approved app snapshots and bench scan requests, model-year evidence, SDD lookups and isolated simulations | Physical actions, arbitrary ECU commands, remote vehicle access |
+| Configuration and service | Offline references only | CCF and per-module backup, authorization, edit, verification and recovery |
+| AI integration | Optional USB metadata, operator-approved app snapshots and bench scan requests, model-year evidence, SDD lookups and signal analysis | Physical actions, arbitrary ECU commands, remote vehicle access |
 
 The [2006–09 IIDTool manual](https://www.fullfatrr.com/gallery/albums/userpics/10672/IIDToolV2.18.05-RR06.pdf) describes separate diagnostic, input/output and configuration functions. It warns that ECU control support varies. [GAP's more recent CCF guidance](https://www.gap-diagnostic.com/faq-items/how-can-i-have-access-to-the-complete-ccf-list/) says BMW-derived modules have individual settings and limits 2005–09 CCF use to entertainment. The older manual also describes CCF workflows. Neither provides a verified field for the requested 2008 mirror or lamp functions. Do not copy options from an L320 or a later L322 based on menu names.
 

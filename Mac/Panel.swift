@@ -46,7 +46,6 @@ struct Desk: View {
   @State private var discardConfirmation = false
   @State var action = AdapterAction.bench
   @State var route = CanRoute.hs29
-  @State var serial = false
   var initialClient = Client.codex
   var initialUSB = false
   @State private var filter = ""
@@ -67,19 +66,30 @@ struct Desk: View {
                 r.shared ? mint : amber)
             }.buttonStyle(.plain)
           }
-          if [.modules, .signals, .workshop].contains(s.page) {
-            Text("SIMULATION ONLY").tagText(amber)
-          } else if s.page == .adapter {
+          if s.activeMonitor != nil && s.page != .signals {
+            Button("Recording · Stop") { s.stopMonitor() }.disabled(s.stopping)
+          }
+          if s.page == .adapter || s.adapterActive {
             Text("EXPERIMENTAL").tagText(amber)
+          } else if s.example
+            && [.systems, .faults, .reader, .signals, .explore, .library].contains(s.page)
+          {
+            Text("SYNTHETIC CAPTURE").tagText(amber)
           } else {
             Text("READ ONLY").tagText()
           }
         }
         Group {
           switch s.page {
-          case .modules: modules
-          case .signals: signals
-          case .workshop: workshop
+          case .systems:
+            SystemsView(
+              s: s,
+              openAdapter: {
+                action = .survey
+                s.page = .adapter
+              })
+          case .signals: TelemetryView(s: s)
+          case .faults: FaultsView(s: s)
           case .reader: reader
           case .explore: Explorer(s: s)
           case .library: library
@@ -91,11 +101,6 @@ struct Desk: View {
       }.padding(26).background(base)
     }.foregroundStyle(Color.white).tint(mint).preferredColorScheme(.dark)
       .frame(minWidth: 940, minHeight: 660)
-      .alert(item: $s.pending) { c in
-        Alert(
-          title: Text("Confirm simulation change"), message: Text(c.label),
-          primaryButton: .destructive(Text("Confirm")) { s.confirm(c) }, secondaryButton: .cancel())
-      }
       .alert(
         "RR Diagnostics",
         isPresented: Binding(get: { !s.notice.isEmpty }, set: { if !$0 { s.notice = "" } })
@@ -124,10 +129,13 @@ struct Desk: View {
         Text(s.title)
       }.accessibilityLabel("Vehicle profile").disabled(s.adapterActive)
         .padding(.bottom, 17)
-      ForEach(Page.allCases, id: \.self) { p in
-        if p == .modules {
+      ForEach(
+        [Page.systems, .faults, .signals, .explore, .library, .reader, .adapter, .assistant],
+        id: \.self
+      ) { p in
+        if p == .reader {
           Divider().padding(.vertical, 4)
-          Text("SIMULATOR").font(.caption.bold()).foregroundStyle(amber)
+          Text("SESSION & CONNECTIONS").font(.caption.bold()).foregroundStyle(.secondary)
         }
         Button {
           s.page = p
@@ -136,6 +144,9 @@ struct Desk: View {
             Image(systemName: p.icon).frame(width: 22)
             Text(p.rawValue).fontWeight(.medium)
             Spacer()
+            if p == .faults, let count = s.capture?.faults.count, count > 0 {
+              Text(String(count)).foregroundStyle(amber).monospacedDigit()
+            }
           }.padding(10).contentShape(Rectangle()).foregroundStyle(
             s.page == p ? mint : .white.opacity(0.75)
           ).background(
@@ -143,159 +154,10 @@ struct Desk: View {
         }.buttonStyle(.plain)
       }
       Spacer()
-      if s.recording {
-        Button("Stop recording · \(s.count)") { s.recording = false }.foregroundStyle(amber)
-      }
       Label(s.adapterActive ? "USB in use" : "Adapter idle", systemImage: "cable.connector")
         .fontWeight(.medium)
       Text("Hardware unverified").foregroundStyle(.secondary).font(.callout)
     }.padding(19).frame(width: 218).background(Color(red: 0.092, green: 0.114, blue: 0.124))
-  }
-  var modules: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        Text("Six simulated modules").font(.headline)
-        Spacer()
-        Button("Save report") { s.save(s.report, "Simulation.txt") }
-      }
-      Text(s.profile.network).foregroundStyle(.secondary)
-      ScrollView {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-          ForEach(s.live.modules.indices, id: \.self) { i in
-            let m = s.live.modules[i]
-            VStack(alignment: .leading, spacing: 10) {
-              HStack {
-                Text(m.name).font(.system(size: 16, weight: .semibold))
-                Spacer()
-                Text(m.bus).font(.caption.monospaced()).foregroundStyle(.secondary)
-              }
-              Text(m.detail).font(.callout).foregroundStyle(.secondary).fixedSize(
-                horizontal: false, vertical: true)
-              HStack {
-                if let code = m.codes.first {
-                  Button {
-                    s.query = code
-                    s.libraryTab = .faults
-                    s.page = .library
-                  } label: {
-                    Text(code).tagText(amber)
-                  }.buttonStyle(.plain)
-                  Spacer()
-                  Button("Clear…") {
-                    s.pending = Change(
-                      key: "clear",
-                      label:
-                        "Clear \(code) from \(m.name)? Save a report first to preserve the simulated evidence.",
-                      index: i)
-                  }
-                } else {
-                  Text("No stored codes").tagText()
-                }
-              }
-            }.card()
-          }
-        }
-        VStack(alignment: .leading, spacing: 10) {
-          Text("Identify by VIN").font(.headline)
-          HStack {
-            TextField("Enter 17 characters", text: $s.vin).font(.body.monospaced())
-            if let p = identify(vin: s.vin) {
-              Button("Use \(String(p.year)) \(p.engine)\(p.dpf ? " · DPF":"")") { s.choose(p) }
-            } else if !s.vin.isEmpty {
-              Text("Unrecognized VIN").foregroundStyle(amber)
-            }
-          }
-        }.card().padding(.top, 6)
-      }
-    }
-  }
-  var signals: some View {
-    let i = s.selected
-    let values = s.points.map { $0[i] }
-    return VStack(alignment: .leading, spacing: 18) {
-      HStack {
-        Picker("Channel", selection: $s.selected) {
-          ForEach(channels.indices, id: \.self) { j in Text(channels[j]).tag(j) }
-        }.frame(width: 240)
-        Spacer()
-        Button(s.recording ? "Stop" : "Record") { s.recording.toggle() }
-        Button("CSV · \(s.count)") { s.exportCSV() }.disabled(s.count == 0)
-      }
-      VStack(alignment: .leading, spacing: 16) {
-        Text(String(format: "%.2f %@", s.live.values[i], units[i])).font(
-          .system(size: 36, weight: .medium, design: .rounded)
-        ).monospacedDigit()
-        Trace(samples: values).frame(minHeight: 135)
-        Text(
-          String(
-            format: "Low %.2f   /   High %.2f   ·   %d samples", values.min() ?? 0,
-            values.max() ?? 0, values.count)
-        ).font(.callout.monospaced()).foregroundStyle(.secondary)
-      }.card()
-      HStack {
-        ForEach(channels.indices, id: \.self) { j in
-          VStack(alignment: .leading, spacing: 8) {
-            Text(channels[j]).font(.caption).foregroundStyle(.secondary)
-            Text(String(format: "%.1f %@", s.live.values[j], units[j])).monospacedDigit()
-          }.card()
-        }
-      }
-      Text("Simulated at 2 Hz. CSV includes all five channels. Save before closing.")
-        .foregroundStyle(.secondary)
-    }
-  }
-  var workshop: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 12) {
-        VStack(alignment: .leading, spacing: 14) {
-          Text("Ride level offsets").font(.title3.bold())
-          Text(
-            "Model offsets in mm. Values and limits are fictional. Never use as calibration specifications."
-          ).foregroundStyle(.secondary)
-          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-            ForEach(0..<4, id: \.self) { i in
-              Stepper(value: $s.offsets[i], in: -20...20) {
-                Text(
-                  ["Front left", "Front right", "Rear left", "Rear right"][i]
-                    + "   \(s.offsets[i]) mm"
-                ).monospacedDigit()
-              }.padding(.horizontal, 8)
-            }
-          }
-          HStack {
-            Button("Apply offsets…") {
-              s.pending = Change(
-                key: "calibrate", label: "Set simulated offsets to \(s.offsets) mm?",
-                offsets: s.offsets)
-            }.disabled(s.live.pump > 0)
-            Spacer()
-            Text(String(format: "%.1f bar", s.live.values[4])).monospacedDigit()
-            Button(s.live.pump > 0 ? "Running…" : "Test compressor…") {
-              s.pending = Change(
-                key: "pump", label: "Simulate compressor operation for ten samples?")
-            }.disabled(s.live.pump > 0)
-          }
-        }.card()
-        HStack {
-          VStack(alignment: .leading, spacing: 12) {
-            Text("Service · \(s.live.service) days elapsed").font(.headline)
-            Button("Reset counter…") {
-              s.pending = Change(key: "service", label: "Reset simulated service history?")
-            }
-          }.card()
-          VStack(alignment: .leading, spacing: 12) {
-            Text("Courtesy lighting · \(s.live.lights ? "On":"Off")").font(.headline)
-            Button("Toggle setting…") {
-              s.pending = Change(key: "lights", label: "Toggle simulated courtesy lighting?")
-            }
-          }.card()
-        }
-        Text("Session log").font(.headline).padding(.top, 8)
-        ForEach(s.live.history.indices.reversed(), id: \.self) { i in
-          Text(s.live.history[i]).font(.callout.monospaced()).foregroundStyle(.secondary)
-        }
-      }
-    }
   }
   var reader: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -426,11 +288,6 @@ struct Desk: View {
           ).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
             .fixedSize(horizontal: false, vertical: true)
           Button("Inspect a USB adapter") { s.page = .adapter }
-          Button("Explore a synthetic session") {
-            if let url = Bundle.main.url(forResource: "sample", withExtension: "log") {
-              s.read(url, synthetic: true)
-            }
-          }.disabled(s.busy)
         }.frame(maxWidth: .infinity)
         Spacer()
         Text("UTF-8 · 8 MiB maximum · 100,000 lines").foregroundStyle(
@@ -582,7 +439,7 @@ struct Desk: View {
             ForEach(AdapterAction.allCases, id: \.self) { item in Text(item.label).tag(item) }
           }.labelsHidden().fixedSize()
           if action != .bench {
-            Picker("Transport", selection: $serial) {
+            Picker("Transport", selection: $s.transportSerial) {
               Text("Direct USB").tag(false)
               Text("USB serial").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(width: 198)
@@ -595,19 +452,19 @@ struct Desk: View {
           .alert(action.label + "?", isPresented: $adapterConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button(action.usesCAN ? "Run on test bus" : "Vehicle disconnected · Run") {
-              s.runAdapter(action, route: route, serial: action != .bench && serial)
+              s.runAdapter(action, route: route, serial: action != .bench && s.transportSerial)
             }
           } message: {
             Text(
               (action == .survey ? s.profile.engine + " · " : "")
-                + action.warning(route, serial: serial, year: s.profile.year))
+                + action.warning(route, serial: s.transportSerial, year: s.profile.year))
           }
         if action.selectable {
           Picker("Network", selection: $route) {
             ForEach(CanRoute.allCases, id: \.self) { r in Text(r.label).tag(r) }
           }.pickerStyle(.segmented).disabled(s.busy)
         }
-        Text(action.details(serial)).foregroundStyle(.secondary).fixedSize(
+        Text(action.details(s.transportSerial)).foregroundStyle(.secondary).fixedSize(
           horizontal: false, vertical: true)
         if action == .survey {
           if targets.isEmpty {
@@ -634,6 +491,9 @@ struct Desk: View {
         } else if action.usesCAN {
           Text("Isolated test bus only · " + (action.selectable ? route : .hs11).wiring)
             .foregroundStyle(amber)
+        }
+        if s.activeSurvey != nil && action != .survey {
+          Button("Stop scan after request") { s.stopSurvey() }.disabled(s.stopping)
         }
         if s.unsavedLog != nil {
           Button("View and save capture") { s.page = .reader }

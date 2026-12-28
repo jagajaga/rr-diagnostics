@@ -1,14 +1,15 @@
+#![allow(dead_code)]
 //! In-memory model only. No actuation service IDs or physical addresses.
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone)]
 pub struct Module {
     pub name: String,
     pub bus: String,
     pub codes: Vec<String>,
     pub detail: String,
 }
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone)]
 pub struct Snapshot {
     pub modules: Vec<Module>,
     pub corners: Vec<i32>,
@@ -22,12 +23,10 @@ struct State {
     tick: u32,
     s: Snapshot,
 }
-#[derive(uniffi::Object)]
+
 pub struct Simulator(Mutex<State>);
 
-#[uniffi::export]
 impl Simulator {
-    #[uniffi::constructor]
     pub fn new(engine: String, year: u16) -> Arc<Self> {
         let diesel = engine == "3.6 TDV8";
         let modules = [

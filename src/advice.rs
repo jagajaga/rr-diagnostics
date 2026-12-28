@@ -2,7 +2,7 @@
 use crate::{Analysis, identify};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCOPE: &str = "Snapshot analysis only. VIN profile selection, DTC references, passive response decoding, capture comparisons, simulation and USB metadata. No authenticated ECU inventory, direct MCP vehicle reads, writes, flashing, CCF changes or tuning. Unknown services remain unknown. No evidence of a fault is not evidence of health.";
+pub const SCOPE: &str = "Snapshot analysis only. VIN profile selection, DTC references, passive response decoding, capture comparisons and USB metadata. No authenticated ECU inventory, direct MCP vehicle reads, writes, flashing, CCF changes or tuning. Unknown services remain unknown. No evidence of a fault is not evidence of health.";
 
 /// Interpretation of a capture, never an address or installed-equipment list.
 /// See reports/L322 legacy networks and SDD tables.md for the model-year sources.

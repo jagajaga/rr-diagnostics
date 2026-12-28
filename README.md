@@ -1,8 +1,8 @@
 # RR Diagnostics for Range Rover L322
 
-Native macOS capture reader, experimental MongoosePro JLR driver, MCP server and diagnostic simulator. GPL-3.0-only. The app starts with an empty session. The default reference and simulation profile is a 2008 3.6 TDV8. Select a different year and engine from the sidebar.
+Native SwiftUI diagnostics for Apple Silicon with a Rust capture reader, experimental MongoosePro JLR driver and MCP server. GPL-3.0-only. **Systems** opens with an empty session. The default profile is a 2008 3.6 TDV8. Select another model year and engine in the sidebar.
 
-**No physical adapter or L322 has been validated.** The USB and OBD test paths are experimental and intended for an isolated bench. No live manufacturer scan has been validated. ECU writes are unavailable. All six module cards, telemetry, clearing, service, configuration, compressor and offset controls are synthetic. Do not use any simulated value as a maintenance specification.
+**No physical adapter or L322 has been validated.** CAN operations are for an isolated bench. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
 
 [Download the Apple Silicon build](https://github.com/jagajaga/rr-diagnostics/releases/latest) · [Connect an AI client](MCP.md) · [System coverage and sources](COVERAGE.md)
 
@@ -30,20 +30,24 @@ In **Code index → Measurements**, select **L322 only** for fields explicitly q
 
 For a recording, choose a source in **Session**, then **SDD fields** in **Signal explorer**. Review the matching identifier, source, byte layout and module. Select a field to plot the recorded samples and export their timestamps, raw counts and calculated values to CSV. Uncertain conversions have no calculated value. Check the [interpretation limits](TECHNICAL.md#recorded-measurements) before drawing conclusions.
 
+## Diagnostic screens
+
+- **Systems** shows recorded sources and their replies. Select a source to inspect packets, measurements and faults. For one recognized VIN, review candidate routes without matching UDS replies separately. A list of addresses cannot establish fitted equipment.
+- **Fault codes** filters records by source, code or system. Review the timestamp, subtype and UDS status flags supported by that reply. A matching VIN and unambiguous year allow automatic cross-references for a candidate module. **Code index** and **Test references** provide manual lookup.
+- **Telemetry** groups recorded OBD measurements by source and signal. Each plot shows up to 3,000 recent points in capture order. Export a full channel with timestamps to CSV. SDD measurements have their own view in **Code index**.
+- **Report** saves the selected profile, recorded VINs, results by source, fault statuses, signal ranges and available adapter journal. Keep the original log too. Check for private information before sharing.
+
 ## Investigate a capture
 
-1. Open a diagnostic response log or unfiltered classic CAN capture in **Session**. **Open responses** supports ISO-TP, KWP and [classical DS2 frames or serial JSONL](TECHNICAL.md#legacy-ds2-framing). For raw traffic use candump or CSV with the header `epoch,seq,ms,id,dlc,data`. The app builds its source list from the file. The bundled example is synthetic.
+1. Open a diagnostic response log or unfiltered classic CAN capture in **Session**. **Open responses** supports ISO-TP, KWP and [classical DS2 frames or serial JSONL](TECHNICAL.md#legacy-ds2-framing). For raw traffic use candump or CSV with the header `epoch,seq,ms,id,dlc,data`. The app builds its source list from the file.
 2. Select any source. **Signal explorer** shows timestamps, bytes and available interpretations. Unknown payloads remain accessible.
 3. To test a field, enter an optional hex prefix, zero-based starting bit, width from 1 to 32, signedness, byte order, scale and offset. Start counts from the beginning of the payload including the prefix. Big endian counts from the most significant bit and little endian from the least. The plot displays up to 3,000 recent points. CSV exports the full selected series.
 4. **AI connection** sets up Claude-Persist for macOS, Codex, Cursor, Claude Desktop or VS Code. [First USB check](MCP.md#first-cable-check-with-claude-persist-for-macos) walks through the optional plug-in watch. **Ask in app** lets you review a request and share an unsaved recording. Other clients can use the manual configuration. Share only logs you intend the client to read. See [the tool reference](MCP.md).
 
 ![Signal explorer showing synthetic responses](docs/explorer.png)
 
-## Simulation and reference
+## Reference and hardware
 
-- **Modules** shows six example systems. Enter a VIN to preview a profile. Confirming a profile change starts a fresh simulation and discards the previous simulation and recording. A manufacturer code links to the reference index. Save report exports model state and the action history.
-- **Telemetry** graphs a rolling sample window. Record starts appending all five simulated channels with UTC timestamps. Stop pauses recording. CSV saves the accumulated rows. Save before quitting. The limit is 100,000 samples.
-- **Workshop** models corner offsets, a timed compressor, courtesy lighting and a service counter. Cancel leaves state unchanged. Actions require a confirmation in Swift and an affirmative flag in Rust.
 - **Code index** searches by prefix. Coverage depends on the selected engine. Chart identifiers do not establish fault definitions or ECU availability.
 - **USB devices** lists connected USB products. Scan before and after attaching the cable, enter its VID:PID and read endpoint descriptors. Save output separately after each step. Inventory can include other devices. Review files for personal data before sharing. Binary comparison takes one endpoint's concatenated payload bytes, never a complete USB PCAP.
 
@@ -57,7 +61,8 @@ Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V1
 2. For qualified bench testing, use an independently monitored, isolated bus. HS uses 500 kbit/s on pins 6/14 and MS uses 125 kbit/s on 3/11. The app checks board type 5 and firmware 1.1.16.0. **Record CAN traffic** requests listen mode for four seconds on the selected bus and width. Electrical silence is unverified. **Discover UDS responders** sends VIN requests to a limited list of candidate addresses. Only a recognized L322 VIN matching the address format permits a fault request to that responder. Review every destination before confirming.
 3. **Scan both CAN buses** checks 20 candidate routes for 2007–09 or 16 for 2010–12. Select the matching year and engine first. Review the [address table and limitations](TECHNICAL.md#two-bus-survey). This checks HS first, then MS. Each fault request requires a matching VIN at that address. **Stop after request** preserves partial results. The model-year table excludes legacy and optical modules.
 4. **Read OBD identity** requests supported PIDs and VIN. **Scan OBD responses** requests ECU names, stored, pending and permanent emissions codes, and single readings of coolant temperature, engine speed and vehicle speed. These operations transmit functional requests and enable automatic flow control. See [the exact requests and limits](TECHNICAL.md#bounded-can-sessions).
-5. **Save output** preserves adapter status and request results. If any frames were received, choose **View and save capture** and **Save CAN log**. Incomplete sessions may contain partial data. Check the output first. Save before quitting. Only a saved log can be shared through AI connection.
+5. In **Telemetry**, choose a USB transport and **Review recording** for the [bounded OBD monitor](TECHNICAL.md#obd-monitor). After confirmation, it checks advertised PIDs and attempts up to 36 reads across RPM, coolant, speed, engine load, manifold pressure and airflow. Stop after a request to keep partial data.
+6. **Save output** preserves adapter status and request results. If any frames were received, choose **View and save capture** and **Save CAN log**. Incomplete sessions may contain partial data. Check the output first. Save before quitting. An operator can also approve an unsaved snapshot through AI connection.
 
 To inspect the expected display without a cable, open [the synthetic two-bus recording](tests/survey.log) in **Session → Open responses**. Each source shows available evidence, including the last valid UDS fault reply and last negative reply. A candidate module name is an address hint. Confirm identity independently.
 
@@ -79,7 +84,7 @@ cargo test --locked --lib wire::tests
 ./bench/test.sh
 ```
 
-The build produces out/RRDiagnostics.app and out/RRDiagnostics-arm64.zip. Cargo.lock pins dependencies. The generator links the debug library for metadata and the app links the release library. The UI test exercises Swift and Rust together in AppKit hosting views at 960 and 1380 points. The package check extracts the ZIP, verifies its signature and architecture and runs the packaged executable offscreen against its bundled fixture. Rendered PNGs remain in out. These checks do not automate clicking on a logged-in desktop.
+The build produces out/RRDiagnostics.app and out/RRDiagnostics-arm64.zip. Cargo.lock pins dependencies. The generator links the debug library for metadata and the app links the release library. The UI test exercises Swift and Rust together in AppKit hosting views at 960 and 1380 points. The package check extracts the ZIP, verifies its signature and architecture and runs the packaged executable offscreen with an empty session and external test logs. Rendered PNGs remain in out. These checks do not automate clicking on a logged-in desktop.
 
 The separate bench exercise builds a reference **GM II** driver for arm64 and runs its Python pseudo-terminal tests. It is never linked into RR Diagnostics. Keep real equipment unplugged for this test. The vendor-specific C implementation and harness are Apache-2.0, with their own LICENSE and NOTICE. Changes to the reference port lock are documented in TECHNICAL.md.
 

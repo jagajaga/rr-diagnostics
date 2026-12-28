@@ -20,13 +20,8 @@ import SwiftUI
       precondition(s.sdd?.search(year: 2008, engine: "3.6 TDV8", query: "").count == 2337)
     }
     print(usbInventory())
-    precondition(s.live.modules[0].name == "3.6 TDV8")
-    s.recording = true
-    s.tick()
-    precondition(s.count == 1)
-    s.recording = false
-    precondition(s.report.contains("P132B"))
-    precondition(s.count == 1)
+    precondition(s.profile.engine == "3.6 TDV8" && s.page == .systems && s.capture == nil)
+    try testDiagnostics()
     let fixture = try String(contentsOfFile: "tests/sample.log", encoding: .utf8)
     s.adopt(inspectLog(log: fixture, raw: true), rawMode: true, log: fixture)
     precondition(s.raw && s.unsavedLog == fixture && s.captureURL == nil)
@@ -69,7 +64,7 @@ import SwiftUI
       for (idx, p)
         in (Page.allCases + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
-          .adapter, .reader, .adapter, .assistant,
+          .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals,
         ])
         .enumerated()
       {
@@ -129,7 +124,7 @@ import SwiftUI
           }
         }
         if p == .reader { s.query = "P132B" }
-        if idx == 18 {
+        if idx == 18 || idx == 5 || idx == 6 {
           s.adopt(analyze(log: survey), rawMode: false, log: survey, synthetic: true)
           let rows = s.capture!.udsSources
           precondition(rows.count == 4 && rows.contains { $0.evidence.contains("0 records") })
@@ -137,6 +132,16 @@ import SwiftUI
             rows.contains {
               $0.evidence.contains("No decoded fault reply") && $0.evidence.contains("NRC 31")
             })
+        }
+        if idx == 7 {
+          s.adopt(
+            analyze(log: fixture), rawMode: false, url: URL(fileURLWithPath: "tests/sample.log"),
+            synthetic: true)
+          precondition(s.capture?.samples.count == 3)
+        }
+        if idx >= 21 {
+          s.discardCapture()
+          s.vin = ""
         }
         if idx == 19 {
           s.activeSurvey = SurveyControl()
@@ -149,11 +154,12 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(id: 1, code: "41C59032", survey: true, shared: false)
         }
+        s.transportSerial = idx == 11
         let host = NSHostingView(
           rootView: Desk(
             s: s,
             action: idx == 17 || idx == 19 ? .survey : idx >= 10 ? .uds : demo ? .scan : .bench,
-            route: idx == 11 ? .ms11 : .hs29, serial: idx == 11,
+            route: idx == 11 ? .ms11 : .hs29,
             initialClient: idx == 20 ? .persist : .codex, initialUSB: idx == 20
           ).frame(width: CGFloat(w), height: 720)
             .environment(
@@ -163,6 +169,7 @@ import SwiftUI
           backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
+        defer { window.contentView = nil }
         window.display()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.14))
         host.layoutSubtreeIfNeeded()
@@ -175,7 +182,7 @@ import SwiftUI
         }
         if idx == 20 { s.allowRequests(false) }
         print(w, idx, host.bounds, rep.pixelsWide)
-        precondition(Int(host.bounds.width) == w)
+        precondition(Int(host.bounds.width) == w && Int(host.bounds.height) == 720)
         try rep.representation(using: .png, properties: [:])!.write(
           to: URL(fileURLWithPath: "out/\(w)-\(idx).png"))
       }

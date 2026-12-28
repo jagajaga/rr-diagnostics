@@ -7,7 +7,8 @@ cargo build --release --locked -j 3 --features mcp --bin rr-mcp
 app=out/RRDiagnostics.app/Contents
 mkdir -p "$app/MacOS" "$app/Resources"
 cp Mac/Info.plist "$app/"
-cp LICENSE tests/sample.log "$app/Resources/"
+rm -f "$app/Resources/sample.log"
+cp LICENSE "$app/Resources/"
 swift tools/Icon.swift
 iconutil -c icns out/RRDiagnostics.iconset -o "$app/Resources/RRDiagnostics.icns"
 swiftc -parse-as-library -O -target arm64-apple-macos14.0 -I out out/Bindings.swift Mac/*.swift target/release/librrdiagnostics.a -framework IOKit -framework CoreFoundation -o "$app/MacOS/RRDiagnostics"

@@ -1,3 +1,6 @@
+#[path = "support/model.rs"]
+mod model;
+use model::Simulator;
 use rrdiagnostics::*;
 #[test]
 fn interleaved() {

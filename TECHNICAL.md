@@ -4,13 +4,13 @@
 
 [IDS/SDD training](https://www.jlridssddmongoose.com/index.php?attachment_id=28&dispatch=attachments.getfile) describes a vehicle communications interface, J2534 pass-through, diagnostic sessions, vehicle identity, DTC collection, symptoms and guided applications. [Working with SDD](https://www.jlridssddmongoose.com/index.php?attachment_id=48&dispatch=attachments.getfile) covers the session workflow. A J2534 API contract does not define the USB wire protocol or the OEM data behind applications. Clearing memory can destroy evidence used by a guided diagnostic session. Preserve a baseline first.
 
-RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records and a mutex-protected simulator object. The imported-data parser has no reference to simulator actions. USB inventory and descriptor inspection read metadata. The separate USB view can run a confirmed operation, including fixed OBD requests. MCP can inspect numeric USB metadata with explicit setup and request in-app review. Only the operator can authorize an adapter operation. There is no SDD application runtime, guided test execution, programming, security access, CCF writer or verified OEM command database.
+RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records, the local SDD index and single-use survey and monitor controls. The synthetic model exists only in the test target. USB inventory and descriptor inspection read metadata. The separate USB view can run a confirmed operation, including fixed OBD requests. MCP can inspect numeric USB metadata with explicit setup and request in-app review. Only the operator can authorize an adapter operation. There is no SDD application runtime, guided test execution, programming, security access, CCF writer or verified OEM command database.
 
 ## Vehicle selection
 
 [Rimmer Bros catalogue, vehicle identification](https://rimmerbros.com/images/PDFs/Range_Rover_L322_Catalogue_2018.pdf#page=6) gives two position maps. SALLMA uses engine character 8. SALM with body character 1 uses engine character 7. Both use character 10 for year. The parser checks known patterns and consistency with the profile list, not the VIN check digit or actual build record. It rejects unfamiliar variations. DPF indicates the positive factory code 7 or J only. Selecting a profile manually cannot determine the DPF.
 
-| Model year | Available simulation profiles |
+| Model year | Selectable reference profiles |
 | --- | --- |
 | 2002–05 | 3.0 Td6, BMW 4.4 V8 |
 | 2006 | 3.0 Td6, AJ 4.4 V8, supercharged 4.2 V8 |
@@ -18,7 +18,7 @@ RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Ru
 | 2010 | 3.6 TDV8, 5.0 V8 naturally aspirated and supercharged |
 | 2011–12 | 4.4 TDV8, 5.0 V8 naturally aspirated and supercharged |
 
-These are broad model-year groups. Equipment, markets and production change points vary. [Blackbox's L322 matrix](https://www.blackbox-solutions.com/site/support/download?id=84) separates DS2, KW2K, MOST and CAN systems and lists diesel V8 management and ride level on 500 kbit/s CAN and gateway on 125 kbit/s CAN. See also [2005–09](https://www.blackbox-solutions.com/site/product?sku=SM131) and [2010–12](https://www.blackbox-solutions.com/site/product?sku=SM136) coverage. None supplies a universal addressing table. Simulator bus labels are illustrative. DS2 and MOST are unsupported. No ECU address is inferred from a module name.
+These are broad model-year groups. Equipment, markets and production change points vary. [Blackbox's L322 matrix](https://www.blackbox-solutions.com/site/support/download?id=84) separates DS2, KW2K, MOST and CAN systems and lists diesel V8 management and ride level on 500 kbit/s CAN and gateway on 125 kbit/s CAN. See also [2005–09](https://www.blackbox-solutions.com/site/product?sku=SM131) and [2010–12](https://www.blackbox-solutions.com/site/product?sku=SM136) coverage. None supplies a universal addressing table. DS2 supports offline framing only. MOST is unsupported. No ECU address is inferred from a module name.
 
 ## Index provenance
 
@@ -68,7 +68,9 @@ Raw mode also accepts the exact CSV header `epoch,seq,ms,id,dlc,data`. The reade
 
 Classic CAN uses 3 or 8 hex ID digits, normal addressing and at most eight bytes. Each interface and identifier has separate ISO-TP reassembly with sequence rollover, a one-second gap limit and a 256-stream cap. The file reader generates no flow control. The input must already contain the responses. Extended addressing and CAN FD are unsupported. K-line input uses a physical-address ISO 14230 header, optional explicit length and additive checksum.
 
-Recognized candidates include OBD VIN, ECU name and UDS F190, OBD PIDs 00/05/0B/0C/0D/10/42, count-prefixed OBD stored/pending/permanent DTCs, KWP 58 count and three-byte records, UDS 59 02 status mask and four-byte records, and negative responses. SAE-style decoding assumes a compatible DTC format. Status bytes appear in brackets. No request matching, format negotiation or VIN authenticity checks occur. Unknown records, partial messages and disconnected streams cannot prove an ECU is healthy.
+Recognized candidates include OBD VIN, ECU name and UDS F190, OBD PIDs 00/04/05/0B/0C/0D/10/42, count-prefixed OBD stored/pending/permanent DTCs, KWP 58 count and three-byte records, UDS 59 02 status mask and four-byte records, and negative responses. SAE-style decoding assumes a compatible DTC format. Status bytes appear in brackets. No request matching, format negotiation or VIN authenticity checks occur. Unknown records, partial messages and disconnected streams cannot prove an ECU is healthy.
+
+For each UDS 59 02 fault the reader retains the availability mask from that same packet. The Mac app displays only set bits in both the status and the mask, and warns about out-of-mask bits. See the [AUTOSAR diagnostics status definitions](https://www.autosar.org/fileadmin/standards/R21-11/AP/AUTOSAR_SWS_Diagnostics.pdf#page=28). Historical records remain visible when a later response contains zero records. The last positive count and the last negative response are tracked separately. Stored, pending and permanent OBD counts are independent and scoped to one source.
 
 ### Legacy DS2 framing
 
@@ -113,6 +115,12 @@ The raw CAN implementation draws on a [bench MS trace](https://github.com/Oleg-m
 See the [H3 read log](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-script-h3-20260919T081902Z-per-id-fix.txt) for the name and fault requests. The validation report covers the three live PIDs in a separate raw CAN test. The combined sequence here has only run against software. Request transmission requires a matching 0106 indication. Queue acceptance alone is insufficient. The journal counts a decoded matching service and PID in the 1.3 second window as an answer. Delayed or unrelated replies can still be misattributed. No physical ECU identity follows from a CAN ID. The app checks connector power between requests, attempts to remove installed filters and close the channel and device on error, and preserves partial results. A failed cleanup leaves state uncertain. Stop testing and isolate the adapter.
 
 The CAN log uses device timestamps in microseconds and omits USB metadata, sent requests and adapter indications. Preserve the separate output alongside the log. Device timer rollover, unsupported responses and incomplete multi-frame records limit interpretation. The log does not attest to its source. Both CAN routes require physical validation. K-line electrical initialization and manufacturer service procedures are unavailable.
+
+### OBD monitor
+
+The confirmed monitor uses the same ISO channel, HS bus, power checks, 7DF destination and two filters as the OBD scan. It first requests 01 00. Each 41 00 response supplies a [big-endian PID bitmap](https://www.totalcardiagnostics.com/support/Knowledgebase/Article/View/104/0/obd2-pids-for-programmers-technical). Bit 31 represents PID 01. The poll order is 0C, 05, 0D, 04, 0B and 10, restricted to supported PIDs. See the [standard PID conversions](https://www.csselectronics.com/pages/obd2-pid-table-on-board-diagnostics-j1979). These are generic measurements with no bank assignment or manufacturer thresholds.
+
+The driver starts up to 36 data requests over a 60-second scheduling window after discovery. A stop request takes effect between requests. A missing, malformed, duplicate or conflicting response window halts polling. Each accepted source must have advertised the returned PID. A single valid reply can satisfy a window even if the second source is silent. The app drains accepted readings every half second. The original log can also contain rejected replies. Reopening or sharing that log performs ordinary response decoding without the live request checks. Save the report for the adapter journal. No physical timing or sampling frequency has been established.
 
 ### Two-bus survey
 

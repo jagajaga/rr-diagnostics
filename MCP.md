@@ -62,7 +62,7 @@ RR Diagnostics includes a local stdio server built with the [official Rust MCP S
 
 The optional USB permission uses `["--app", "--usb"]`. For Claude-Persist use the key `rr-diagnostics-persist` in the Claude Code file. To share an existing file, set args to `["--capture", "/absolute/path/to/diagnostic.log"]`. For unfiltered classic CAN use `--raw` in place of `--capture`. Raw mode keeps frame bytes and skips service interpretation. Response mode retains complete ISO-TP and KWP payloads, including unrecognized services. DS2 input preserves the entire legacy reply including address, length, status and check byte. DS2-specific fault meanings remain unknown. The client launches a child process. There is no network listener. In file mode the server reads one regular capture file of up to 8 MiB at startup. Changing that file requires restarting the server. Remove the arguments and restart to revoke future sharing. AI clients may retain prior results and transmit them to a provider. Review captures for VINs and private data first. Never commit your personal configuration.
 
-A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Resources/sample.log`. The app sends only an approved snapshot. A tool call cannot select arbitrary files. Only grant file access via launch configuration. Use immutable copies since each restart reopens the selected path. Use the original response logs described in [technical notes](TECHNICAL.md). CSV recordings of simulated signals and exported summaries are different formats.
+Test logs live in the source repository only. The app sends only an approved snapshot. A tool call cannot select arbitrary files. Only grant file access via launch configuration. Use immutable copies since each restart reopens the selected path. Use the original response logs described in [technical notes](TECHNICAL.md). Channel CSV files and exported summaries are different formats.
 
 ## Suggested first request
 
@@ -88,13 +88,12 @@ A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Reso
 | extract_field | offset and field definition. Returns up to 500 time and value pairs. Always a hypothesis. |
 | compare_series | reference and observed arrays of 2 to 10,000 aligned measurements in the same units. Returns delta statistics. |
 | compare_states | off_1, on_1, off_2, on_2 as separate raw candump logs. At least three frames per ID and length per trial. Byte and bit numbering starts at zero. |
-| simulate_change | action of pump, service, lights, calibrate or clear. For calibrate include offsets_mm in FL, FR, RL, RR order. For clear include module 0 or 1. Each call creates and discards a separate synthetic model. |
 
 The helper can ask the app for review. Only the operator can start a bench scan. No tool installs a tune or modifies a vehicle. An AI client may draft a repair proposal from these results. Human verification is required. See [coverage and references](COVERAGE.md).
 
 ## Test a new field
 
-Use inspect_packets before assigning a meaning. The following extract_field arguments describe the standard RPM response in the bundled synthetic example in response mode. Set the field parameters according to the observed payload and a verified definition. Do not treat an unverified calculation as a service fact.
+Use inspect_packets before assigning a meaning. The following extract_field arguments describe the standard RPM response in [the synthetic test recording](tests/sample.log) in response mode. Set the field parameters according to the observed payload and a verified definition. Do not treat an unverified calculation as a service fact.
 
 ```json
 {"offset":0,"field":{"source":"can0 7E8","prefix":"410C","start_bit":16,"bits":16,"little_endian":false,"signed":false,"scale":0.25,"bias":0}}

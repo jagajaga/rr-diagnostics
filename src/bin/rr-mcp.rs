@@ -51,7 +51,6 @@ params!(Pair {
 });
 params!(Series{reference:Vec<f64>,observed:Vec<f64>});
 
-params!(Preview{action:String,module:Option<u32>,offsets_mm:Option<Vec<i32>>});
 params!(Page { offset: usize });
 #[derive(Clone)]
 struct Diagnostics {
@@ -415,30 +414,6 @@ impl Diagnostics {
             .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
             .unwrap();
         Ok(json!({"samples":n,"mean_delta":d.iter().sum::<f64>()/n as f64,"mean_absolute_error":d.iter().map(|v|v.abs()).sum::<f64>()/n as f64,"largest_deviation_index":peak.0,"signed_peak":peak.1}).to_string())
-    }
-
-    #[tool(
-        description = "Run an isolated 2008 TDV8 simulation only. Actions: pump, service, lights, calibrate (four offsets_mm), clear (module index 0 or 1). No saved state, coding or vehicle commands.",
-        annotations(read_only_hint = true)
-    )]
-    fn simulate_change(&self, Parameters(p): Parameters<Preview>) -> Result<String, String> {
-        let sim = Simulator::new("3.6 TDV8".into(), 2008);
-        if p.action == "clear" && p.module.is_none() {
-            return Err("Select a simulated module explicitly".into());
-        }
-        if !sim.apply(
-            p.action,
-            p.module.unwrap_or(0),
-            p.offsets_mm.unwrap_or_default(),
-            true,
-        ) {
-            return Err("Unsupported simulation or invalid values".into());
-        }
-        for _ in 0..10 {
-            sim.step();
-        }
-        let state = sim.snapshot();
-        Ok(json!({"simulation_only":true,"history":state.history,"reservoir_bar":state.values[4],"corner_offsets_mm":state.corners,"service_days":state.service,"lights":state.lights,"codes":state.modules.iter().map(|m|&m.codes).collect::<Vec<_>>()}).to_string())
     }
 }
 #[tool_handler]

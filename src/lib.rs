@@ -3,16 +3,16 @@ mod sdd;
 pub use sdd::*;
 mod mongoose;
 mod wire;
-pub use mongoose::{collect_usb, mongoose_bench};
 pub use mongoose::{VehicleCapture, jlr_capture, jlr_targets, survey_capture};
+pub use mongoose::{collect_usb, mongoose_bench};
 use nusb::MaybeFuture;
 pub use wire::{CandidateRoute, SurveyControl, survey_routes};
 mod advice;
 pub use advice::*;
 mod capture;
-mod model;
 pub use capture::*;
-pub use model::*;
+pub use mongoose::monitor_capture;
+pub use wire::MonitorControl;
 uniffi::setup_scaffolding!();
 
 /// Inventory only. No configuration selection, claims, resets or endpoint writes.
