@@ -23,7 +23,7 @@ public final class Persist {
         try {
             if (!client.list().getText().contains(NAME)) throw new AssertionError("Missing server");
             var list = client.tools(NAME).getText();
-            for (var tool : new String[]{"coverage", "request_session", "diagnose_session"})
+            for (var tool : new String[]{"coverage", "request_session", "diagnose_session", "module_evidence"})
                 if (!list.contains("- " + tool + ":")) throw new AssertionError(tool);
             var usb = client.call(NAME, "collect_usb", new JsonObject(
                 Map.of("wait_seconds", JsonElementKt.JsonPrimitive(1))), () -> false);
@@ -57,6 +57,11 @@ public final class Persist {
             var report = call(client, "diagnose_session", null);
             if (!report.contains("\"synthetic\":true") || !report.contains("\"uds_source_count\":4")
                     || !report.contains("\"network_evidence\"")) throw new AssertionError("Wrong report");
+            var page = client.call(NAME, "module_evidence", new JsonObject(Map.of(
+                "offset", JsonElementKt.JsonPrimitive(0), "source", JsonElementKt.JsonPrimitive("hs0 18DAF110"))), () -> false);
+            if (page.getError() || !page.getText().contains("P132B-22") || page.getText().contains("ms0 "))
+                throw new AssertionError("Wrong per-module results");
+            System.out.println("Claude Persist isolated PCM evidence passed");
             call(client, "request_session", "release");
             if (!call(client, "coverage", null).contains("\"operator_capture\":false"))
                 throw new AssertionError("Still attached");

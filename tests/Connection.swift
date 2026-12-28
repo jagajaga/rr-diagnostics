@@ -74,7 +74,9 @@ func testConnection() throws {
   print("Settings merge, remove, invalid settings and MCP checks passed")
 }
 
-@MainActor func testRelay(boardOnly: Bool = false, identifyOnly: Bool = false) throws {
+@MainActor func testRelay(
+  boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false
+) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
   let root = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
@@ -157,7 +159,7 @@ func testConnection() throws {
     let r = s.request!
     precondition(reply["code"] as? String == r.code && r.survey == (action == "survey"))
     precondition(r.board == (action == "board") && !s.busy && !s.adapterActive)
-    precondition(r.vinSearch == (action == "identify"))
+    precondition(r.vinSearch == (action == "identify") && r.inspection == (action == "inspection"))
     return r.id
   }
   _ = rpc(
@@ -180,6 +182,134 @@ func testConnection() throws {
     let until = Date().addingTimeInterval(5)
     while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     precondition(!s.busy)
+  }
+  if inspectionOnly {
+    let action = AdapterAction.inspection
+    let blocked: Session.SurveyRunner = { _, _, _, _ in fatalError("Unauthorized scan") }
+    precondition(action.replacesSession && action.scansModules && !action.selectable)
+    precondition(!AdapterAction.survey.detail.contains("19 04"))
+    let original = s.adapterReview(action, route: .hs11)
+    for term in [
+      "2008", "3.6 TDV8", "22 F1 90", "19 02 AF", "19 03", "19 04",
+      "F111 F191 F112 F113 F188 F124", "32", "64", "180", "No clearing", "Direct USB",
+    ] {
+      precondition(original.warning.contains(term))
+    }
+    for year: UInt16 in [2008, 2010] {
+      let warning = action.warning(.hs29, serial: true, year: year)
+      precondition(warning.contains("USB serial"))
+      for route in surveyRoutes(year: year) { precondition(warning.contains(route.requestId)) }
+    }
+    let diesel = s.profile
+    s.transportSerial = true
+    precondition(s.adapterReview(action, route: .hs11) != original)
+    s.transportSerial = false
+    s.choose(s.options.first { $0.year == 2008 && $0.engine != diesel.engine }!)
+    precondition(s.adapterReview(action, route: .hs11) != original)
+    s.choose(s.options.first { $0.year == 2006 }!)
+    s.runAdapter(action, route: .hs11, serial: false, runInspection: blocked, runSurvey: blocked)
+    precondition(!s.busy && !s.notice.isEmpty)
+    s.choose(diesel)
+    s.notice = ""
+    precondition(
+      inspectionCapture(
+        year: 2008, engine: diesel.engine, serial: true, confirmed: false, control: SurveyControl()
+      ).log.isEmpty)
+    let stop = SurveyControl()
+    stop.stop()
+    precondition(
+      inspectionCapture(
+        year: 2008, engine: diesel.engine, serial: false, confirmed: true, control: stop
+      ).log.isEmpty)
+
+    // Granting a previous recording cannot supply any part of a detailed scan.
+    s.adopt(analyze(log: fixture), rawMode: false, synthetic: true, sourceText: fixture)
+    let prior = ask("current")
+    let old = s.captureRevision
+    precondition(s.adapterReview(action, route: .hs11) != original)
+    s.share(prior, revision: old)
+    waitFor("ready")
+    _ = call("request_session", ["action": "release"])
+    waitFor("idle")
+    _ = call("request_session", ["action": "inspection", "address": 0x7E0], reject: true)
+    let fast = ask("survey")
+    s.runAdapter(action, route: .hs29, serial: false, requestID: fast,
+      runInspection: blocked, runSurvey: blocked)
+    precondition(!s.busy && !s.canShare)
+    s.decline(fast)
+    waitFor("closed")
+    let request = ask("inspection")
+    precondition(s.request?.scanAction == action && !s.canShare && s.requestedCapture == nil)
+    let review = ConnectionApproval(
+      id: request, code: s.request!.code, revision: old, scan: action, profile: s.title,
+      serial: true, detail: action.warning(.hs29, serial: true, year: s.profile.year))
+    precondition(review.currentScan(in: s, serial: true) == action)
+    precondition(review.currentScan(in: s, serial: false) == nil)
+    s.choose(s.options.first { $0.year == 2010 }!)
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.choose(diesel)
+    s.share(request, revision: old)
+    waitFor("waiting")
+    s.runAdapter(.survey, route: .hs29, serial: false, requestID: request,
+      runInspection: blocked, runSurvey: blocked)
+    precondition(!s.busy && !s.canShare)
+    s.runAdapter(action, route: .hs29, serial: false, requestID: request,
+      runInspection: { _, _, _, _ in VehicleCapture(note: "No replies", log: "") },
+      runSurvey: blocked)
+    finish()
+    waitFor("closed")
+    precondition(s.captureRevision == old && !s.canShare)
+
+    let archive = try String(contentsOfFile: "tests/fixtures/archive.log", encoding: .utf8)
+    let ids = ["F111", "F191", "F112", "F113", "F188", "F124"]
+    let frames = archive + ids.enumerated().map { i, id in
+      "(1.0\(i)) hs0 18DAF110#0762\(id)54455331\n"
+    }.joined()
+    let scan: Session.SurveyRunner = { year, engine, serial, _ in
+      precondition(year == 2008 && engine == "3.6 TDV8" && serial)
+      return VehicleCapture(note: "20 received frames", log: frames)
+    }
+    let cancel = ask("inspection")
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.runAdapter(action, route: .hs29, serial: true, requestID: cancel,
+      runInspection: scan, runSurvey: blocked)
+    precondition(s.runningRequest(cancel) && s.surveyAction == action && s.activeSurvey != nil)
+    s.decline(cancel)
+    precondition(s.stopping)
+    finish()
+    waitFor("closed")
+    precondition(s.capture?.scanOutcome?.operatorStop == true && !s.canShare)
+    let fresh = ask("inspection")
+    s.runAdapter(action, route: .hs29, serial: true, requestID: fresh,
+      runInspection: blocked, runSurvey: blocked)
+    precondition(!s.busy && s.unsavedLog != nil)
+    s.discardCapture()
+    s.notice = ""
+    s.runAdapter(action, route: .hs29, serial: true, requestID: fresh,
+      runInspection: scan, runSurvey: blocked)
+    finish()
+    precondition(s.canShare && s.page == .reader && s.captureRevision != old)
+    precondition(s.activeSurvey == nil && !s.adapterActive && !s.stopping)
+    precondition(s.capture?.scanOutcome?.operation == "inspection")
+    precondition(s.capture?.moduleParts.map(\.identifier) == ids)
+    precondition(s.capture?.freezeFrames.count == 2 && s.capture?.faults.count == 1)
+    precondition(s.capture?.snapshotCoverage.first?.verified == true)
+    precondition(s.diagnosticReport.contains("Snapshot coverage") && s.diagnosticReport.contains("F111"))
+    waitFor("waiting")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    s.share(fresh, revision: old)
+    waitFor("waiting")
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    let result = call("diagnose_session")
+    precondition((result["scan_outcome"] as? Object)?["operation"] as? String == "inspection")
+    precondition((result["app_session"] as? Object)?["action"] as? String == "inspection")
+    precondition(result["fault_count"] as? Int == 1 && result["freeze_frame_count"] as? Int == 2)
+    precondition((result["module_parts"] as? [Object])?.count == 6)
+    s.discardCapture()
+    waitFor("closed")
+    print("Detailed scan · Mac and MCP approval, cancellation, snapshots and parts passed")
+    return
   }
   if identifyOnly {
     let action = AdapterAction.identify

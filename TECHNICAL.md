@@ -154,6 +154,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Identify vehicle by VIN | Up to ten physical 22 F1 90 reads with ISO-TP flow control | First VIN candidate, no fault request |
 | Discover UDS responders | Fixed physical addresses, 22 F1 90 and conditional 19 02 AF with host ISO-TP flow control | VIN candidate and status-filtered fault records on the chosen bus |
 | Scan both CAN buses | Year-specific HS then MS candidates with per-target VIN and gated fault reads | One log and an adapter journal, including incomplete operations |
+| Detailed two-bus scan | Survey routes with 19 03, indexed 19 04, rechecks and six fixed 22 identifiers after matching VIN and valid fault list | [Per-source coverage](#detailed-two-bus-scan), raw replies, part numbers and journal |
 | Record SDD measurement | One candidate route, VIN check and a selected 22 read | Up to 30 replies and all eligible fields in that identifier |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
 | Scan OBD responses | Same channel and destination, 09 0A, 03, 07, 0A, 01 05, 01 0C, 01 0D | 7E8 and 7E9, flow control on 7E0 and 7E1 |
@@ -260,6 +261,20 @@ The reader checks the parking brake and powertrain destinations first. If neithe
 
 The scripted adapter tests cover both widths, VIN and engine mismatches, silence, refusals, power loss, cancellation and channel closure. A macOS pseudo-terminal also exercises all 20 earlier candidates through the native serial transport with a synthetic peer. For the independent response comparison, set `RR_D4_SESSION` to the external Discovery 4 JSON path when running `tests/mcp.py`. Only the 30 positive fault-read payloads are interpreted, with synthetic framing and timing. They contain 10 fault records and 23 empty replies. This checks decoding, without confirming a single L322 ECU. The [synthetic survey](tests/survey.log) covers two networks, two refusals and an explicit empty response. Set `RR_SURVEY_FIXTURE` to its absolute path for `./verify.sh`.
 
+### Detailed two-bus scan
+
+**Experimental, isolated bench only.** An operator selects this longer operation independently of the quick survey. It uses the same fixed routes and VIN checks above. Only a verified procedure with explicit approval could enable a write. This operation never clears faults, enters a programming session or changes configuration.
+
+1. For each matching module, read the status-filtered fault list. A silent or negative reply to the initial VIN or fault request ends that module’s pass. A malformed list stops the scan. Empty lists may still have indexed records outside mask AF.
+2. Read the [snapshot index](docs/snapshots.md) with 19 03. Silence or a negative response with code 11, 12 or 31 skips the stored records and rechecks on that source. Their contents remain unknown. Other refusals of the index stop the scan.
+3. Validate every key before reading any listed record. Read at most 32 per module and 64 overall. An index exceeding either limit stops the run before the first record of that group. Request only listed records with 19 04. Read the index and fault list again, including for an empty index. Both must match the opening replies byte for byte.
+4. Ask for the six fixed [part identifiers](docs/module-parts.md) in order, even after an unavailable initial index. Only a 7F 22 31 refusal permits the next part read. Silence, malformed data or another refusal stops the run. The part roles remain hypotheses.
+5. The driver checks power, cancellation, queued data and time before requests. The scheduling window is 180 seconds, with a 50,000-frame capture ceiling. A transfer in progress and cleanup can finish later. Save partial logs and the adapter journal. Do not treat a completed scan as proof of full equipment coverage.
+
+The `inspection` log header carries the same advisory missing-route and timeout counts as a quick survey. The reader checks one VIN, an opening parking brake or powertrain VIN reply, contiguous sources in route order and each module’s own evidence. A missed window elsewhere cannot supply or invalidate a reply on this source. Only a consistent group with both rechecks and the six part responses (including allowed refusals) gets a single copy of each repeated fault in the fault list. An incomplete session or uncertain cleanup prevents that consolidation. Both original packets remain available.
+
+The [scripted tests](src/wire/tests/inspection_tests.rs) cover the two addressing groups. On macOS, a pair of pseudo-terminals also exercises the native serial driver with three simulated matching modules and 17 VIN refusals. The [example recording](tests/fixtures/inspection.log) independently demonstrates two consistent groups and an unavailable index. No physical Mongoose or L322 response has been established by these checks.
+
 ## Hardware evidence needed
 
 1. Save USB inventory with the target cable absent and present, then its endpoint descriptors. Include the exact label and revision. Redact unrelated devices and serial numbers. SDD V168 alone cannot identify firmware.
@@ -271,7 +286,7 @@ No physical adapter, vehicle, workshop calibration or interactive desktop was te
 
 ## Local MCP connection
 
-The helper speaks stdio to the client. With `--app` it can send a fixed request kind and four random bytes to `~/.rr-diagnostics/v1.sock`. A measurement request appends seven bytes for the year, engine choice and index key. Both the helper and the app look up the option independently. No transport settings, CAN IDs or diagnostic bytes cross this socket in a request. The app creates that Unix socket only while the listener is enabled. It requires a private directory owned by the current account and takes an exclusive file lock. The code correlates requests within that account. It provides no cryptographic authentication. Trust other processes running under that account. There is no TCP listener.
+The helper speaks stdio to the client. A detailed scan uses request type I. Both ends restrict this grant to a tagged inspection log on the fixed CAN reply addresses of a single addressing group. Partial captures remain available after separate approval. With `--app` it can send a fixed request kind and four random bytes to `~/.rr-diagnostics/v1.sock`. A measurement request appends seven bytes for the year, engine choice and index key. Both the helper and the app look up the option independently. No transport settings, CAN IDs or diagnostic bytes cross this socket in a request. The app creates that Unix socket only while the listener is enabled. It requires a private directory owned by the current account and takes an exclusive file lock. The code correlates requests within that account. It provides no cryptographic authentication. Trust other processes running under that account. There is no TCP listener.
 
 One socket gets one request, a monotonic local ID and at most one approved result. Capture requests allow a UTF-8 log up to 8 MiB. The response carries raw and example flags and a big-endian size. No paths or client-provided text are accepted. A changed revision invalidates approval. The helper checks the connection and expiration before providing a snapshot to each tool. The operator can stop a scan or revoke a grant. When the app observes a disconnection it requests cancellation of the associated survey or measurement. A request in flight can finish.
 

@@ -9,7 +9,7 @@ use crate::VehicleCapture;
 use std::fmt::Write;
 use std::sync::Arc;
 
-const IDS: [u16; 6] = [0xf111, 0xf191, 0xf112, 0xf113, 0xf188, 0xf124];
+pub(crate) const IDS: [u16; 6] = [0xf111, 0xf191, 0xf112, 0xf113, 0xf188, 0xf124];
 pub(super) use super::targeted::plan_read;
 #[uniffi::export]
 pub fn module_review(log: String, source: String) -> String {
@@ -42,10 +42,20 @@ pub fn module_capture(
 impl<T: Pipe> Link<'_, T> {
     pub(super) fn read_parts(&mut self, r: Request, control: &SurveyControl) -> Result<(), String> {
         self.open_target(&r, control)?;
-        let bus = r.route.bus;
-        let module = r.route.module;
+        self.part_numbers(r.route, control, None)?;
+        self.inbox.rx = None;
+        self.remove_filter(r.route.bus.channel())
+    }
+
+    pub(super) fn part_numbers(
+        &mut self,
+        route: super::survey::Route,
+        control: &SurveyControl,
+        until: Option<std::time::Instant>,
+    ) -> Result<(), String> {
+        let module = route.module;
         for did in IDS {
-            let reply = self.target_reply(r.route, control, Read::Part(did))?;
+            let reply = self.target_reply(route, control, Read::Part(did), until)?;
             if let Some(data) = reply {
                 writeln!(
                     self.journal,
@@ -61,7 +71,6 @@ impl<T: Pipe> Link<'_, T> {
                 .unwrap();
             }
         }
-        self.inbox.rx = None;
-        self.remove_filter(bus.channel())
+        Ok(())
     }
 }

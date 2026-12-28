@@ -45,7 +45,7 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==22 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
+    assert len(tools)==23 and {x['name'] for x in tools if not x['annotations']['readOnlyHint']}=={'request_session','request_measurement'}
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
     assert not json.loads(call('coverage'))['configuration_summary']
     rejected('list_configuration', query='', offset=0)
@@ -460,6 +460,9 @@ with tempfile.TemporaryDirectory() as folder:
             result=json.loads(call('diagnose_session'))
             assert result['freeze_frame_count']==1 and result['channels_count_min_max']=={}
             assert result['fault_count']==1
+            selected=json.loads(call("module_evidence", offset=0, source="hs0 18DAF110", snapshot=0))["selected"]
+            assert selected["sdd_candidates"]==result["freeze_frames"][0].get("sdd_candidates",[])
+            assert selected["data_hex"]==result["freeze_frames"][0]["data_hex"]
             return result['freeze_frames'][0]
     frame = stored_summary(original,False)
     assert frame['code']=='P132B-22' and frame['record']==1 and frame['identifier_count']==2
@@ -565,7 +568,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V"}[action]
+        expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V", "inspection": b"I"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
         return peer
@@ -581,6 +584,80 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         initialize_board()
         rejected("request_session", action="board")
         wait_board("idle")
+
+    detailed = Path('tests/fixtures/inspection.log').read_bytes()
+    with launch_board_helper() as proc:
+        initialize_board()
+        listed = rpc("tools/list",{})["result"]["tools"]
+        assert len(listed)==23 and next(t for t in listed if t["name"]=="module_evidence")["annotations"]["readOnlyHint"]
+        rejected("request_session", action="inspection", command="clear")
+        rejected("request_session", action="inspection", source="hs0 18DAF110")
+        rejected("module_evidence", offset=0)
+        with ask_board("inspection") as peer:
+            rejected("request_session", action="survey")
+            rejected("module_evidence", offset=0)
+            reply_board(peer, detailed, 2)
+            assert wait_board("ready", capture=True)["action"]=="inspection"
+            report = json.loads(call("diagnose_session"))
+            assert report["scan_outcome"]["operation"]=="inspection"
+            assert report["fault_count"]==3 and report["module_part_count"]==15
+            def module(**params):
+                return json.loads(call("module_evidence", offset=0, **params))
+            overview = module()
+            assert overview["source_count"]==4 and overview["next_offset"] is None
+            assert overview["app_session"]["synthetic"] and not overview["incomplete_or_damaged"]
+            pcm = module(source="hs0 18DAF110", snapshot=0)
+            assert pcm["response"]["module_candidate"]=="PCM"
+            assert pcm["fault_count"]==1 and pcm["faults"][0]["code"]=="P132B-22"
+            assert pcm["part_count"]==5 and pcm["coverage"]["verified"]
+            assert pcm["snapshot_count"]==1 and pcm["selected"]["data_hex"]=="05040064"
+            assert module(source="ms0 18DAF180", snapshot=0)["selected"]["data_hex"]=="1234AB"
+            refused = module(source="hs0 18DAF12B")
+            assert not refused["coverage"]["verified"] and refused["snapshot_count"]==0
+            assert module(source="hs0 18DAF118")["response"]["last_record_count"] is None
+            for bad in [{"snapshot":0}, {"source":"7e8"}, {"source":"hs0 18DAF110","snapshot":1},
+                        {"execute":True}, {"source":"hs0 18DAF12B","snapshot":0}]:
+                rejected("module_evidence", offset=0, **bad)
+            release_board()
+            rejected("module_evidence", offset=0)
+        with ask_board("inspection") as peer:
+            reply_board(peer,detailed.replace(b'"incomplete":false', b'"incomplete":true'),0)
+            wait_board("ready", capture=True)
+            partial=module(source="hs0 18DAF110")
+            assert partial["incomplete_or_damaged"] and not partial["coverage"]["verified"]
+        wait_board("closed")
+        for flags,body in [(0,fixture.read_bytes()), (1,detailed),(3,detailed),
+                           (0,detailed.replace(b"inspection",b"survey")),
+                           (0,detailed.replace(b"ms0 18DAF180",b"ms0 7E8"))]:
+            with ask_board("inspection") as peer:
+                reply_board(peer,body,flags)
+                wait_board("closed")
+    print("Detailed scan permissions, module evidence, refusals and release passed")
+
+    # Exceed every summary cap, then retrieve the last response in each category.
+    long_log = directory / "many.log"
+    rows = ["(0) hs0 18DAF110#075902AF132B2209"] * 103 + ["(1) hs0 18DAF110#0762F11154313031"] * 101
+    for i in range(35):
+        rows += ["(2) hs0 18DAF110#100B5904132B2209",f"(2) hs0 18DAF110#21{i:02X}010504{i:02X}"]
+    long_log.write_text("\n".join(rows))
+    for mode in ["--capture","--raw"]:
+        with subprocess.Popen([helper, mode, str(long_log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            initialize_board()
+            if mode=="--raw":
+                rejected("module_evidence",offset=0)
+                continue
+            offset=0
+            counts=[0,0,0]
+            while offset is not None:
+                page=json.loads(call("module_evidence",source="hs0 18DAF110",offset=offset))
+                for i,key in enumerate(["faults","parts","snapshots"]):
+                    assert len(page[key])<=10
+                    counts[i]+=len(page[key])
+                assert page["next_offset"] in [offset+10,None]
+                offset=page["next_offset"]
+            assert counts==[103,101,35]
+            assert module(source="hs0 18DAF110",snapshot=34)["selected"]["data_hex"]=="050422"
+    print("Module evidence reached all faults, parts and snapshots beyond the summary caps")
 
     search = Path('tests/fixtures/identify.log')
     evidence = search.read_bytes()
@@ -660,7 +737,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify"]:
+        for action in ["current", "survey", "identify", "inspection"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

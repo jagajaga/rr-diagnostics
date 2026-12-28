@@ -2,8 +2,12 @@
 //! See TECHNICAL.md for the source intersection and omissions for each group.
 use super::jlr::{Read, Target};
 use super::{Bus, Link, Pipe};
-use std::fmt::Write;
+use crate::capture::archive::MAX_INSPECTION_RECORDS;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::{
+    fmt::Write,
+    time::{Duration, Instant},
+};
 
 #[derive(Default, uniffi::Object)]
 pub struct SurveyControl {
@@ -148,7 +152,10 @@ impl<T: Pipe> Link<'_, T> {
         year: u16,
         engine: &str,
         control: &SurveyControl,
+        inspection: bool,
     ) -> Result<(), String> {
+        let until = inspection.then(|| Instant::now() + Duration::from_secs(180));
+        let mut remaining = MAX_INSPECTION_RECORDS;
         let routes = plan(year);
         if routes.is_empty() {
             return Err("No CAN survey for this model year".into());
@@ -164,9 +171,15 @@ impl<T: Pipe> Link<'_, T> {
             routes.len()
         )
         .unwrap();
+        if inspection {
+            writeln!(self.journal, "Detailed inspection · up to {MAX_INSPECTION_RECORDS} snapshots in total · six part identifiers per eligible module").unwrap();
+        }
         for (i, &route) in routes.iter().enumerate() {
             control.check()?;
 
+            if until.is_some_and(|end| Instant::now() >= end) {
+                return Err("Inspection time limit reached".into());
+            }
             let Route {
                 bus,
                 target,
@@ -202,7 +215,12 @@ impl<T: Pipe> Link<'_, T> {
             self.add_filter(bus.channel(), &bus.filter(Some(target)))?;
             self.inbox.rx = Some(target.1);
             control.check()?;
-            if let Some(data) = self.read_module(bus, target, Read::Vin)? {
+            let vin_response = if inspection {
+                self.checked_query(route, control, Read::Vin, until)?
+            } else {
+                self.read_module(bus, target, Read::Vin)?
+            };
+            if let Some(data) = vin_response {
                 let vin = std::str::from_utf8(&data[3..]).map_err(|_| "Invalid VIN bytes")?;
                 let profile = crate::identify(vin.into())
                     .filter(|p| {
@@ -222,17 +240,35 @@ impl<T: Pipe> Link<'_, T> {
                 matched += 1;
                 writeln!(self.journal, "VIN match · {year} {}", profile.engine).unwrap();
                 control.check()?;
-                self.power()?;
-                control.check()?;
-                if let Some(data) = self.read_module(bus, target, Read::Faults)? {
+                let fault_response = if inspection {
+                    self.checked_query(route, control, Read::Faults, until)?
+                } else {
+                    self.power()?;
+                    control.check()?;
+                    self.read_module(bus, target, Read::Faults)?
+                };
+                if let Some(data) = fault_response {
                     answered += 1;
                     records += (data.len() - 3) / 4;
+                    if inspection {
+                        remaining -=
+                            self.collect_indexed(route, control, &data, until, remaining)?;
+                        self.part_numbers(route, control, until)?;
+                    }
+                } else if inspection {
+                    writeln!(
+                        self.journal,
+                        "Fault list unavailable · snapshots and part numbers skipped"
+                    )
+                    .unwrap();
                 }
             } else {
                 writeln!(self.journal, "No verified VIN here · skipped fault request").unwrap();
             }
             self.inbox.rx = None;
-            self.remove_filter(bus.channel())?;
+            self.remove_filter(bus.channel())
+                .map_err(|e| format!("Filter removal failed. Cleanup uncertain · {e}"))?;
+            control.check()?;
         }
         writeln!(self.journal,"\n{} candidates · {matched} VIN matches · {answered} fault replies · {records} records under mask AF. Other responses unknown.",routes.len()).unwrap();
         Ok(())

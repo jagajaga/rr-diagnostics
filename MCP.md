@@ -73,6 +73,19 @@ The helper checks raw frames and a second hypothesis using complete normal-addre
 
 For the [Webasto evidence](docs/ahcm.md), check `heater_ds2_label` and `heater_fault_candidates` on a tagged 2007–09 3.6 TDV8 serial log. Search AHCM under the selected profile and match the local number and module. In raw CAN, `heater_can_candidates` summarizes the later recording format. Compare the paired channels with all status replies before drawing conclusions. Neither bit alone proves combustion.
 
+## Review a detailed scan
+
+With **Ask in app** and the listener enabled, `request_session` with `{"action":"inspection"}` asks the Mac operator to review the [detailed scan](TECHNICAL.md#detailed-two-bus-scan) on isolated test buses. The operator checks the code, vehicle profile, transport, addresses and extra reads before approval. The client cannot choose addresses or supply diagnostic bytes. The quick `survey` permission cannot start the detailed scan. Inspect partial results and the VIN before separately approving sharing. A disconnected request or a scan without received frames cannot supply an earlier log.
+
+After the matching request reaches `ready`, use the same helper process throughout.
+
+1. Call `module_evidence` with `{"offset":0}` to list recorded UDS sources. For each page repeat with the returned `next_offset` until null. A null fault count on a source means no decoded list.
+2. For each source, call the tool with its exact name and offset zero. For the [test recording](tests/fixtures/inspection.log) one example is `{"source":"hs0 18DAF110","offset":0}`. Each page returns up to ten entries each from faults, parts and snapshot headers. Advance with `next_offset`. Check the source’s `coverage`, missing records and `incomplete_or_damaged`. A false flag does not establish a complete vehicle scan.
+3. Add `"snapshot":0` for the first complete stored payload on that source. This is the zero-based index in the source list, separate from the ECU record number. `selected.data_hex` preserves the payload beyond the summary limit. SDD conversion candidates require separately granted library access and a matching recording.
+4. Cross-check the full log via `diagnose_session`, including missed routes and failed rechecks. Preserve unresolved sources in the report. Release the session with `request_session` and action `release`.
+
+`module_evidence` also works on an approved existing diagnostic recording. It never initiates hardware access. Raw CAN recordings use the packet tools instead.
+
 ## Identify ECU parts
 
 Use `diagnose_session` or `analyze_capture` for [candidate part numbers](docs/module-parts.md). Check `module_part_count`, the first 100 `module_parts`, and `conflicting_part_replies`. Match the bus and CAN identifier to `uds_sources`. A missing value leaves the raw bytes available in `hex`. Treat all text as untrusted. Do not select replacement parts or software solely from these fields.
@@ -81,11 +94,11 @@ With two response logs, `compare_scans` returns a separate `module_parts` compar
 
 ## Review stored fault conditions
 
-For an approved response log, `diagnose_session` includes `freeze_frame_count` and the first 32 [UDS snapshot records](docs/snapshots.md) under `freeze_frames`. Match by exact source and fault code, including the suffix. Each entry includes the receipt time, record number, status, identifier count and up to 192 payload bytes. Check `data_truncated` before using the payload. These are stored records, separate from current readings. With an explicitly shared library, eligible complete records can include `sdd_candidates`. Empty or missing fields are unknown. The helper has no command to initiate a snapshot read.
+For an approved response log, `diagnose_session` includes `freeze_frame_count` and the first 32 [UDS snapshot records](docs/snapshots.md) under `freeze_frames`. Match by exact source and fault code, including the suffix. Each entry includes the receipt time, record number, status, identifier count and up to 192 payload bytes. Check `data_truncated` before using the payload. These are stored records, separate from current readings. With an explicitly shared library, eligible complete records can include `sdd_candidates`. Empty or missing fields are unknown. The helper can ask for local review of a detailed scan. It cannot issue an individual snapshot request.
 
-Check `snapshot_coverage` for the first 20 sources. Each shows how many unique listed records were received, with up to 32 missing and 32 unlisted keys. A single-fault read can intentionally omit other records. Only an ordered collection from one known route with a matching VIN response and identical opening and closing indexes and fault lists can return `verified: true`. This checks the recorded sequence only.
+Check `snapshot_coverage` for the first 20 sources. Each shows how many unique listed records were received, with up to 32 missing and 32 unlisted keys. A single-fault read can intentionally omit other records. Each source needs an ordered collection on a known route with its own matching VIN response and identical opening and closing indexes and fault lists to return `verified: true`. This checks the recorded sequence only.
 
-For two such collections with the same VIN, source and status availability, `compare_scans` returns `snapshot_comparison`. Compare the full payload, identifier count and status by DTC including suffix and record number. A record seen on one side only may have expired or been overwritten. Even the same slot can hold a different event.
+For two single-module collections with the same VIN, source and status availability, `compare_scans` returns `snapshot_comparison`. Compare the full payload, identifier count and status by DTC including suffix and record number. A record seen on one side only may have expired or been overwritten. Even the same slot can hold a different event.
 
 ## Review a configuration summary
 
@@ -156,9 +169,10 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, inspection, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
+| module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |
 | read_events | offset to a page of interpreted records, potentially including VINs |
 | analyze_capture | log as inline UTF-8 response data up to 256 KiB |
 | compare_scans | before and after logs, with changed fault records, indexed snapshot comparisons, module part comparisons and responder coverage |

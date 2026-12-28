@@ -10,7 +10,7 @@ use crate::{
     VehicleCapture,
     capture::archive::{MAX_RECORDS, index, record_key, valid_faults},
 };
-use std::{fmt::Write, sync::Arc};
+use std::{fmt::Write, sync::Arc, time::Instant};
 
 #[uniffi::export]
 pub fn archive_review(log: String, source: String) -> String {
@@ -47,16 +47,51 @@ impl<T: Pipe> Link<'_, T> {
     ) -> Result<(), String> {
         self.open_target(&r, control)?;
         let route = r.route;
-        let mut read = |kind| {
-            self.target_reply(route, control, kind)?
-                .ok_or_else(|| String::from("Missing archive response"))
-        };
-        let faults = read(Read::Faults)?;
-        if !valid_faults(&faults) {
+        let faults = self
+            .target_reply(route, control, Read::Faults, None)?
+            .ok_or("Missing fault list")?;
+        self.collect_indexed(route, control, &faults, None, MAX_RECORDS)?;
+        self.inbox.rx = None;
+        self.remove_filter(route.bus.channel())
+    }
+
+    // Only the detailed scan may move on from an unavailable initial index.
+    // Once the index is received both byte-for-byte rechecks are mandatory.
+    pub(super) fn collect_indexed(
+        &mut self,
+        route: super::survey::Route,
+        control: &SurveyControl,
+        faults: &[u8],
+        inspection_deadline: Option<Instant>,
+        remaining: usize,
+    ) -> Result<usize, String> {
+        if !valid_faults(faults) {
             return Err("Ambiguous fault list".into());
         }
-        let first = read(Read::SnapshotIndex)?;
+        let Some(first) =
+            self.checked_query(route, control, Read::SnapshotIndex, inspection_deadline)?
+        else {
+            if inspection_deadline.is_some()
+                && matches!(self.inbox.last_negative, None | Some(0x11 | 0x12 | 0x31))
+            {
+                writeln!(
+                    self.journal,
+                    "{} · snapshot index unavailable · stored records unknown",
+                    route.module
+                )
+                .unwrap();
+                return Ok(0);
+            }
+            return Err("Missing or refused snapshot index".into());
+        };
         let keys = index(&first)?;
+        if keys.len() > remaining {
+            return Err("Snapshot index exceeds remaining inspection budget".into());
+        }
+        let mut read = |kind| {
+            self.target_reply(route, control, kind, inspection_deadline)?
+                .ok_or_else(|| String::from("Missing archive response"))
+        };
         for &[a, b, c, n] in &keys {
             let reply = read(Read::Snapshot([a, b, c], n))?;
             if record_key(&reply) != Some([a, b, c, n]) {
@@ -76,7 +111,6 @@ impl<T: Pipe> Link<'_, T> {
             keys.len()
         )
         .unwrap();
-        self.inbox.rx = None;
-        self.remove_filter(route.bus.channel())
+        Ok(keys.len())
     }
 }

@@ -77,6 +77,7 @@ pub struct RelayRequest {
     pub survey: bool,
     pub board: bool,
     pub vin_search: bool,
+    pub inspection: bool,
     pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
 }
@@ -114,7 +115,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' | b'B' | b'V' => None,
+                b'C' | b'S' | b'B' | b'V' | b'I' => None,
                 b'M' => match RelayMeasurement::decode(&self.header[5..]) {
                     Some(m) => Some(m),
                     None => return false,
@@ -131,6 +132,7 @@ impl Peer {
                 survey: self.header[0] == b'S',
                 board: self.header[0] == b'B',
                 vin_search: self.header[0] == b'V',
+                inspection: self.header[0] == b'I',
                 shared: false,
             });
             self.deadline = Instant::now() + REQUEST;
@@ -269,6 +271,12 @@ impl AppRelay {
         if request.id != id || request.shared || request.board != (flags == BOARD_REPLY) {
             return false;
         }
+        if request.inspection
+            && (flags & 1 != 0
+                || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::inspection_log))
+        {
+            return false;
+        }
         if request.vin_search
             && (flags & 1 != 0
                 || bytes.len() > 65536
@@ -339,6 +347,7 @@ mod tests {
             &b"C1234"[..],
             b"S1234",
             b"V1234",
+            b"I1234",
             b"M1234\x07\xd8\0\0\0\x01\x07",
         ] {
             let mut socket = open(header);
@@ -347,6 +356,27 @@ mod tests {
             relay.dismiss(other.id);
             assert_eq!(socket.read(&mut [0]).unwrap(), 0);
         }
+        let mut scan = open(b"I1234");
+        let req = relay.poll().unwrap();
+        assert!(req.inspection && !req.survey && !req.vin_search && !req.board);
+        let detailed = include_str!("../tests/fixtures/inspection.log");
+        assert!(!relay.share(req.id, false, false, false, detailed.into()));
+        assert!(!relay.share(req.id, true, true, false, detailed.into()));
+        for invalid in [
+            detailed.replace("inspection", "survey"),
+            detailed.replace("ms0", "can0"),
+            format!("{detailed}(9.0) hs0 7E8#0100\n"),
+            detailed.lines().next().unwrap().into(),
+        ] {
+            assert!(!relay.share(req.id, true, false, false, invalid));
+        }
+        assert!(relay.share(req.id, true, false, false, detailed.into()));
+        assert!(!relay.share(req.id, true, false, false, detailed.into()));
+        let mut result = vec![0; detailed.len() + 5];
+        scan.read_exact(&mut result).unwrap();
+        assert_eq!(result[0], 0);
+        assert_eq!(&result[5..], detailed.as_bytes());
+        relay.dismiss(req.id);
         let mut vin = open(b"V1234");
         let req = relay.poll().unwrap();
         assert!(req.vin_search && !req.survey && !req.board);

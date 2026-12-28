@@ -40,6 +40,8 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
     let board = kind == b'B';
     let valid = if board {
         header[0] == BOARD_REPLY && size == BOARD_BYTES
+    } else if kind == b'I' {
+        matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
     } else if kind == b'V' {
         matches!(header[0], 0 | 2) && (1..=65536).contains(&size)
     } else {
@@ -62,6 +64,9 @@ fn receive(mut socket: UnixStream, kind: u8, expires: Instant) -> io::Result<Out
         )
     } else {
         let log = String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid encoding"))?;
+        if kind == b'I' && !crate::capture::inspection_log(&log) {
+            return Err(io::Error::other("Expected detailed scan log"));
+        }
         let data = inspect_log(log, header[0] & 1 != 0);
         if kind == b'V'
             && data
@@ -177,12 +182,17 @@ impl AppClient {
             "current" => b'C',
             "identify" => b'V',
             "survey" => b'S',
+            "inspection" => b'I',
             "board" => b'B',
             "release" => {
                 *current = None;
                 return Ok(json!({"state":"idle"}).to_string());
             }
-            _ => return Err("Expected current, identify, survey, board or release".into()),
+            _ => {
+                return Err(
+                    "Expected current, identify, survey, inspection, board or release".into(),
+                );
+            }
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"

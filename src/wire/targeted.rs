@@ -5,7 +5,7 @@ use super::{
     survey::{Route, plan},
 };
 use crate::{VehicleCapture, analyze, identify};
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 const INVALID: &str =
     "Select a clean diagnostic recording with one matching VIN reply from the module.";
 pub(crate) struct Request {
@@ -86,11 +86,12 @@ pub(super) fn run(
     result
 }
 impl<T: Pipe> Link<'_, T> {
-    pub(super) fn target_reply(
+    pub(super) fn checked_query(
         &mut self,
         route: Route,
         control: &SurveyControl,
         read: Read,
+        until: Option<Instant>,
     ) -> Result<Option<Vec<u8>>, String> {
         control.check()?;
         self.power()?;
@@ -98,9 +99,23 @@ impl<T: Pipe> Link<'_, T> {
         if !self.rx.is_empty() || !self.inbox.frames.is_empty() {
             return Err("Unexpected data before module request".into());
         }
+        if until.is_some_and(|end| Instant::now() >= end) {
+            return Err("Inspection time limit reached".into());
+        }
         let reply = self.read_module(route.bus, route.target, read)?;
         self.quiet_after_read()?;
         control.check()?;
+        Ok(reply)
+    }
+
+    pub(super) fn target_reply(
+        &mut self,
+        route: Route,
+        control: &SurveyControl,
+        read: Read,
+        until: Option<Instant>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let reply = self.checked_query(route, control, read, until)?;
         if reply.is_none()
             && !(matches!(read, Read::Part(_)) && self.inbox.last_negative == Some(0x31))
         {
@@ -120,7 +135,7 @@ impl<T: Pipe> Link<'_, T> {
         self.add_filter(bus.channel(), &bus.filter(Some(target)))?;
         self.inbox.rx = Some(target.1);
         let id = self
-            .target_reply(r.route, control, Read::Vin)?
+            .target_reply(r.route, control, Read::Vin, None)?
             .ok_or("Missing module VIN")?;
         if &id[3..] != r.vin.as_bytes() {
             return Err("VIN differs from the selected scan. Further reads withheld.".into());

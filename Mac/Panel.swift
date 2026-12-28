@@ -42,7 +42,7 @@ struct Trace: View {
 }
 struct Desk: View {
   @ObservedObject var s: Session
-  @State private var adapterConfirmation = false
+  @State private var adapterConfirmation: AdapterReview?
   @State private var discardConfirmation = false
   @State var action = AdapterAction.bench
   @State var route = CanRoute.hs29
@@ -455,7 +455,7 @@ struct Desk: View {
   }
   var adapter: some View {
     let review = s.serialReview(action)
-    let targets = action == .survey ? surveyRoutes(year: s.profile.year) : []
+    let targets = action.scansModules ? surveyRoutes(year: s.profile.year) : []
     return VStack(alignment: .leading, spacing: 16) {
       HStack {
         Button("Scan USB") { s.scan() }
@@ -480,28 +480,26 @@ struct Desk: View {
               Text("USB serial").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(width: 198)
           }
-          Button("Review and run…") { adapterConfirmation = true }
+          Button("Review and run…") { adapterConfirmation = s.adapterReview(action, route: route) }
             .disabled(
               (action.replacesSession && s.unsavedLog != nil)
-                || (action == .survey && targets.isEmpty) || (action.usesDS2 && review == nil))
+                || (action.scansModules && targets.isEmpty) || (action.usesDS2 && review == nil))
           if s.adapterActive { ProgressView().controlSize(.small) }
         }.disabled(s.busy)
-          .alert(action.label + "?", isPresented: $adapterConfirmation) {
-            Button("Cancel", role: .cancel) {}
-            Button(
-              action == .timeline
-                ? "Choose folder…"
-                : action.replacesSession ? "Run on test bus" : "Vehicle disconnected · Run"
-            ) {
-              s.runAdapter(action, route: route, serial: action != .bench && s.transportSerial)
-            }
-          } message: {
-            Text(
-              (action == .timeline
-                ? String(s.timelineSeconds) + " seconds · "
-                : action == .survey ? s.profile.engine + " · " : "")
-                + action.warning(route, serial: s.transportSerial, year: s.profile.year)
-                + (review.map { "\n\n" + $0 } ?? ""))
+          .alert(item: $adapterConfirmation) { approved in
+            let button = approved.action == .timeline
+              ? "Choose folder…"
+              : approved.action.replacesSession ? "Run on test bus" : "Vehicle disconnected · Run"
+            return Alert(
+              title: Text(approved.action.label + "?"),
+              message: Text(approved.warning),
+              primaryButton: .default(Text(button)) {
+                guard approved == s.adapterReview(action, route: route) else {
+                  s.notice = "The setup changed. Review the operation again."
+                  return
+                }
+                s.runAdapter(approved.action, route: approved.route, serial: approved.serial)
+              }, secondaryButton: .cancel())
           }
         if action.selectable {
           Picker("Network", selection: $route) {
@@ -553,7 +551,7 @@ struct Desk: View {
           }
           Text("Isolated bench only · HS on 6/14 and MS on 3/11 · Logs can contain the VIN.")
             .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
-        } else if action == .survey {
+        } else if action.scansModules {
           if targets.isEmpty {
             Text("Two-bus scan available for 2007–12 only.").foregroundStyle(amber)
           } else {

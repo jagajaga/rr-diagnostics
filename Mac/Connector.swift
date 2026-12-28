@@ -170,7 +170,7 @@ struct Connection {
   }
 }
 
-private struct Approval: Identifiable {
+struct ConnectionApproval: Identifiable {
   let id: UInt64
   let code: String
   let revision: UUID
@@ -179,6 +179,15 @@ private struct Approval: Identifiable {
   let serial: Bool
   let detail: String
   var measurement: MeasurementReview? = nil
+
+  @MainActor func currentScan(in session: Session, serial selectedSerial: Bool) -> AdapterAction? {
+    guard let scan, measurement == nil, let r = session.request, !r.shared,
+      r.id == id, r.code == code, r.scanAction == scan, session.requestedCapture == nil,
+      session.unsavedLog == nil, profile == session.title, revision == session.captureRevision,
+      serial == selectedSerial
+    else { return nil }
+    return scan
+  }
 }
 
 private struct BoardRequest: View {
@@ -214,7 +223,7 @@ private struct BoardRequest: View {
 
 private struct AppRequests: View {
   @ObservedObject var s: Session
-  @State private var approval: Approval?
+  @State private var approval: ConnectionApproval?
   @State private var serial = false
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -230,16 +239,13 @@ private struct AppRequests: View {
           Text(r.code).tagText(r.shared ? mint : amber)
           if r.board {
             Text(r.shared ? "Board result shared" : "Check adapter firmware").bold()
-          } else if r.vinSearch && !r.shared && !s.canShare {
-            Text("Identify vehicle by VIN").bold()
+          } else if let action = r.scanAction, !r.shared && !s.canShare {
+            Text(action == .survey ? "New two-bus scan" : action.label).bold()
           } else {
             Text(
               r.shared
                 ? "Snapshot shared"
-                : s.canShare
-                  ? "Share a snapshot"
-                  : r.measurement != nil
-                    ? "New SDD recording" : r.survey ? "New two-bus scan" : "Share a snapshot"
+                : r.measurement != nil && !s.canShare ? "New SDD recording" : "Share a snapshot"
             ).bold()
           }
           Spacer()
@@ -261,7 +267,7 @@ private struct AppRequests: View {
             Spacer()
             Button("Inspect") { s.page = .reader }
             Button("Share snapshot…") {
-              approval = Approval(
+              approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
                 serial: serial,
                 detail: "Share the full log for " + s.fileName
@@ -288,7 +294,7 @@ private struct AppRequests: View {
               }.labelsHidden().pickerStyle(.segmented).frame(width: 210)
               Spacer()
               Button("Review recording…") {
-                approval = Approval(
+                approval = ConnectionApproval(
                   id: r.id, code: r.code, revision: s.captureRevision, scan: nil,
                   profile: s.title, serial: review.serial,
                   detail: review.warning + "\nSharing requires a second approval.",
@@ -305,7 +311,7 @@ private struct AppRequests: View {
               "Request for \(m.year) · \(m.engine) is unavailable. Check the selected profile, VIN, library and adapter activity."
             ).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
           }
-        } else if !r.survey && !r.vinSearch {
+        } else if r.scanAction == nil {
           Text("No capture was open. Decline, open a session and request it again.")
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
@@ -318,10 +324,9 @@ private struct AppRequests: View {
           }
         } else if s.unsavedLog != nil {
           Button("Save or discard the current log in Session…") { s.page = .reader }
-        } else if r.survey && surveyRoutes(year: s.profile.year).isEmpty {
+        } else if r.scanAction?.scansModules == true && surveyRoutes(year: s.profile.year).isEmpty {
           Text("No scan for this model year.").foregroundStyle(amber)
-        } else {
-          let action: AdapterAction = r.vinSearch ? .identify : .survey
+        } else if let action = r.scanAction {
           HStack {
             Text(r.vinSearch ? "VIN only · HS and MS" : s.title)
             Picker("Transport", selection: $serial) {
@@ -330,12 +335,15 @@ private struct AppRequests: View {
             }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218)
             Spacer()
             Button(r.vinSearch ? "Review VIN search…" : "Review scan…") {
-              approval = Approval(
+              approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: action, profile: s.title,
                 serial: serial,
                 detail: (r.vinSearch ? "" : s.title + " · ")
                   + action.warning(.hs29, serial: serial, year: s.profile.year))
             }.disabled(s.busy)
+          }
+          if action == .inspection {
+            Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text("Isolated test buses only. Compare the code. Results need a second approval.")
             .foregroundStyle(amber)
@@ -353,6 +361,7 @@ private struct AppRequests: View {
           (a.measurement != nil
             ? "Record on test bus · "
             : a.scan == .identify ? "Find VIN on test buses · "
+            : a.scan == .inspection ? "Detailed scan · "
             : a.scan != nil ? "Start test scan · " : "Share snapshot · ")
             + a.code + "?"),
         message: Text(a.detail),
@@ -363,9 +372,11 @@ private struct AppRequests: View {
           if let checked = a.measurement {
             s.runAdapter(
               .monitor, route: .hs11, serial: checked.serial, requestID: a.id, measurement: checked)
-          } else if let action = a.scan {
-            guard a.profile == s.title, a.revision == s.captureRevision, a.serial == serial,
-              s.request?.code == a.code else { return }
+          } else if a.scan != nil {
+            guard let action = a.currentScan(in: s, serial: serial) else {
+              s.notice = "The setup or request changed. Review the scan again."
+              return
+            }
             s.runAdapter(action, route: .hs29, serial: a.serial, requestID: a.id)
           } else {
             s.share(a.id, revision: a.revision)

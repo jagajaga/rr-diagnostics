@@ -10,6 +10,7 @@ mod archive;
 mod targeted;
 pub use archive::{archive_capture, archive_review};
 mod parts;
+pub(crate) use parts::IDS as PART_IDS;
 pub use parts::{module_capture, module_review};
 mod snapshot;
 mod survey;
@@ -51,6 +52,7 @@ pub(crate) enum Mode {
     Archive(targeted::Request, std::sync::Arc<SurveyControl>),
     Parts(targeted::Request, std::sync::Arc<SurveyControl>),
     Snapshot(snapshot::Request, std::sync::Arc<SurveyControl>),
+    Inspection(u16, String, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
     Scan,
@@ -308,7 +310,10 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Parts(request, control) => self.read_parts(request, &control)?,
             Mode::Snapshot(request, control) => self.snapshot(request, &control)?,
             Mode::VinSearch(control) => self.find_vehicle(&control)?,
-            Mode::Survey(year, engine, control) => self.survey(year, &engine, &control)?,
+            Mode::Survey(year, engine, control) => self.survey(year, &engine, &control, false)?,
+            Mode::Inspection(year, engine, control) => {
+                self.survey(year, &engine, &control, true)?
+            }
             Mode::Identify | Mode::CheckPin8 => unreachable!(),
             Mode::Parking(reference) => self.parking(reference)?,
             Mode::Heater(reference, control) => self.heater(reference, &control)?,
@@ -518,6 +523,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 #[cfg(test)]
 mod tests {
     mod heater_tests;
+    mod inspection_tests;
     mod measurement_tests;
     mod parts_tests;
     mod pin8_tests;

@@ -4,6 +4,7 @@ use super::{Analysis, Packet, dtc};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const MAX_RECORDS: usize = 32;
+pub(crate) const MAX_INSPECTION_RECORDS: usize = 64;
 pub(crate) type Key = [u8; 4];
 
 #[derive(uniffi::Record, Debug, serde::Serialize)]
@@ -64,13 +65,69 @@ pub(crate) fn record_key(bytes: &[u8]) -> Option<Key> {
     }
 }
 
-fn sequence(packets: &[&Packet], keys: &[Key]) -> Result<usize, &'static str> {
+// Grouping by source must never stitch two passes through an ECU into one.
+// Silence at other addresses is allowed. Only observed groups advance the cursor.
+fn inspection_order(a: &Analysis) -> Result<(), &'static str> {
+    let [vin] = a.vins.as_slice() else {
+        return Err("Need one matching VIN across the inspection");
+    };
+    let year = crate::identify(vin.clone())
+        .ok_or("Unknown inspection VIN")?
+        .year;
+    let routes = crate::survey_routes(year);
+    let mut remaining = routes.iter().enumerate();
+    let mut anchored = false;
+    let mut listed = 0;
+    for group in a.packets.chunk_by(|x, y| x.source == y.source) {
+        let (step, _) = remaining
+            .find(|(_, r)| r.source == group[0].source)
+            .ok_or("Unknown, repeated or out-of-order inspection route")?;
+        if step < 2
+            && group
+                .iter()
+                .any(|p| p.bytes.strip_prefix(&[0x62, 0xf1, 0x90]) == Some(vin.as_bytes()))
+        {
+            anchored = true;
+        }
+        if let Some(first) = group.iter().find(|p| p.bytes.starts_with(&[0x59, 3])) {
+            listed += (first.bytes.len() - 2) / 4;
+        }
+    }
+    if !anchored {
+        return Err("Missing opening VIN on the parking brake or powertrain route");
+    }
+    if listed > MAX_INSPECTION_RECORDS || a.freeze_frames.len() > MAX_INSPECTION_RECORDS {
+        return Err("Inspection exceeds 64 snapshot records");
+    }
+    Ok(())
+}
+
+fn sequence(packets: &[&Packet], keys: &[Key], inspection: bool) -> Result<usize, &'static str> {
     let mut positive = vec![];
     let mut pending = false;
+    let mut parts = crate::wire::PART_IDS.into_iter();
     for p in packets {
-        let expected = if positive.is_empty() { 0x22 } else { 0x19 };
+        // Inspections follow the five fixed replies and indexed records with
+        // six part reads. A refusal here cannot stand in for a snapshot.
+        let part = inspection && positive.len() == keys.len() + 5;
+        let expected = if positive.is_empty() || part {
+            0x22
+        } else {
+            0x19
+        };
         if p.bytes == [0x7f, expected, 0x78] {
             pending = true;
+            continue;
+        }
+        if part {
+            let id = parts.next().ok_or("Unexpected reply after part reads")?;
+            match p.bytes.as_slice() {
+                [0x7f, 0x22, 0x31] => {}
+                [0x62, hi, lo, data @ ..]
+                    if u16::from_be_bytes([*hi, *lo]) == id && (1..=64).contains(&data.len()) => {}
+                _ => return Err("Unexpected part reply or identifier order"),
+            }
+            pending = false;
             continue;
         }
         if p.bytes.first() == Some(&0x7f) {
@@ -108,6 +165,9 @@ fn sequence(packets: &[&Packet], keys: &[Key]) -> Result<usize, &'static str> {
     if checks[1] != *faults {
         return Err("Fault list changed or recheck missing");
     }
+    if inspection && parts.len() != 0 {
+        return Err("Missing replies after the snapshot rechecks");
+    }
     Ok((faults.len() - 3) / 4)
 }
 
@@ -116,6 +176,15 @@ pub(super) fn summarize(a: &mut Analysis) {
         .scan_outcome
         .as_ref()
         .is_some_and(|s| s.operation == "archive");
+    let inspection = a
+        .scan_outcome
+        .as_ref()
+        .is_some_and(|s| s.operation == "inspection");
+    let order = if inspection {
+        inspection_order(a)
+    } else {
+        Ok(())
+    };
     let mut groups = BTreeMap::<&str, Vec<&Packet>>::new();
     for p in &a.packets {
         if !p.source.starts_with("K-line ")
@@ -129,20 +198,30 @@ pub(super) fn summarize(a: &mut Analysis) {
         && a.damaged == 0
         && a.skipped == 0
         && a.sequence_gaps == 0
-        && !a
-            .scan_outcome
-            .as_ref()
-            .is_some_and(|s| s.cleanup_uncertain || s.incomplete || s.unanswered_windows != 0);
+        && !a.scan_outcome.as_ref().is_some_and(|s| {
+            s.cleanup_uncertain || s.incomplete || (!inspection && s.unanswered_windows != 0)
+        });
+    let mut opening_counts = BTreeMap::new();
     for (source, packets) in groups {
         let first = packets.iter().find(|p| p.bytes.starts_with(&[0x59, 3]));
         let records: Vec<_> = packets
             .iter()
             .filter_map(|p| record_key(&p.bytes))
             .collect();
-        if first.is_none() && records.is_empty() && !tagged {
+        let attempted = inspection && packets.iter().any(|p| valid_faults(&p.bytes));
+        if first.is_none() && records.is_empty() && !tagged && !attempted {
             continue;
         }
-        let parsed = index(first.map_or(&[], |p| p.bytes.as_slice()));
+        let parsed = if attempted
+            && first.is_none()
+            && packets
+                .iter()
+                .any(|p| matches!(p.bytes.as_slice(), [0x7f, 0x19, 0x11 | 0x12 | 0x31]))
+        {
+            Err("Snapshot index refused")
+        } else {
+            index(first.map_or(&[], |p| p.bytes.as_slice()))
+        };
         let keys = parsed.as_deref().unwrap_or(&[]);
         let expected = keys.iter().copied().collect::<BTreeSet<_>>();
         let got = records.iter().copied().collect::<BTreeSet<_>>();
@@ -150,11 +229,13 @@ pub(super) fn summarize(a: &mut Analysis) {
         let received = expected.intersection(&got).count();
         let check = if !clean {
             Err("Incomplete or damaged recording")
-        } else if !tagged && a.scan_outcome.is_some() {
+        } else if !tagged && !inspection && a.scan_outcome.is_some() {
             Err("Separate read with no archive rechecks")
+        } else if let Err(message) = order {
+            Err(message)
         } else if let Err(message) = parsed {
             Err(message)
-        } else if packets.len() != a.packets.len()
+        } else if (!inspection && packets.len() != a.packets.len())
             || !a
                 .uds_sources
                 .iter()
@@ -170,12 +251,12 @@ pub(super) fn summarize(a: &mut Analysis) {
         } else if got != expected {
             Err("Unlisted snapshots received")
         } else {
-            sequence(&packets, keys)
+            sequence(&packets, keys, inspection)
         };
         if let Ok(count) = check {
             // The identical closing fault list verifies the opening one. Keep
             // both packets and both reply counts but present each fault once.
-            a.faults.truncate(count);
+            opening_counts.insert(source, count);
         }
         let reason = check
             .err()
@@ -198,4 +279,17 @@ pub(super) fn summarize(a: &mut Analysis) {
                 .collect(),
         });
     }
+    // Only the closing 59 02 for a checked source is redundant. Faults from
+    // other ECUs (including repeated replies that disagree) remain evidence.
+    a.faults.retain(|fault| {
+        if fault.service == 0x59
+            && let Some(left) = opening_counts.get_mut(fault.source.as_str())
+        {
+            if *left == 0 {
+                return false;
+            }
+            *left -= 1;
+        }
+        true
+    });
 }

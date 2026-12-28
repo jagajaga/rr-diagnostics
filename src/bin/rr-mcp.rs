@@ -67,6 +67,7 @@ params!(Plot {
 });
 const MEASUREMENT_NOTE: &str = "Candidate SDD snapshot layouts. Check source, ECU, profile, unit and request independently. Blank group means no L322-specific restriction. A raw single frame can be a broadcast. Null value means raw counts only.";
 params!(Source{source:Option<String>,offset:usize});
+params!(ModulePage{source:Option<String>,offset:usize,snapshot:Option<usize>});
 params!(Extract {
     field: Field,
     offset: usize
@@ -151,31 +152,38 @@ impl Diagnostics {
         }
         Ok(db)
     }
+    fn frame_values(&self, a: &Analysis, frame: &FreezeFrame) -> Vec<Reading> {
+        let (Some(db), [vin]) = (&self.sdd, a.vins.as_slice()) else {
+            return vec![];
+        };
+        if a.truncated
+            || a.damaged != 0
+            || a.skipped != 0
+            || a.sequence_gaps != 0
+            || a.scan_outcome
+                .as_ref()
+                .is_some_and(|s| s.cleanup_uncertain || s.incomplete)
+            || a.vin_search.is_some()
+            || !a
+                .uds_sources
+                .iter()
+                .any(|s| s.source == frame.source && s.vin_reply && s.module_candidate.is_some())
+        {
+            return vec![];
+        }
+        db.freeze_values(vin.clone(), frame.clone())
+    }
     fn report(&self, a: &Analysis) -> serde_json::Value {
         let mut result = summary(a);
         if a.vin_search.is_some() {
             return result;
         }
         if let Some(db) = &self.sdd {
-            if !a.truncated
-                && a.damaged == 0
-                && a.skipped == 0
-                && a.sequence_gaps == 0
-                && !a
-                    .scan_outcome
-                    .as_ref()
-                    .is_some_and(|s| s.cleanup_uncertain || s.incomplete)
-                && let [vin] = a.vins.as_slice()
-                && let Some(entries) = result["freeze_frames"].as_array_mut()
-            {
+            if let Some(entries) = result["freeze_frames"].as_array_mut() {
                 for (frame, entry) in a.freeze_frames.iter().zip(entries) {
-                    if a.uds_sources.iter().any(|s| {
-                        s.source == frame.source && s.vin_reply && s.module_candidate.is_some()
-                    }) {
-                        let values = db.freeze_values(vin.clone(), frame.clone());
-                        if !values.is_empty() {
-                            entry["sdd_candidates"] = json!(values);
-                        }
+                    let values = self.frame_values(a, frame);
+                    if !values.is_empty() {
+                        entry["sdd_candidates"] = json!(values);
                     }
                 }
             }
@@ -497,7 +505,7 @@ impl Diagnostics {
         })
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), or a two-bus fault scan (survey). Identify and survey are separate isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan (survey), or a detailed scan for faults, indexed snapshots and ECU parts (inspection). All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
@@ -612,6 +620,74 @@ impl Diagnostics {
         let x = faults(&a);
         let y = faults(&b);
         Ok(json!({"snapshot_comparison":compare_archives(&a,&b),"module_parts":compare_module_parts(&a,&b),"only_before":x.difference(&y).take(100).collect::<Vec<_>>(),"only_after":y.difference(&x).take(100).collect::<Vec<_>>(),"same_responders":a.responders==b.responders,"same_vin_observed":!a.vins.is_empty()&&a.vins==b.vins,"incomplete":a.skipped+a.damaged+b.skipped+b.damaged>0||a.truncated||b.truncated,"warning":"Absence does not prove a repair. Status is decimal. Each list capped at 100."}).to_string())
+    }
+
+    #[tool(
+        description = "Review approved UDS replies only. Start at offset 0 without source to list responders. Use an exact source for faults, parts and snapshot headers. Follow next_offset. Optional snapshot selects one full payload by its zero-based index within that source. No vehicle requests.",
+        annotations(read_only_hint = true)
+    )]
+    fn module_evidence(&self, Parameters(p): Parameters<ModulePage>) -> Result<String, String> {
+        const PAGE: usize = 10;
+        let view = self.snapshot();
+        let a = view.capture.as_ref().ok_or("No operator-selected log")?;
+        if view.raw {
+            return Err("Use diagnostic responses for module evidence".into());
+        }
+        let at = p.offset;
+        let next = |count: usize| at.checked_add(PAGE).filter(|n| *n < count);
+        let mut result = json!({
+            "app_session":view.status,"offset":at,"operation":a.scan_outcome.as_ref().map(|s|s.operation.as_str()),
+            "incomplete_or_damaged":a.truncated || a.damaged!=0 || a.skipped!=0 || a.sequence_gaps!=0 ||
+                a.scan_outcome.as_ref().is_some_and(|s|s.cleanup_uncertain||s.incomplete),
+            "limits":"Observed replies only. Unknown equipment, missing replies and incomplete data cannot exclude faults. Times indicate receipt. Check SDD candidates against the actual module."
+        });
+        let Some(source) = p.source else {
+            if p.snapshot.is_some() {
+                return Err("Choose an exact source first".into());
+            }
+            result["source_count"] = json!(a.uds_sources.len());
+            result["sources"] = json!(a.uds_sources.iter().skip(at).take(PAGE).collect::<Vec<_>>());
+            result["next_offset"] = json!(next(a.uds_sources.len()));
+            return Ok(result.to_string());
+        };
+        let row = a
+            .uds_sources
+            .iter()
+            .find(|r| r.source == source)
+            .ok_or("No matching UDS response source in this capture")?;
+        result["response"] = json!(row);
+        let faults = a
+            .faults
+            .iter()
+            .filter(|f| f.source == source && f.service == 0x59);
+        let parts = a.module_parts.iter().filter(|v| v.source == source);
+        let frames = a.freeze_frames.iter().filter(|v| v.source == source);
+        let counts = [
+            faults.clone().count(),
+            parts.clone().count(),
+            frames.clone().count(),
+        ];
+        result["fault_count"] = json!(counts[0]);
+        result["part_count"] = json!(counts[1]);
+        result["snapshot_count"] = json!(counts[2]);
+        result["next_offset"] = json!(next(counts[0].max(counts[1]).max(counts[2])));
+        result["faults"] = json!(faults.skip(at).take(PAGE).collect::<Vec<_>>());
+        result["parts"] = json!(parts.skip(at).take(PAGE).collect::<Vec<_>>());
+        result["coverage"] = json!(a.snapshot_coverage.iter().find(|c| c.source == source));
+        result["snapshots"]=json!(frames.clone().enumerate().skip(at).take(PAGE).map(|(index,f)|json!({
+            "index":index,"code":f.code,"record":f.record,"status":f.status,"identifier_count":f.count,"received_at":f.time,"payload_length":f.data.len()
+        })).collect::<Vec<_>>());
+        if let Some(index) = p.snapshot {
+            let frame = frames
+                .into_iter()
+                .nth(index)
+                .ok_or("Snapshot index outside this source")?;
+            result["selected"] = json!({"index":index,"code":frame.code,"record":frame.record,"status":frame.status,
+                "received_at":frame.time,"identifier_count":frame.count,
+                "data_hex":frame.data.iter().map(|b|format!("{b:02X}")).collect::<String>(),
+                "sdd_candidates":self.frame_values(a,frame)});
+        }
+        Ok(result.to_string())
     }
 
     #[tool(

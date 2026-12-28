@@ -136,7 +136,7 @@ import SwiftUI
         session.monitorKey = option.key
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
-            id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false,
+            id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: option.key),
             shared: false)
           session.page = .assistant
@@ -160,6 +160,21 @@ import SwiftUI
       session.adopt(result, rawMode: false, synthetic: true, sourceText: log)
       session.page = .signals
       print("SDD · packaged synthetic recording reopened")
+    }
+    if let path = ProcessInfo.processInfo.environment["RR_INSPECTION_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let scan = inspectLog(log: log, raw: false)
+      session.adopt(scan, rawMode: false, synthetic: true, sourceText: log)
+      session.page = .systems
+      let report = session.diagnosticReport
+      guard scan.scanOutcome?.operation == "inspection", scan.udsSources.count == 4,
+        scan.faults.count == 3, scan.freezeFrames.count == 2, scan.moduleParts.count == 15,
+        scan.snapshotCoverage.filter({ $0.verified }).count == 2,
+        scan.snapshotCoverage.contains(where: { !$0.verified && $0.source == "hs0 18DAF12B" }),
+        scan.snapshotCoverage.allSatisfy({ report.contains($0.reason) && report.contains($0.source) }),
+        scan.moduleParts.allSatisfy({ report.contains($0.hex) })
+      else { exit(1) }
+      print("Detailed scan · synthetic HS and MS results, missing index and module reports verified")
     }
     if let path = ProcessInfo.processInfo.environment["RR_ARCHIVE_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
@@ -222,7 +237,8 @@ import SwiftUI
       }
     }
     let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search {
+    let inspection = ProcessInfo.processInfo.environment["RR_INSPECTION_REQUEST"] == "1"
+    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -231,10 +247,11 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: !search, vinSearch: search,
-        measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: !search && !inspection, vinSearch: search,
+        inspection: inspection, measurement: nil, shared: false)
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
-      print(search ? "VIN · pending identification without a capture grant"
+      print(inspection ? "Detailed scan · pending review without a capture grant"
+                   : search ? "VIN · pending identification without a capture grant"
                    : "USB · pending board review without a capture grant")
     }
     for width in [960, 1380] {

@@ -4,6 +4,10 @@ An ECU may store sensor values when it records a fault. To examine them, open a 
 
 The timestamp records receipt of the final packet. It cannot date the original fault. A snapshot can outlast the condition that caused it. These records never count as additional faults or live telemetry. Neither a missing record nor a refusal establishes a healthy ECU.
 
+## Collecting several modules
+
+On an isolated bench, **USB devices → Detailed two-bus scan** requests indexed records and part numbers on the [survey routes](../TECHNICAL.md#detailed-two-bus-scan). Each responder needs its own matching VIN and valid fault list. **Systems** and **Report** distinguish the sources. A missing index leaves the snapshot contents unknown even when part numbers were received. Review the [per-module results through MCP](../MCP.md#review-a-detailed-scan) after separate sharing approval.
+
 ## Collecting a module’s indexed records
 
 **Isolated bench only.** Save the source log. In **Systems**, select a module with its own matching VIN reply and choose **Faults & snapshots**. Review the transport, profile, addresses and VIN suffix in **Review read…**. Only **Read** approves this collection. Stop cancels between requests. Save the new log and check the adapter output for errors.

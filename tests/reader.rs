@@ -1228,3 +1228,127 @@ fn vin_search_manifest() {
         assert_eq!(g[5]["value"]["identifier"], "0xF190");
     }
 }
+
+#[test]
+fn inspection_preserves_module_boundaries_and_original_faults() {
+    let log = include_str!("fixtures/inspection.log");
+    let a = analyze(log.into());
+    assert_eq!((a.skipped, a.damaged), (0, 0));
+    let meta = a.scan_outcome.as_ref().unwrap();
+    assert_eq!(meta.operation, "inspection");
+    assert_eq!(meta.unanswered_windows, 16);
+    assert_eq!(a.vins, ["SALLMAM738A123456"]);
+    assert_eq!(a.uds_sources.len(), 4);
+    assert_eq!(a.module_parts.len(), 15);
+    assert_eq!(a.freeze_frames.len(), 2);
+    assert_eq!(a.snapshot_coverage.len(), 3);
+    let [pcm, rlm, acm] = a.snapshot_coverage.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(pcm.source, "hs0 18DAF110");
+    assert_eq!(acm.source, "ms0 18DAF180");
+    for row in [pcm, acm] {
+        assert!(row.verified);
+        assert_eq!((row.listed, row.received), (1, 1));
+        assert_eq!(
+            a.uds_sources
+                .iter()
+                .find(|s| s.source == row.source)
+                .unwrap()
+                .fault_reply_count,
+            2
+        );
+    }
+    assert_eq!(rlm.source, "hs0 18DAF12B");
+    assert!(!rlm.verified && rlm.reason.contains("refused"));
+    let faults: Vec<_> = a
+        .faults
+        .iter()
+        .map(|f| (f.source.as_str(), f.time))
+        .collect();
+    assert_eq!(
+        faults,
+        [
+            ("hs0 18DAF110", 1.230),
+            ("hs0 18DAF12B", 6.230),
+            ("ms0 18DAF180", 12.130)
+        ]
+    );
+    assert_eq!(summary(&a)["fault_count"], 3);
+    assert_eq!(compare_archives(&a, &a)["available"], false);
+    assert!(inspect_log(log.into(), true).snapshot_coverage.is_empty());
+
+    let silent = analyze(log.replace("(6.240) hs0 18DAF12B#037F1912\n", ""));
+    assert!(silent.snapshot_coverage[1].reason.contains("Missing"));
+    assert!(silent.snapshot_coverage[2].verified);
+    assert_eq!(silent.faults.len(), 3);
+}
+
+#[test]
+fn inspection_never_uses_another_modules_rechecks() {
+    let log = include_str!("fixtures/inspection.log");
+    for changed in [
+        log.replace(
+            "(1.280) hs0 18DAF110#075902AF132B2209",
+            "(1.280) hs0 18DAF110#075902AF132B2208",
+        ),
+        log.replace(
+            "(1.270) hs0 18DAF110#065903132B2201",
+            "(1.270) hs0 18DAF110#065903132B2202",
+        ),
+        log.replace("#21010105040064", "#21020105040064"),
+        log.replace("(1.290)", "(1.210)"),
+        log.replace("#037F2278", "#037F1978"),
+        log.replace(
+            "(1.310) hs0 18DAF110#037F2231",
+            "(1.310) hs0 18DAF110#037F2233",
+        ),
+        log.replace("0762F11254313031", "0762F11354313031"),
+        log.replace("(1.350) hs0 18DAF110#0762F12454313031\n", ""),
+    ] {
+        let a = analyze(changed.clone());
+        assert_eq!((a.skipped, a.damaged), (0, 0));
+        assert!(!a.snapshot_coverage[0].verified, "{changed}");
+        assert!(a.snapshot_coverage[2].verified, "{changed}");
+        assert_eq!(a.faults.len(), 4);
+        assert_eq!(a.faults[1].time, 1.280);
+        assert_eq!(a.faults[3].source, "ms0 18DAF180");
+    }
+    let missing = analyze(log.replace("(1.280) hs0 18DAF110#075902AF132B2209\n", ""));
+    assert!(!missing.snapshot_coverage[0].verified && missing.snapshot_coverage[2].verified);
+    assert_eq!(missing.faults.len(), 3);
+}
+
+#[test]
+fn inspection_rejects_mixed_vehicles_routes_and_uncertain_logs() {
+    let log = include_str!("fixtures/inspection.log");
+    let missing_anchor = analyze(
+        log.replace(") hs0 18DAF118", ") hs0 18DAF119")
+            .replace(") hs0 18DAF110", ") hs0 18DAF118"),
+    );
+    assert_eq!(missing_anchor.damaged, 0);
+    assert_eq!(missing_anchor.snapshot_coverage.len(), 3);
+    assert!(
+        missing_anchor
+            .snapshot_coverage
+            .iter()
+            .all(|r| !r.verified && r.reason.contains("Missing opening VIN"))
+    );
+    for changed in [
+        log.replacen("#2241313233343536", "#2241313233343537", 1),
+        log.replace("ms0 18DAF180", "hs0 18DAF180"),
+        log.replace("hs0 18DAF110", "hs0 18DAF119"),
+        format!("{log}(13.000) hs0 18DAF110#037F2231\n"),
+        log.replace("inspection", "survey"),
+        log.replace("incomplete\":false", "incomplete\":true"),
+        log.replace("uncertain\":false", "uncertain\":true"),
+        log.split_once('\n').unwrap().1.to_owned(),
+    ] {
+        let a = analyze(changed.clone());
+        assert!(
+            a.snapshot_coverage.len() >= 2 && a.snapshot_coverage.iter().all(|r| !r.verified),
+            "{changed}"
+        );
+        assert_eq!(a.faults.len(), 5);
+    }
+}

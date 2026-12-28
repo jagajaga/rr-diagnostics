@@ -385,7 +385,7 @@ impl ScanOutcome {
         if self.operator_stop && !self.incomplete {
             return false;
         }
-        let survey = self.operation == "survey";
+        let survey = matches!(self.operation.as_str(), "survey" | "inspection");
         let uds = matches!(
             self.operation.as_str(),
             "identify" | "uds" | "measurement" | "snapshot" | "parts" | "archive"
@@ -393,6 +393,7 @@ impl ScanOutcome {
         if !matches!(
             self.operation.as_str(),
             "survey"
+                | "inspection"
                 | "identify"
                 | "uds"
                 | "obd"
@@ -490,7 +491,7 @@ pub fn annotate_scan(log: String, note: String, operation: String, year: u16) ->
         missing_secondary: count("7E9 no decoded reply"),
         ..Default::default()
     };
-    if outcome.operation == "survey" {
+    if matches!(outcome.operation.as_str(), "survey" | "inspection") {
         let plan = crate::survey_routes(year);
         // The journal names a route before configuration and the VIN request.
         // Reaching this line cannot establish that the request went out.
@@ -524,6 +525,35 @@ pub fn annotate_scan(log: String, note: String, operation: String, year: u16) ->
     } else {
         log
     }
+}
+
+// A dedicated inspection grant must never carry an unrelated log. Accept
+// stopped captures (including unfinished ISO-TP) for explicit review.
+pub(crate) fn inspection_log(log: &str) -> bool {
+    let mut lines = log.lines();
+    let Some(header) = lines.next().and_then(|line| line.strip_prefix(SCAN_HEADER)) else {
+        return false;
+    };
+    if header.len() > 1024
+        || !serde_json::from_str::<ScanOutcome>(header)
+            .is_ok_and(|s| s.operation == "inspection" && s.valid())
+    {
+        return false;
+    }
+    let mut routes = BTreeSet::new();
+    for (i, line) in lines.enumerate() {
+        let Some((_, source, _)) = parse(line) else {
+            return false;
+        };
+        if i == 0 {
+            let year = if source.len() == 12 { 2008 } else { 2010 };
+            routes.extend(crate::survey_routes(year).into_iter().map(|r| r.source));
+        }
+        if i >= 50000 || !routes.contains(&source) {
+            return false;
+        }
+    }
+    !routes.is_empty()
 }
 
 #[uniffi::export]

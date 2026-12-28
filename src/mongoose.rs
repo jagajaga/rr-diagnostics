@@ -314,6 +314,28 @@ pub fn survey_capture(
     confirmed: bool,
     control: std::sync::Arc<crate::SurveyControl>,
 ) -> VehicleCapture {
+    scan_networks(year, engine, serial, confirmed, control, Mode::Survey)
+}
+
+#[uniffi::export]
+pub fn inspection_capture(
+    year: u16,
+    engine: String,
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    scan_networks(year, engine, serial, confirmed, control, Mode::Inspection)
+}
+
+fn scan_networks(
+    year: u16,
+    engine: String,
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+    operation: fn(u16, String, std::sync::Arc<crate::SurveyControl>) -> Mode,
+) -> VehicleCapture {
     let reject = |message: &str| VehicleCapture {
         note: message.to_owned(),
         log: String::new(),
@@ -331,7 +353,13 @@ pub fn survey_capture(
     if control.check().is_err() {
         return reject("Stopped by operator");
     }
-    capture(Mode::Survey(year, engine, control), serial)
+    let mut result = capture(operation(year, engine, control.clone()), serial);
+    if control.check().is_err() && !result.note.contains("Stopped by operator") {
+        result
+            .note
+            .insert_str(0, "Incomplete session · Stopped by operator\n");
+    }
+    result
 }
 #[uniffi::export]
 pub fn monitor_capture(

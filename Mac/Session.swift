@@ -9,7 +9,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, obd, scan, monitor, parking, heater
+  case bench, board, pin8, listen, timeline, identify, uds, survey, inspection, obd, scan, monitor, parking, heater
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -22,12 +22,14 @@ enum AdapterAction: String, CaseIterable {
     case .uds: return "Discover UDS responders"
     case .identify: return "Identify vehicle by VIN"
     case .survey: return "Scan both CAN buses"
+    case .inspection: return "Detailed two-bus scan"
     case .obd: return "Read OBD identity"
     case .scan: return "Scan OBD responses"
     case .monitor: return "Record OBD telemetry"
     }
   }
-  var usesSurveyControl: Bool { self == .identify || self == .survey }
+  var scansModules: Bool { self == .survey || self == .inspection }
+  var usesSurveyControl: Bool { self == .identify || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
   var usesDS2: Bool { self == .parking || self == .heater }
   var replacesSession: Bool { usesCAN || usesDS2 }
@@ -63,6 +65,9 @@ enum AdapterAction: String, CaseIterable {
     case .identify:
       return
         "Search both CAN buses for a VIN (22 F1 90) with ISO-TP flow control. Stop at the first VIN and select the profile on a clean L322 match. No fault queries."
+    case .inspection:
+      return
+        "Each module must return a matching VIN before we read faults, stored snapshots and part numbers. Up to 32 snapshots per module and 64 in total. New requests stop after 180 seconds."
     case .survey:
       return
         "Check VIN (22 F1 90) at each candidate address. Read faults (19 02 AF) only after a matching VIN. Includes ISO-TP flow control."
@@ -101,14 +106,17 @@ enum AdapterAction: String, CaseIterable {
         + "\n\n11-bit   " + order[0] + "\n29-bit   " + order[1]
         + "\n\nIsolated bench only. HS 500 kbit/s on 6/14 and MS 125 kbit/s on 3/11. This may start the firmware, wake modules and replace the open session. Logs can contain the VIN. Close other tools. Hardware and routes are unverified."
     }
-    if self == .survey {
+    if scansModules {
       let candidates = surveyRoutes(year: year)
       guard !candidates.isEmpty else { return "No two-bus scan for this model year." }
       let addresses = ["hs0", "ms0"].map { bus in
         let ids = candidates.filter { $0.source.hasPrefix(bus + " ") }.map(\.requestId)
         return bus.uppercased() + "  " + ids.joined(separator: "  ")
       }.joined(separator: "\n")
-      return (serial ? "USB serial" : "Direct USB") + " · \(year) L322. " + detail
+      let reads = self == .inspection
+        ? "Match VIN (22 F1 90) at each address. Read faults (19 02 AF), index (19 03) and listed snapshots (19 04), including codes outside the filter. Recheck index and faults. Read part numbers (22 F111 F191 F112 F113 F188 F124). Includes ISO-TP flow control. Limit 32 snapshots per module, 64 total. New requests stop after 180 seconds. Logs contain VINs. No clearing."
+        : detail
+      return (serial ? "USB serial" : "Direct USB") + " · \(year) L322. " + reads
         + "\n\n" + addresses
         + "\n\nIsolated test buses only. HS 500 kbit/s on 6/14, then MS 125 kbit/s on 3/11. This may start the firmware, wake modules and replace the open session. Close other tools. Hardware and routes are unverified."
     }
@@ -123,6 +131,25 @@ enum AdapterAction: String, CaseIterable {
         ? " Isolated test bus only · \(path.label) · \(path.wiring). This may start the adapter firmware and affect the bus. The capture will replace the open session."
         : "") + " Close other adapter tools first. Hardware support is unverified."
   }
+}
+
+extension RelayRequest {
+  var scanAction: AdapterAction? {
+    if vinSearch { return .identify }
+    if survey { return .survey }
+    if inspection { return .inspection }
+    return nil
+  }
+}
+
+// Freeze the direct USB review before showing the confirmation sheet.
+struct AdapterReview: Identifiable, Equatable {
+  let action: AdapterAction
+  let route: CanRoute
+  let serial: Bool
+  let revision: UUID
+  let warning: String
+  var id: String { action.rawValue }
 }
 
 enum Page: String, CaseIterable {
@@ -214,7 +241,7 @@ struct BoardReview: Identifiable {
     guard let sdd, !busy, !importing, unsavedLog == nil, !monitorMismatch else { return nil }
     let key: UInt32
     if let requestID {
-      guard let request, request.id == requestID, !request.shared, !request.survey, !request.vinSearch,
+      guard let request, request.id == requestID, !request.shared, request.scanAction == nil, !request.board,
         requestedCapture == nil, let m = request.measurement, m.year == profile.year,
         m.engine == profile.engine
       else { return nil }
@@ -313,7 +340,7 @@ struct BoardReview: Identifiable {
       }
       sharedBoardSummary = nil
       requestedCapture =
-        next?.survey == false && next?.board == false && next?.vinSearch == false
+        next?.board == false && next?.scanAction == nil
           && next?.measurement == nil && originalLog != nil
         ? captureRevision : nil
     }
@@ -332,7 +359,7 @@ struct BoardReview: Identifiable {
   func boardRequestCurrent(_ id: UInt64, serial: Bool) -> Bool {
     refreshRequest()
     guard let r = request else { return false }
-    return r.id == id && r.board && !r.shared && !r.survey && !r.vinSearch && r.measurement == nil
+    return r.id == id && r.board && !r.shared && r.scanAction == nil && r.measurement == nil
       && requestedCapture == nil && serial == transportSerial && !busy && !adapterActive
   }
   func prepareBoard(_ id: UInt64) async -> BoardReview? {
@@ -525,6 +552,16 @@ struct BoardReview: Identifiable {
       } catch { notice = error.localizedDescription }
     }
   }
+  func adapterReview(_ action: AdapterAction, route: CanRoute) -> AdapterReview {
+    let serial = action != .bench && transportSerial
+    let header = action == .timeline
+      ? String(timelineSeconds) + " seconds · "
+      : action.scansModules ? profile.engine + " · " : ""
+    let warning = header + action.warning(route, serial: serial, year: profile.year)
+      + (serialReview(action).map { "\n\n" + $0 } ?? "")
+    return AdapterReview(
+      action: action, route: route, serial: serial, revision: captureRevision, warning: warning)
+  }
   typealias SurveyRunner = @Sendable (UInt16, String, Bool, SurveyControl) -> VehicleCapture
   func runAdapter(
     _ action: AdapterAction, route: CanRoute, serial: Bool, requestID: UInt64? = nil,
@@ -539,11 +576,18 @@ struct BoardReview: Identifiable {
       serial, control in
       vehicleSearch(serial: serial, confirmed: true, control: control)
     },
+    runInspection: @escaping SurveyRunner = { year, engine, serial, control in
+      inspectionCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
+    },
     runSurvey: @escaping SurveyRunner = { year, engine, serial, control in
       surveyCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     }
   ) {
     guard !busy && !adapterActive && (!action.replacesSession || unsavedLog == nil) else { return }
+    if action.scansModules && surveyRoutes(year: profile.year).isEmpty {
+      notice = "No two-bus scan for this model year."
+      return
+    }
     if let measurement {
       guard action == .monitor, requestID == measurement.requestID, serial == measurement.serial,
         stillCurrent(measurement)
@@ -567,8 +611,7 @@ struct BoardReview: Identifiable {
     if let requestID {
       refreshRequest()
       guard let request, request.id == requestID, !request.shared, requestedCapture == nil,
-        (request.vinSearch && action == .identify)
-          || (request.survey && action == .survey && !surveyRoutes(year: profile.year).isEmpty)
+        request.scanAction == action
           || (request.measurement != nil && action == .monitor
             && measurement.map(stillCurrent) == true)
       else {
@@ -641,8 +684,8 @@ struct BoardReview: Identifiable {
         }
         if let survey {
           if action == .identify { return responses(runIdentification(serial, survey)) }
-          let result = runSurvey(year, engine, serial, survey)
-          return responses(result)
+          let run = action == .inspection ? runInspection : runSurvey
+          return responses(run(year, engine, serial, survey))
         }
         let result = jlrCapture(
           operation: (serial ? "cdc-" : "") + action.operation(route), confirmed: true)
@@ -656,13 +699,14 @@ struct BoardReview: Identifiable {
           result.samples = pendingReadings
         }
         var savedLog = log
-        if action == .identify && stopping && result.scanOutcome?.operatorStop != true,
+        if action.usesSurveyControl && stopping && result.scanOutcome?.operatorStop != true,
+          log.hasPrefix("# rr-scan-v1 "),
           let frames = log.split(separator: "\n", maxSplits: 1).last, frames.first == "("
         {
           // Stop may arrive after USB cleanup while the reply is being decoded.
           usb = "Incomplete session · Stopped by operator\n" + report
-          savedLog = annotateScan(log: String(frames), note: usb, operation: "identify", year: year)
-          result = inspectLog(log: savedLog, raw: false)
+          savedLog = annotateScan(log: String(frames), note: usb, operation: action.rawValue, year: year)
+          result = await Task.detached { [savedLog] in inspectLog(log: savedLog, raw: false) }.value
         }
         adopt(result, rawMode: action == .listen, log: savedLog)
         sessionJournal = usb
@@ -686,7 +730,7 @@ struct BoardReview: Identifiable {
           page = .reader
         } else if recording != nil {
           page = .signals
-        } else if action == .survey || action == .uds || action == .scan || action.usesDS2 {
+        } else if action.scansModules || action == .uds || action == .scan || action.usesDS2 {
           page = .systems
         }
         if let requestID, request?.id == requestID {
