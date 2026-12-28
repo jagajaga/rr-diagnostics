@@ -2,6 +2,7 @@ use rmcp::{
     ServerHandler, ServiceExt, handler::server::wrapper::Parameters, schemars, tool, tool_handler,
     tool_router,
 };
+use rrdiagnostics::bridge::{AppClient, SessionView};
 use rrdiagnostics::*;
 use serde_json::json;
 use std::{collections::BTreeSet, io::Read, sync::Arc};
@@ -15,6 +16,8 @@ macro_rules! params {
 }
 params!(GuidanceQuery{year:u16,engine:String,query:String,module:Option<String>,offset:usize});
 const GUIDANCE_NOTE: &str = "Candidate references only. Verify the reporting module, suffix, symptom, equipment and session requirements. Linked means the ID appears in the English catalogue. No procedure, authorization or confirmed cause.";
+params!(UsbWatch { wait_seconds: u8 });
+params!(AppRequest { action: String });
 params!(Vin { vin: String });
 params!(Measurements{year:u16,engine:String,query:String,source:Option<String>,l322_only:Option<bool>,offset:usize});
 params!(Plot {
@@ -55,6 +58,8 @@ struct Diagnostics {
     capture: Option<Arc<Analysis>>,
     raw: bool,
     sdd: Option<Arc<Sdd>>,
+    app: Option<Arc<AppClient>>,
+    usb: bool,
 }
 
 fn short_log(log: String) -> Result<Analysis, String> {
@@ -64,7 +69,23 @@ fn short_log(log: String) -> Result<Analysis, String> {
     Ok(analyze(log))
 }
 impl Diagnostics {
-    fn measurement_db(&self, year: u16, engine: &str, recorded: bool) -> Result<&Sdd, String> {
+    fn snapshot(&self) -> SessionView {
+        match &self.app {
+            Some(app) => app.snapshot(),
+            None => SessionView {
+                capture: self.capture.clone(),
+                raw: self.raw,
+                status: json!({"state":"disabled"}),
+            },
+        }
+    }
+    fn measurement_db(
+        &self,
+        view: &SessionView,
+        year: u16,
+        engine: &str,
+        recorded: bool,
+    ) -> Result<&Sdd, String> {
         let db = self
             .sdd
             .as_deref()
@@ -78,7 +99,7 @@ impl Diagnostics {
             return Err("No SDD group for this profile".into());
         }
         if recorded {
-            let a = self.capture.as_ref().ok_or("No operator-selected log")?;
+            let a = view.capture.as_ref().ok_or("No operator-selected log")?;
             if !a.vins.is_empty()
                 && (a.vins.len() != 1
                     || !identify(a.vins[0].clone())
@@ -89,7 +110,7 @@ impl Diagnostics {
         }
         Ok(db)
     }
-    fn report(&self, a: &Analysis) -> String {
+    fn report(&self, a: &Analysis) -> serde_json::Value {
         let mut result = summary(a);
         if let Some(db) = &self.sdd {
             result["sdd_note"] = json!(
@@ -100,7 +121,7 @@ impl Diagnostics {
             {
                 if !breakpoint_note(profile.year).is_empty() {
                     result["breakpoint_note"] = json!(breakpoint_note(profile.year));
-                    return result.to_string();
+                    return result;
                 }
                 let mut seen = BTreeSet::new();
                 let mut records = vec![];
@@ -133,7 +154,7 @@ impl Diagnostics {
                 result["sdd_candidates"] = json!(records);
             }
         }
-        result.to_string()
+        result
     }
 }
 #[tool_router]
@@ -166,31 +187,33 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn list_measurements(&self, Parameters(p): Parameters<Measurements>) -> Result<String, String> {
-        let db = self.measurement_db(p.year, &p.engine, p.source.is_some())?;
+        let view = self.snapshot();
+        let db = self.measurement_db(&view, p.year, &p.engine, p.source.is_some())?;
         let mut fields = db.fields(p.year, &p.engine, &p.query);
         if p.l322_only.unwrap_or(false) {
             fields.retain(|f| !f.group.is_empty());
         }
         if let Some(source) = &p.source {
-            let capture = self.capture.as_ref().ok_or("No operator-selected log")?;
+            let capture = view.capture.as_ref().ok_or("No operator-selected log")?;
             let found: BTreeSet<_> = db
-                .observed(p.year, &p.engine, source, self.raw, &capture.packets)
+                .observed(p.year, &p.engine, source, view.raw, &capture.packets)
                 .iter()
                 .map(|m| m.key)
                 .collect();
             fields.retain(|m| found.contains(&m.key))
         }
-        Ok(json!({"breakpoint_note":breakpoint_note(p.year),"total":fields.len(),"source":p.source,"note":MEASUREMENT_NOTE,"entries":fields.iter().skip(p.offset).take(50).collect::<Vec<_>>(), "capture_incomplete":p.source.is_some() && self.capture.as_ref().is_some_and(|a|a.damaged>0 || a.truncated || a.sequence_gaps>0)}).to_string())
+        Ok(json!({"breakpoint_note":breakpoint_note(p.year),"total":fields.len(),"source":p.source,"note":MEASUREMENT_NOTE,"entries":fields.iter().skip(p.offset).take(50).collect::<Vec<_>>(), "capture_incomplete":p.source.is_some() && view.capture.as_ref().is_some_and(|a|a.damaged>0 || a.truncated || a.sequence_gaps>0)}).to_string())
     }
     #[tool(
         description = "Extract time, raw counts, converted value and state for one recorded SDD candidate. Use the same year, engine, exact source and numeric key returned by list_measurements. Up to 500 points per page. No commands.",
         annotations(read_only_hint = true)
     )]
     fn measurement_series(&self, Parameters(p): Parameters<Plot>) -> Result<String, String> {
-        let db = self.measurement_db(p.year, &p.engine, true)?;
-        let capture = self.capture.as_ref().ok_or("No operator-selected log")?;
+        let view = self.snapshot();
+        let db = self.measurement_db(&view, p.year, &p.engine, true)?;
+        let capture = view.capture.as_ref().ok_or("No operator-selected log")?;
         let m = db
-            .observed(p.year, &p.engine, &p.source, self.raw, &capture.packets)
+            .observed(p.year, &p.engine, &p.source, view.raw, &capture.packets)
             .into_iter()
             .find(|m| m.key == p.key)
             .ok_or("No matching measurement for this profile and source")?;
@@ -199,7 +222,7 @@ impl Diagnostics {
             &p.engine,
             p.key,
             &p.source,
-            self.raw,
+            view.raw,
             &capture.packets,
         );
         Ok(json!({"breakpoint_note":breakpoint_note(p.year),"total":series.len(),"source":p.source,"field":m,"note":MEASUREMENT_NOTE,"capture_incomplete":capture.damaged>0 || capture.truncated || capture.sequence_gaps>0,"points":series.iter().skip(p.offset).take(500).collect::<Vec<_>>()}).to_string())
@@ -212,11 +235,34 @@ impl Diagnostics {
         Ok(correlations([p.off_1, p.on_1, p.off_2, p.on_2])?.to_string())
     }
     #[tool(
-        description = "Start here. Offline coverage, supported profiles and limits. No live ECU access or writes.",
+        description = "With --app --usb, watch this Mac for up to 90 seconds for a possible adapter or one new USB device. Zero for an immediate check. Returns numeric metadata only. Ask the owner to insert only the cable. No interface claim, firmware commands or vehicle traffic.",
+        annotations(read_only_hint = true)
+    )]
+    async fn collect_usb(&self, Parameters(p): Parameters<UsbWatch>) -> Result<String, String> {
+        if !self.usb {
+            return Err("USB metadata disabled. Enable USB identification during setup.".into());
+        }
+        tokio::task::spawn_blocking(move || rrdiagnostics::collect_usb(p.wait_seconds))
+            .await
+            .map_err(|_| "USB collection interrupted".to_string())?
+    }
+    #[tool(
+        description = "With --app, ask the operator for the current snapshot (current) or to review a fresh isolated two-bus test (survey). Show the code to the operator. Wait for coverage.app_session.state ready before analysis. release forgets access. No automatic hardware access.",
+        annotations(read_only_hint = false, destructive_hint = false)
+    )]
+    fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
+        self.app
+            .as_ref()
+            .ok_or("App requests disabled. Configure with --app.")?
+            .request(p.action)
+    }
+    #[tool(
+        description = "Start here. Coverage, supported profiles, limits and app_session state. No direct ECU access or writes.",
         annotations(read_only_hint = true)
     )]
     fn coverage(&self) -> String {
-        json!({"scope":SCOPE,"profiles":profiles(),"operator_capture":self.capture.is_some(),"raw_can":self.raw,"sdd169":self.sdd.is_some(),"pinpoint_library":self.sdd.as_ref().is_some_and(|db|db.has_guidance()),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
+        let view = self.snapshot();
+        json!({"usb_identification":self.usb,"app_session":view.status,"scope":SCOPE,"profiles":profiles(),"operator_capture":view.capture.is_some(),"raw_can":view.raw,"sdd169":self.sdd.is_some(),"pinpoint_library":self.sdd.as_ref().is_some_and(|db|db.has_guidance()),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
     }
 
     #[tool(
@@ -258,11 +304,15 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn diagnose_session(&self) -> String {
-        self.capture
-            .as_ref()
-            .map(|a| self.report(a))
+        let view = self.snapshot();
+        view.capture.as_ref().map(|a|{
+            let mut result=self.report(a);
+            result["app_session"]=view.status;
+            result["raw_can"]=json!(view.raw);
+            result.to_string()
+        })
             .unwrap_or_else(|| {
-                "No operator-selected log. Supply --capture at launch or use analyze_capture."
+                "No operator-selected log. Check coverage, request a session with --app or supply a capture."
                     .into()
             })
     }
@@ -272,7 +322,8 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn read_events(&self, Parameters(p): Parameters<Page>) -> String {
-        let Some(a) = &self.capture else {
+        let view = self.snapshot();
+        let Some(a) = &view.capture else {
             return "No operator-selected log".into();
         };
         json!({"total":a.events.len(),"events":a.events.iter().skip(p.offset).take(100).map(|s|s.chars().take(512).collect::<String>()).collect::<Vec<_>>(),"max_chars_per_event":512}).to_string()
@@ -283,7 +334,7 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn analyze_capture(&self, Parameters(p): Parameters<Log>) -> Result<String, String> {
-        Ok(self.report(&short_log(p.log)?))
+        Ok(self.report(&short_log(p.log)?).to_string())
     }
 
     #[tool(
@@ -315,7 +366,8 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn inspect_packets(&self, Parameters(p): Parameters<Source>) -> Result<String, String> {
-        let a = self.capture.as_ref().ok_or("No operator-selected log")?;
+        let view = self.snapshot();
+        let a = view.capture.as_ref().ok_or("No operator-selected log")?;
         let rows = a
             .packets
             .iter()
@@ -330,7 +382,8 @@ impl Diagnostics {
         annotations(read_only_hint = true)
     )]
     fn extract_field(&self, Parameters(p): Parameters<Extract>) -> Result<String, String> {
-        let a = self.capture.as_ref().ok_or("No operator-selected log")?;
+        let view = self.snapshot();
+        let a = view.capture.as_ref().ok_or("No operator-selected log")?;
         let series = p.field.series(&a.packets)?;
         Ok(json!({"hypothesis":p.field,"count":series.len(),"time_and_value":series.iter().skip(p.offset).take(500).collect::<Vec<_>>()}).to_string())
     }
@@ -405,8 +458,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let usb = args.len() == 2 && args[0] == "--app" && args[1] == "--usb";
+    if usb {
+        args.pop();
+    }
     let raw = args.first().is_some_and(|x| x == "--raw");
+    let app = (args.len() == 1 && args[0] == "--app").then(|| Arc::new(AppClient::default()));
     let capture = match args.as_slice() {
+        [_] if app.is_some() => None,
         [] => None,
         [flag, path] if flag == "--capture" || raw => {
             if !std::fs::symlink_metadata(path)?.is_file() {
@@ -423,14 +482,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             return Err(
-                "Usage: rr-mcp [--capture path.log | --raw path.log] [--sdd path.json]".into(),
+                "Usage: rr-mcp [--app [--usb] | --capture path.log | --raw path.log] [--sdd path.json]"
+                    .into(),
             );
         }
     };
-    Diagnostics { capture, raw, sdd }
-        .serve(rmcp::transport::stdio())
-        .await?
-        .waiting()
-        .await?;
+    Diagnostics {
+        capture,
+        raw,
+        sdd,
+        app,
+        usb,
+    }
+    .serve(rmcp::transport::stdio())
+    .await?
+    .waiting()
+    .await?;
     Ok(())
 }

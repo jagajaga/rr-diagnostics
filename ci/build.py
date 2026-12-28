@@ -22,6 +22,7 @@ for command in [
     ["cargo", "test", "--locked", "--test", "reader"],
     ["cargo", "test", "--locked", "--lib", "mongoose::"],
     ["cargo", "test", "--locked", "--lib", "wire::tests"],
+    ["cargo", "test", "--locked", "--lib", "bridge::"],
     ["cargo", "test", "--locked", "--lib", "sdd::"],
     ["./build.sh"], ["./check-ui.sh"], ["./verify.sh"],
     ["/usr/bin/python3", "tests/mcp.py"], ["./bench/test.sh"],

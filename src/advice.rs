@@ -2,7 +2,80 @@
 use crate::{Analysis, identify};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCOPE: &str = "Offline only. VIN profile selection, DTC references, passive response decoding, capture comparisons, simulation and USB metadata. No authenticated ECU inventory, active vehicle reads, writes, flashing, CCF changes or tuning. Unknown services remain unknown. No evidence of a fault is not evidence of health.";
+pub const SCOPE: &str = "Snapshot analysis only. VIN profile selection, DTC references, passive response decoding, capture comparisons, simulation and USB metadata. No authenticated ECU inventory, direct MCP vehicle reads, writes, flashing, CCF changes or tuning. Unknown services remain unknown. No evidence of a fault is not evidence of health.";
+
+/// Interpretation of a capture, never an address or installed-equipment list.
+/// See reports/L322 legacy networks and SDD tables.md for the model-year sources.
+fn network_evidence(
+    a: &Analysis,
+    year: Option<u16>,
+    routes: &[crate::CandidateRoute],
+) -> serde_json::Value {
+    use serde_json::json;
+    let serial = |prefix: &str| {
+        a.packets
+            .iter()
+            .filter(|p| p.source.starts_with(prefix))
+            .count()
+    };
+    let mut buses = BTreeMap::new();
+    for bus in ["hs0", "ms0"] {
+        let mut fault_reply = vec![];
+        let mut other_reply = vec![];
+        let mut unobserved = vec![];
+        for route in routes.iter().filter(|r| {
+            r.source
+                .split_once(' ')
+                .is_some_and(|(name, _)| name == bus)
+        }) {
+            match a.uds_sources.iter().find(|row| row.source == route.source) {
+                Some(row) if row.last_record_count.is_some() => fault_reply.push(&route.source),
+                Some(_) => other_reply.push(&route.source),
+                None => unobserved.push(&route.source),
+            }
+        }
+        if !routes.is_empty() {
+            buses.insert(bus,json!({"fault_reply":fault_reply,"other_uds_reply":other_reply,"no_matching_uds_evidence":unobserved}));
+        }
+    }
+    let (legacy, audio) = match year {
+        Some(2002..=2003) => (
+            "Separate early DS2 and K-line routes. Verify against the fitted drivetrain and TestBook/T4 records.",
+            "Check I-bus equipment and instrument pack routing.",
+        ),
+        Some(2004) => (
+            "Resolve the early and 2004.5 breakpoint before interpreting serial routes.",
+            "Check the fitted audio network before choosing I-bus or MOST references.",
+        ),
+        Some(2005) => (
+            "Transition architecture. Check legacy serial routing and build-specific wiring.",
+            "Verify MOST fitment and gateway records independently.",
+        ),
+        Some(2006) => (
+            "Both MY06 and MY07 appear in SDD. Check engine, build and DS2 versus KWP variants.",
+            "Check the fitted MOST gateway and downstream devices separately.",
+        ),
+        Some(2007..=2009) => (
+            "DS2 via the instrument cluster is outside the CAN survey. Pin 8 operation on the adapter remains unverified.",
+            "MOST is outside the survey. An ACM reply cannot establish downstream responses or optical continuity.",
+        ),
+        Some(2010..=2012) => (
+            "Recheck installed equipment. Do not apply earlier DS2 assignments to later CAN addresses.",
+            "Check the later MOST equipment and gateway separately. An electrical recording cannot establish optical continuity.",
+        ),
+        _ => (
+            "Need one recognized VIN and build details before selecting legacy references.",
+            "Audio network unassigned.",
+        ),
+    };
+    json!({
+        "year":year, "can_by_log_interface":buses,
+        "ds2_packets":serial("DS2 "), "k_line_packets":serial("K-line "),
+        "legacy":legacy,"audio":audio,
+        "limits":"Only recognized UDS records on exact survey sources are counted. A missing match cannot prove a request was made, a module is fitted or a fault exists. Serial counts do not identify modules. No full vehicle verdict.",
+        "reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/reports/L322%20legacy%20networks%20and%20SDD%20tables.md"
+    })
+}
 
 pub fn summary(a: &Analysis) -> serde_json::Value {
     use serde_json::json;
@@ -50,11 +123,12 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     } else {
         next.insert("Confirm the responding ECU, fault format, status and freeze frame before clearing any memory.".into());
     }
-    let routes = match profiles.as_slice() {
-        [Some(p)] => crate::survey_routes(p.year),
-        _ => vec![],
+    let year = match profiles.as_slice() {
+        [Some(p)] => Some(p.year),
+        _ => None,
     };
-    json!({"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
+    let routes = year.map(crate::survey_routes).unwrap_or_default();
+    json!({"network_evidence":network_evidence(a,year,&routes),"uds_sources":a.uds_sources.iter().take(100).collect::<Vec<_>>(),
     "uds_source_count":a.uds_sources.len(),"route_candidates":routes,
     "uds_limits":"Candidate routes only. No request history. Zero means an explicit empty 59 02 response under its filter. Null means no decoded fault reply. Counts use the last valid positive response. Negative replies include pending responses. Confirm module identity separately.",
     "obd_last_reported_counts":replies.into_iter().take(100).collect::<BTreeMap<_,_>>(),"obd_limits":"Missing categories or sources are unknown. Counts reflect the last decoded reply in capture order.","scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),

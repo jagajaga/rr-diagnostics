@@ -43,7 +43,11 @@ try:
     rpc('notifications/initialized',{},True)
     tools = rpc('tools/list',{})['result']['tools']
     print([x['name'] for x in tools])
-    assert len(tools)==15 and all(x['annotations']['readOnlyHint'] for x in tools)
+    assert len(tools)==17 and [x['name'] for x in tools if not x['annotations']['readOnlyHint']]==['request_session']
+    assert json.loads(call('coverage'))['app_session']['state']=='disabled'
+    rejected('request_session',action='current')
+    rejected('collect_usb',wait_seconds=0)
+    assert not json.loads(call('coverage'))['usb_identification']
     assert json.loads(call('coverage'))['operator_capture']
     assert json.loads(call('coverage'))['sdd169'] == bool(index)
     assert 'sdd_candidates' not in json.loads(call('diagnose_session'))
@@ -105,12 +109,28 @@ try:
     report = json.loads(call('analyze_capture',log=scan))
     replies = {r['source']:r for r in report['uds_sources']}
     assert report['uds_source_count']==4 and len(report['route_candidates'])==20
+    evidence=report['network_evidence']
+    assert evidence['year']==2008 and 'DS2' in evidence['legacy'] and 'MOST' in evidence['audio']
+    hs,ms=(evidence['can_by_log_interface'][k] for k in ['hs0','ms0'])
+    assert sorted(hs['fault_reply'])==['hs0 18DAF110','hs0 18DAF12B']
+    assert hs['other_uds_reply']==['hs0 18DAF118'] and len(hs['no_matching_uds_evidence'])==10
+    assert not ms['fault_reply'] and ms['other_uds_reply']==['ms0 18DAF180'] and len(ms['no_matching_uds_evidence'])==6
+    for year,code,check in [(2002,'C','TestBook'),(2004,'C','2004.5'),(2005,'C','Transition'),(2006,'C','MY06'),(2010,'7','earlier'),(2012,'H','earlier')]:
+        vin='SALLMAM'+code+'3'+'23456789ABC'[year-2002]+'A123456'
+        changed=scan.replace('214C4D414D373338','21'+vin[3:10].encode().hex())
+        ev=json.loads(call('analyze_capture',log=changed))['network_evidence']
+        assert ev['year']==year and check in ev['legacy'],ev
+        if year<2007:
+            assert not ev['can_by_log_interface']
+        else:
+            assert len(ev['can_by_log_interface']['hs0']['no_matching_uds_evidence'])==11
     assert replies['hs0 18DAF110']['module_candidate']=='PCM'
     assert replies['hs0 18DAF12B']['last_record_count']==0
     assert replies['ms0 18DAF180']['last_record_count'] is None
     assert replies['ms0 18DAF180']['last_negative']=='19 · NRC 31'
     assert replies['hs0 18DAF118']['module_candidate'] is None
     mixed = json.loads(call('analyze_capture',log=scan+fixture.read_text()))
+    assert not mixed['network_evidence']['can_by_log_interface'] and mixed['network_evidence']['year'] is None
     assert not mixed['route_candidates'] and all(r['module_candidate'] is None for r in mixed['uds_sources'])
     if index:
         both = json.loads(call('analyze_capture',log=scan+'(0.13) hs0 18DAF12B#075902AF132B2209'))
@@ -119,6 +139,7 @@ try:
     assert 'C1A20' in call('read_events',offset=0)
     assert 'P0401' in call('analyze_capture',log=fixture.read_text())
     legacy=json.loads(call('analyze_capture',log='(0.5) ds2 4304A0E7'))
+    assert legacy['network_evidence']['ds2_packets']==1
     assert legacy['candidate_ids']==['DS2 43'] and legacy['fault_count']==0 and not legacy['obd_last_reported_counts']
     if os.getenv('RR_D4_SESSION'):
         # Public Discovery 4 read replies only. CAN segmentation and timing are synthetic.

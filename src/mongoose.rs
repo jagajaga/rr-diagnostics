@@ -1,6 +1,8 @@
 //! MongoosePro JLR USB transport.
 //! Reference: wheelerlaw/mongoosepro-arm64 dtmonpro.c at 8eddee5.
+mod collection;
 mod serial;
+pub use collection::collect_usb;
 #[cfg(test)]
 pub(crate) use serial::serial_survey_test;
 pub(crate) fn serial_status() -> String {
@@ -132,19 +134,14 @@ impl Pipe for Pipes {
     }
 }
 
-fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
-    let mut matching = nusb::list_devices()
-        .wait()
-        .map_err(|e| e.to_string())?
-        .filter(|d| d.vendor_id() == 0x18e1 && d.product_id() == 0x0104);
-    let info = matching
-        .next()
-        .ok_or("No 18E1:0104 device found. No control request sent.")?;
-    if matching.next().is_some() {
-        return Err("Multiple matching adapters. Connect only one.".into());
-    }
-    let device = info.open().wait().map_err(|e| e.to_string())?;
-    let config = device.active_configuration().map_err(|e| e.to_string())?;
+struct UsbLayout {
+    interrupt: (u8, u8, usize),
+    bulk: u8,
+    numbers: std::collections::BTreeSet<u8>,
+}
+fn validate_configuration(
+    config: nusb::descriptors::ConfigurationDescriptor<'_>,
+) -> Result<UsbLayout, String> {
     let mut layout = Layout::default();
     let mut bulk = None;
     let mut numbers = std::collections::BTreeSet::new();
@@ -175,7 +172,31 @@ fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
             numbers.insert(intf.interface_number());
         }
     }
-    let (number, address, length) = layout.validate()?;
+    Ok(UsbLayout {
+        interrupt: layout.validate()?,
+        bulk: bulk.ok_or("Missing JLR bulk interface")?,
+        numbers,
+    })
+}
+
+fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
+    let mut matching = nusb::list_devices()
+        .wait()
+        .map_err(|e| e.to_string())?
+        .filter(|d| d.vendor_id() == 0x18e1 && d.product_id() == 0x0104);
+    let info = matching
+        .next()
+        .ok_or("No 18E1:0104 device found. No control request sent.")?;
+    if matching.next().is_some() {
+        return Err("Multiple matching adapters. Connect only one.".into());
+    }
+    let device = info.open().wait().map_err(|e| e.to_string())?;
+    let config = device.active_configuration().map_err(|e| e.to_string())?;
+    let UsbLayout {
+        interrupt: (number, address, length),
+        numbers,
+        bulk,
+    } = validate_configuration(config)?;
     // No kernel-driver detach or configuration change. Require all relevant interfaces.
     let mut claims = vec![];
     for n in numbers {
@@ -202,7 +223,7 @@ fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
     };
     let bulk = claims
         .iter()
-        .find(|i| Some(i.interface_number()) == bulk)
+        .find(|i| i.interface_number() == bulk)
         .ok_or("Missing JLR bulk interface")?;
     let mut pipe = Pipes {
         input: bulk.endpoint::<Bulk, In>(0x82).map_err(|e| e.to_string())?,

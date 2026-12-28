@@ -1,0 +1,52 @@
+// Optional macOS interoperability check with the published Claude Persist desktop JARs.
+import java.io.File;
+import java.nio.file.Files;
+import java.util.Map;
+import kotlinx.serialization.json.JsonObject;
+import kotlinx.serialization.json.JsonElementKt;
+import me.jagajaga.persist.desktop.hands.*;
+
+public final class Persist {
+    static final String NAME = "rr-diagnostics-persist";
+
+    static String call(LocalMcp client, String tool, String action) {
+        var input = new JsonObject(action == null ? Map.of() :
+            Map.of("action", JsonElementKt.JsonPrimitive(action)));
+        var response = client.call(NAME, tool, input, () -> false);
+        if (response.getError()) throw new AssertionError(response.getText());
+        return response.getText();
+    }
+
+    public static void main(String[] args) throws Exception {
+        var home = new File(System.getProperty("user.home"));
+        var client = new LocalMcp(new McpConfig(home), StdioMcp::new);
+        try {
+            if (!client.list().getText().contains(NAME)) throw new AssertionError("Missing server");
+            var list = client.tools(NAME).getText();
+            for (var tool : new String[]{"coverage", "request_session", "diagnose_session"})
+                if (!list.contains("- " + tool + ":")) throw new AssertionError(tool);
+            var usb = client.call(NAME, "collect_usb", new JsonObject(
+                Map.of("wait_seconds", JsonElementKt.JsonPrimitive(1))), () -> false);
+            if (usb.getError() || !usb.getText().contains("\"active_commands\":false")
+                    || !usb.getText().contains("\"vehicle_verified\":false")
+                    || usb.getText().contains("/dev/")) throw new AssertionError("Unexpected USB report");
+            System.out.println("Claude Persist desktop USB metadata check passed");
+            var pending = call(client, "request_session", "current");
+            if (!pending.contains("\"waiting\"")) throw new AssertionError(pending);
+            Files.writeString(home.toPath().resolve("pending.json"), pending);
+            for (int i = 0; i < 100; i++) {
+                if (call(client, "coverage", null).contains("\"ready\"")) break;
+                Thread.sleep(50);
+            }
+            var report = call(client, "diagnose_session", null);
+            if (!report.contains("\"synthetic\":true") || !report.contains("\"uds_source_count\":4")
+                    || !report.contains("\"network_evidence\"")) throw new AssertionError("Wrong report");
+            call(client, "request_session", "release");
+            if (!call(client, "coverage", null).contains("\"operator_capture\":false"))
+                throw new AssertionError("Still attached");
+            System.out.println("Claude Persist desktop discovery, tool listing, approval, report and release passed");
+        } finally {
+            client.closeAll();
+        }
+    }
+}

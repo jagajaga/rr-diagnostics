@@ -143,6 +143,58 @@ struct Change: Identifiable {
   @Published var libraryTab = LibraryTab.faults
   @Published var measureRecorded = false
   @Published var specificFields = false
+  private let relay = AppRelay()
+  @Published private(set) var listening = false
+  @Published var request: RelayRequest?
+  @Published private(set) var requestedCapture: UUID?
+  private var originalLog: String?
+  private var scanningFor: UInt64?
+  func allowRequests(_ enabled: Bool, home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    if enabled {
+      let problem = relay.start(home: home.path)
+      listening = problem.isEmpty
+      if !listening { notice = problem }
+    } else {
+      relay.stop()
+      listening = false
+      refreshRequest()
+    }
+  }
+  func refreshRequest() {
+    let next = listening ? relay.poll() : nil
+    if next?.id != request?.id {
+      if let scanningFor, scanningFor == request?.id { stopSurvey() }
+      requestedCapture = next?.survey == false && originalLog != nil ? captureRevision : nil
+    }
+    if next != request { request = next }
+  }
+  func decline(_ id: UInt64) {
+    relay.dismiss(id: id)
+    refreshRequest()
+  }
+  var canShare: Bool {
+    requestedCapture == captureRevision && capture != nil && originalLog?.isEmpty == false
+  }
+  func share(_ id: UInt64, revision: UUID) {
+    refreshRequest()
+    guard request?.id == id, revision == captureRevision, canShare, !busy,
+      let originalLog,
+      relay.share(id: id, confirmed: true, raw: raw, synthetic: example, log: originalLog)
+    else {
+      notice = "The request or capture changed, expired or cannot be shared."
+      return
+    }
+    refreshRequest()
+  }
+  func discardCapture() {
+    if let request, requestedCapture != nil { decline(request.id) }
+    originalLog = nil
+    captureRevision = UUID()
+    unsavedLog = nil
+    capture = nil
+    selectedSource = ""
+    counts = [:]
+  }
   @Published var captureRevision = UUID()
   @Published var query = ""
   @Published var sdd: Sdd?
@@ -243,6 +295,7 @@ struct Change: Identifiable {
     }
   }
   func tick() {
+    if listening { refreshRequest() }
     if let control = activeSurvey { surveyStep = Int(control.progress()) }
     let row = sim.step()
     if page == .signals || recording {
@@ -314,8 +367,24 @@ struct Change: Identifiable {
       } catch { notice = error.localizedDescription }
     }
   }
-  func runAdapter(_ action: AdapterAction, route: CanRoute, serial: Bool) {
+  typealias SurveyRunner = @Sendable (UInt16, String, Bool, SurveyControl) -> VehicleCapture
+  func runAdapter(
+    _ action: AdapterAction, route: CanRoute, serial: Bool, requestID: UInt64? = nil,
+    runSurvey: @escaping SurveyRunner = { year, engine, serial, control in
+      surveyCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
+    }
+  ) {
     guard !busy && (!action.usesCAN || unsavedLog == nil) else { return }
+    if let requestID {
+      refreshRequest()
+      guard let request, request.id == requestID, request.survey, !request.shared,
+        requestedCapture == nil, action == .survey, !surveyRoutes(year: profile.year).isEmpty
+      else {
+        notice = "This scan request is no longer available."
+        return
+      }
+      scanningFor = requestID
+    }
     busy = true
     let year = profile.year
     let engine = profile.engine
@@ -330,6 +399,7 @@ struct Change: Identifiable {
         busy = false
         adapterActive = false
         activeSurvey = nil
+        scanningFor = nil
       }
       let (report, log) = await Task.detached {
         let header = [action.label, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104")]
@@ -337,8 +407,7 @@ struct Change: Identifiable {
           return ((header + [mongooseBench(confirmed: true)]).joined(separator: "\n"), "")
         }
         if let survey {
-          let result = surveyCapture(
-            year: year, engine: engine, serial: serial, confirmed: true, control: survey)
+          let result = runSurvey(year, engine, serial, survey)
           return ((header + [result.note]).joined(separator: "\n"), result.log)
         }
         let result = jlrCapture(
@@ -349,14 +418,25 @@ struct Change: Identifiable {
       if !log.isEmpty {
         let result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
         adopt(result, rawMode: action == .listen, log: log)
+        if let requestID, request?.id == requestID {
+          requestedCapture = captureRevision
+          page = .reader
+        }
       } else if action.usesCAN {
+        if let requestID {
+          decline(requestID)
+          notice = "No new data to share. Review USB devices for details."
+        }
         usb += "\nNo data captured. The open session is unchanged."
       }
     }
   }
   func adopt(
-    _ result: Analysis, rawMode: Bool, url: URL? = nil, log: String? = nil, synthetic: Bool = false
+    _ result: Analysis, rawMode: Bool, url: URL? = nil, log: String? = nil, synthetic: Bool = false,
+    sourceText: String? = nil
   ) {
+    if let request, requestedCapture != nil { decline(request.id) }
+    originalLog = log ?? sourceText
     raw = rawMode
     example = synthetic
     counts = result.packets.reduce(into: [:]) { $0[$1.source, default: 0] += 1 }
@@ -388,7 +468,7 @@ struct Change: Identifiable {
           return
         }
         let result = await Task.detached { inspectLog(log: str, raw: rawMode) }.value
-        adopt(result, rawMode: rawMode, url: url, synthetic: synthetic)
+        adopt(result, rawMode: rawMode, url: url, synthetic: synthetic, sourceText: str)
       } catch { notice = error.localizedDescription }
     }
   }

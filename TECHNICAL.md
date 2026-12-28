@@ -4,7 +4,7 @@
 
 [IDS/SDD training](https://www.jlridssddmongoose.com/index.php?attachment_id=28&dispatch=attachments.getfile) describes a vehicle communications interface, J2534 pass-through, diagnostic sessions, vehicle identity, DTC collection, symptoms and guided applications. [Working with SDD](https://www.jlridssddmongoose.com/index.php?attachment_id=48&dispatch=attachments.getfile) covers the session workflow. A J2534 API contract does not define the USB wire protocol or the OEM data behind applications. Clearing memory can destroy evidence used by a guided diagnostic session. Preserve a baseline first.
 
-RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records and a mutex-protected simulator object. The imported-data parser has no reference to simulator actions. USB inventory and descriptor inspection read metadata. The separate USB view can run a confirmed operation, including fixed OBD requests. MCP has no adapter operation. There is no SDD application runtime, guided test execution, programming, security access, CCF writer or verified OEM command database.
+RR Diagnostics keeps the SwiftUI session in Mac/Session.swift. UniFFI exports Rust records and a mutex-protected simulator object. The imported-data parser has no reference to simulator actions. USB inventory and descriptor inspection read metadata. The separate USB view can run a confirmed operation, including fixed OBD requests. MCP can inspect numeric USB metadata with explicit setup and request in-app review. Only the operator can authorize an adapter operation. There is no SDD application runtime, guided test execution, programming, security access, CCF writer or verified OEM command database.
 
 ## Vehicle selection
 
@@ -139,3 +139,13 @@ The scripted adapter tests cover both widths, VIN and engine mismatches, silence
 4. Keep writes absent until exact procedures, preconditions, abort and recovery paths, feedback and explicit operation-specific confirmations can be verified on appropriate equipment. No simulator value, address or timing is a service specification.
 
 No physical adapter, vehicle, workshop calibration or interactive desktop was tested. The build host reported no devices. No diagnostic packet was sent to a vehicle.
+
+## Local MCP connection
+
+The helper speaks stdio to the client. With `--app` it can send a fixed request kind and four random bytes to `~/.rr-diagnostics/v1.sock`. The app creates that Unix socket only while the listener is enabled. It requires a private directory owned by the current account and takes an exclusive file lock. The code correlates requests within that account. It provides no cryptographic authentication. Trust other processes running under that account. There is no TCP listener.
+
+One socket gets one request, a monotonic local ID and at most one approved UTF-8 capture of up to 8 MiB. The response carries raw and example flags and a big-endian size. No paths or client-provided text are accepted. A changed revision invalidates approval. The helper checks the connection and expiration before providing a snapshot to each tool. The operator can stop a scan or revoke a grant. A disconnected request stops a running requested survey at the next cancellation point.
+
+With `--app --usb`, a separate call to `collect_usb` can enumerate the Mac even when the listener is off. The baseline uses transient nusb device IDs. A match is a DrewTech vendor ID, a local manufacturer or product hint, or a change since the baseline. Two consecutive samples are preferred. A zero-second check or deadline may return a single sample. The 18E1:0104 layout check shares the direct driver's validation function. No firmware or ECU communication follows. No hardware provenance is inferred from this report.
+
+The optional interoperability test uses a local copy of Claude Persist 1.4.1 for macOS and JDK 17. After building, set JAVA_HOME and PERSIST_JARS to the JDK home and the app's Contents/app directory respectively. Run `tests/persist.sh`. This uses the published McpConfig, LocalMcp and StdioMcp classes, a temporary settings directory and a synthetic survey. It includes a one-second USB metadata check. It exercises no signed-in chat, permission dialogs or vehicle commands. The client and JDK are external test dependencies only.

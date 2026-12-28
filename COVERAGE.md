@@ -23,7 +23,7 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 | Exterior lighting | Published references below | Circuit-specific diagnosis, verified LED options and configuration |
 | HVAC, audio, seats, park assist, steering, restraints, immobilizer, instrument cluster, TPMS, differential and other options | Generic log analysis if supported records exist | Module-specific support, DS2, MOST and other legacy protocols |
 | Configuration and service | Temporary simulated changes | CCF and per-module backup, authorization, edit, verification and recovery |
-| AI integration | Local MCP analysis of supplied evidence, opt-in SDD lookups and isolated simulations | Physical actions, arbitrary ECU commands, remote vehicle access |
+| AI integration | Optional USB metadata, operator-approved app snapshots and bench scan requests, model-year evidence, SDD lookups and isolated simulations | Physical actions, arbitrary ECU commands, remote vehicle access |
 
 The [2006–09 IIDTool manual](https://www.fullfatrr.com/gallery/albums/userpics/10672/IIDToolV2.18.05-RR06.pdf) describes separate diagnostic, input/output and configuration functions. It warns that ECU control support varies. [GAP's more recent CCF guidance](https://www.gap-diagnostic.com/faq-items/how-can-i-have-access-to-the-complete-ccf-list/) says BMW-derived modules have individual settings and limits 2005–09 CCF use to entertainment. The older manual also describes CCF workflows. Neither provides a verified field for the requested 2008 mirror or lamp functions. Do not copy options from an L320 or a later L322 based on menu names.
 

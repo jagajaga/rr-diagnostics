@@ -1,9 +1,31 @@
 # Connecting an AI client
 
-1. Move RRDiagnostics.app into Applications. Open **AI connection** and select Codex, Cursor, Claude Desktop or VS Code.
-2. To include a vehicle file, first open it in **Session**, then enable **Share this session on launch** in AI connection. Sharing defaults to off. This stores a file path in the client configuration. Each launch reopens the path even after you switch sessions in the app.
-3. Choose **Set up** and confirm. Restart the client. Ask it to call `coverage`, then `diagnose_session` if you shared a file.
-4. To stop sharing, run setup again with sharing off or choose **Remove**. Restart the client. The toggle controls the next setup, not existing installations.
+## First cable check with Claude-Persist for macOS
+
+1. Move RRDiagnostics.app to Applications and open **AI connection → Claude-Persist**. Keep **Ask in app** selected. Turn on **Allow USB identification on request**. Close Claude Code before changing its settings.
+2. Choose **Set up Claude-Persist** and review the permission. This registers `rr-diagnostics-persist` under `mcpServers` in `~/.claude.json`. Claude Code can also use this server. Existing `rr-diagnostics` entries are separate.
+3. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run `coverage` and `collect_usb`. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
+4. When the chat starts the 90-second watch, **plug only the cable into the Mac**. Leave the vehicle end disconnected. Approve a macOS accessory prompt if shown. No Terminal commands or manual log transfer are needed. An unknown device that was already present can be missed. Repeat with it unplugged at the start.
+
+The helper returns numeric USB details of a possible adapter or one new USB device. It omits names, serial numbers and port paths. It can report an unrelated device if that is what changed. Multiple candidates produce an ambiguous result. Only 18E1:0104 is opened to inspect the active configuration. Even a matching endpoint layout leaves firmware, pins and vehicle support unverified. No interfaces are claimed, no serial port is opened and no vendor or CAN commands are sent. The first check ends there.
+
+USB access is optional and persists in the client settings. It works while RR Diagnostics is closed. To disable it, run setup again with USB identification unchecked or use **Remove**. Stop existing Mac access and restart the client. The in-app listener switch controls session requests only.
+
+[Claude-Persist's local client](https://github.com/jagajaga/claude-persist-apps/blob/18e9ce198dd43057f8bab59797d0806aa3b58fce/desktop/src/main/kotlin/me/jagajaga/persist/desktop/hands/LocalMcp.kt) reuses the same server process across chats. Authorize only trusted chats. A shared snapshot is scoped to the process. Other chats with access to that process may read it. Large tool results can be shortened by the client. Use paged tools for details.
+
+## Share a diagnostic session
+
+1. In **AI connection** select Claude-Persist, Codex, Cursor, Claude Desktop or VS Code, choose **Ask in app**, then **Set up**. Confirm and restart the client after configuration changes. Existing file-only setups need this step to enable app requests.
+2. Open a recording in **Session**. In **AI connection**, turn on **Allow until quit**. Ask the client to call `request_session` with `{"action":"current"}`. For Claude-Persist, **Copy chat request** supplies this prompt. No need to save an unsaved log.
+3. Match the eight-character code in the chat and app. Reject unsolicited requests. Inspect the capture before choosing **Share snapshot**. The full log may contain VINs and private data. The client can send tool results to an AI provider.
+4. Wait for `coverage.app_session.state` to become `ready` with the same code. Use `diagnose_session` and the detail tools below. The synthetic flag reflects the app's example marker. A file without that marker may still contain simulated data.
+5. Choose **Revoke**, turn off the listener or call `request_session` with action `release`. A request expires after five minutes. Sharing expires after 15 minutes. Replacing or discarding a capture closes its grant. Revocation prevents new reads through that helper. It cannot retract data already delivered or stop an in-flight response.
+
+A `survey` request asks the operator to review the experimental two-bus test on an isolated bench. The operator chooses model, engine and transport in the app and confirms the displayed addresses. This can wake devices. Review any new recording in **Session** before separately approving sharing. A cancelled test can have partial results. A failed scan with no data never supplies the older log. The helper accepts no bus selection, address, path or diagnostic bytes from the requesting client.
+
+**File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
+
+## Optional local library
 
 After importing SDD 169 in **Code index**, enable **Allow lookups in the imported SDD library** only if authorized to share that data. Apply setup again and restart the client. This works independently of session sharing. Tool results may reach your AI provider. Manual setup appends `"--sdd", "/absolute/path/to/SDD169.json"` as the last two arguments. The helper validates the index at launch. An invalid index stops startup.
 
@@ -13,7 +35,9 @@ With `coverage.pinpoint_library` enabled, **list_pinpoints** searches symptom ru
 
 For measurements, check `coverage.measurement_library`. If false, reimport the installer in the current app, enable library sharing and restart the helper. Select the profile and first search with `l322_only` enabled. Broader results can refer to other vehicles. A missing module or year condition means SDD did not narrow that field by that condition. A field key is local to this library version. Never convert it into a vehicle request.
 
-For a USB capture, first select **View and save capture** and **Save CAN log**. The server sees received data only. It cannot initiate a USB operation. In `diagnose_session`, `obd_last_reported_counts` includes only categories with decoded replies. An absent category is unknown. A zero is an explicit reported count.
+For a USB capture, share the unsaved session or use **Save CAN log** for file-based access. Only received data is in the capture. In `diagnose_session`, `obd_last_reported_counts` includes only categories with decoded replies. An absent category is unknown. A zero is an explicit reported count.
+
+`network_evidence` groups exact CAN source matches by bus for one recognized 2007–12 VIN. It separates fault responses, other recognized UDS replies and absent evidence. It counts DS2 and K-line records and explains model-year limits on serial and optical coverage. An unmatched address does not establish a missing ECU.
 
 For UDS, `uds_sources` lists up to 100 sources and `uds_source_count` gives the total. `last_record_count` is null until a valid positive 59 02 response appears. Zero means an explicit empty response. `status_availability` comes from that same packet. The last negative response is separate and can include a pending indication. Use `read_events` for order and timing. `route_candidates` describes possible destinations for one identified 2007–12 profile. It cannot show which requests went out. A `module_candidate` also requires a VIN response on the matching hs0 or ms0 source. Verify the module before associating definitions. Matching addresses alone do not authenticate the source. Save the separate USB output to investigate failed or absent replies.
 
@@ -30,15 +54,15 @@ RR Diagnostics includes a local stdio server built with the [official Rust MCP S
   "mcpServers": {
     "rr-diagnostics": {
       "command": "/Applications/RRDiagnostics.app/Contents/Helpers/rr-mcp",
-      "args": []
+      "args": ["--app"]
     }
   }
 }
 ```
 
-To share an existing file, set args to `["--capture", "/absolute/path/to/diagnostic.log"]`. For unfiltered classic CAN use `--raw` in place of `--capture`. Raw mode keeps frame bytes and skips service interpretation. Response mode retains complete ISO-TP and KWP payloads, including unrecognized services. DS2 input preserves the entire legacy reply including address, length, status and check byte. DS2-specific fault meanings remain unknown. The client launches a child process. There is no network listener. The server reads one regular capture file of up to 8 MiB at startup. Changing that file requires restarting the server. Remove the arguments and restart to revoke future sharing. AI clients may retain prior results and transmit them to a provider. Review captures for VINs and private data first. Never commit your personal configuration.
+The optional USB permission uses `["--app", "--usb"]`. For Claude-Persist use the key `rr-diagnostics-persist` in the Claude Code file. To share an existing file, set args to `["--capture", "/absolute/path/to/diagnostic.log"]`. For unfiltered classic CAN use `--raw` in place of `--capture`. Raw mode keeps frame bytes and skips service interpretation. Response mode retains complete ISO-TP and KWP payloads, including unrecognized services. DS2 input preserves the entire legacy reply including address, length, status and check byte. DS2-specific fault meanings remain unknown. The client launches a child process. There is no network listener. In file mode the server reads one regular capture file of up to 8 MiB at startup. Changing that file requires restarting the server. Remove the arguments and restart to revoke future sharing. AI clients may retain prior results and transmit them to a provider. Review captures for VINs and private data first. Never commit your personal configuration.
 
-A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Resources/sample.log`. The server cannot see the running app's memory. A tool call cannot select arbitrary files. Only grant file access via launch configuration. Use immutable copies since each restart reopens the selected path. Use the original response logs described in [technical notes](TECHNICAL.md). CSV recordings of simulated signals and exported summaries are different formats.
+A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Resources/sample.log`. The app sends only an approved snapshot. A tool call cannot select arbitrary files. Only grant file access via launch configuration. Use immutable copies since each restart reopens the selected path. Use the original response logs described in [technical notes](TECHNICAL.md). CSV recordings of simulated signals and exported summaries are different formats.
 
 ## Suggested first request
 
@@ -48,7 +72,9 @@ A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Reso
 
 | Name | Input and output |
 | --- | --- |
-| coverage | Profiles, limits and whether a capture was selected |
+| coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
+| collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
+| request_session | action of current, survey or release. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, faults, signal ranges and next checks |
 | read_events | offset to a page of interpreted records, potentially including VINs |
@@ -64,7 +90,7 @@ A bundled synthetic example is at `/Applications/RRDiagnostics.app/Contents/Reso
 | compare_states | off_1, on_1, off_2, on_2 as separate raw candump logs. At least three frames per ID and length per trial. Byte and bit numbering starts at zero. |
 | simulate_change | action of pump, service, lights, calibrate or clear. For calibrate include offsets_mm in FL, FR, RL, RR order. For clear include module 0 or 1. Each call creates and discards a separate synthetic model. |
 
-All tools are non-persistent. No tool sends CAN, changes the live app, installs a tune or modifies a vehicle. An AI client may draft a repair proposal from these results. Human verification is required. See [coverage and references](COVERAGE.md).
+The helper can ask the app for review. Only the operator can start a bench scan. No tool installs a tune or modifies a vehicle. An AI client may draft a repair proposal from these results. Human verification is required. See [coverage and references](COVERAGE.md).
 
 ## Test a new field
 

@@ -2,11 +2,13 @@ import SwiftUI
 
 enum Client: String, CaseIterable {
   case codex = "Codex"
+  case persist = "Claude-Persist"
   case cursor = "Cursor"
   case desktop = "Claude Desktop"
   case vscode = "VS Code"
   var config: String? {
     switch self {
+    case .persist: return ".claude.json"
     case .cursor: return ".cursor/mcp.json"
     case .desktop: return "Library/Application Support/Claude/claude_desktop_config.json"
     case .vscode: return "Library/Application Support/Code/User/mcp.json"
@@ -25,7 +27,21 @@ struct Connection {
   let client: Client
   let helper: String
   let args: [String]
-  static let name = "rr-diagnostics"
+  // Claude-Persist reads Claude Code first. Keep its entry independent of the
+  // default name, which it can also import from another client on this Mac.
+  var name: String { client == .persist ? "rr-diagnostics-persist" : "rr-diagnostics" }
+  var usbPrompt: String {
+    "Use this Mac’s mcp_tools for server " + name
+      + ". Use mcp_call to check coverage.usb_identification. If enabled, tell me to plug only the Mongoose USB cable into the Mac now, with the vehicle end disconnected. Immediately call collect_usb with wait_seconds 90. Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. If ambiguous or absent, explain and wait. Do not send adapter or vehicle commands. Keep all data private. Stop before any active test."
+  }
+  var persistPrompt: String {
+    "Use this Mac’s mcp_tools for server " + name
+      + ". Use mcp_call on that server to call coverage. "
+      + (args.contains("--app")
+        ? "Call request_session with action current. Show me the code. Wait until coverage.app_session is ready with that code. "
+        : "")
+      + "If operator_capture is true, call diagnose_session. Separate observations, unknown systems and next checks. Never treat a simulation as vehicle evidence."
+  }
   var entry: [String: Any] {
     var value: [String: Any] = ["command": helper, "args": args]
     if client == .vscode { value["type"] = "stdio" }
@@ -33,7 +49,7 @@ struct Connection {
   }
   var json: String {
     let data = try? JSONSerialization.data(
-      withJSONObject: [client.key: [Self.name: entry]],
+      withJSONObject: [client.key: [name: entry]],
       options: [.prettyPrinted, .withoutEscapingSlashes])
     return String(decoding: data ?? Data(), as: UTF8.self)
   }
@@ -88,7 +104,7 @@ struct Connection {
       let proc = Process()
       proc.executableURL = URL(fileURLWithPath: binary)
       proc.arguments =
-        remove ? ["mcp", "remove", Self.name] : ["mcp", "add", Self.name, "--", helper] + args
+        remove ? ["mcp", "remove", name] : ["mcp", "add", name, "--", helper] + args
       proc.environment = ProcessInfo.processInfo.environment.merging([
         "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
       ]) { _, new in new }
@@ -120,9 +136,9 @@ struct Connection {
         "The settings are not plain JSON. They were left untouched. Use manual setup.")
     }
     if remove {
-      guard servers.removeValue(forKey: Self.name) != nil else { return }
+      guard servers.removeValue(forKey: name) != nil else { return }
     } else {
-      servers[Self.name] = entry
+      servers[name] = entry
     }
     root[client.key] = servers
     let data = try JSONSerialization.data(
@@ -143,17 +159,138 @@ struct Connection {
   }
 }
 
+private struct Approval: Identifiable {
+  let id: UInt64
+  let code: String
+  let revision: UUID
+  let scan: Bool
+  let profile: String
+  let serial: Bool
+  let detail: String
+}
+
+private struct AppRequests: View {
+  @ObservedObject var s: Session
+  @State private var approval: Approval?
+  @State private var serial = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("Session requests").font(.headline)
+        Spacer()
+        Toggle(
+          "Allow until quit", isOn: Binding(get: { s.listening }, set: { s.allowRequests($0) })
+        ).toggleStyle(.switch)
+      }
+      if let r = s.request {
+        HStack {
+          Text(r.code).tagText(r.shared ? mint : amber)
+          Text(
+            r.shared
+              ? "Snapshot shared"
+              : r.survey && !s.canShare ? "New two-bus scan" : "Share a snapshot"
+          ).bold()
+          Spacer()
+          Button(r.shared ? "Revoke" : "Decline") { s.decline(r.id) }
+        }
+        if r.shared {
+          Text(
+            "Access ends after 15 minutes. Revoking stops future reads. Your client may retain results."
+          ).foregroundStyle(.secondary)
+        } else if s.canShare {
+          HStack {
+            Text(s.fileName).lineLimit(1).truncationMode(.middle)
+            Text(s.raw ? "Raw CAN" : "Responses").tagText()
+            Spacer()
+            Button("Inspect") { s.page = .reader }
+            Button("Share snapshot…") {
+              approval = Approval(
+                id: r.id, code: r.code, revision: s.captureRevision, scan: false, profile: s.title,
+                serial: serial,
+                detail: "Share the full log for " + s.fileName
+                  + " with this local client? It may contain VINs and private data. Your client may send results to a provider. Compare the code before approving."
+              )
+            }.disabled(s.busy)
+          }
+        } else if !r.survey {
+          Text("No capture was open. Decline, open a session and request it again.")
+            .foregroundStyle(amber)
+        } else if s.activeSurvey != nil {
+          HStack {
+            Text("Scanning · \(s.surveyStep) of \(surveyRoutes(year:s.profile.year).count)")
+            Spacer()
+            Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }.disabled(
+              s.stopping)
+          }
+        } else if s.unsavedLog != nil {
+          Button("Save or discard the current log in Session…") { s.page = .reader }
+        } else if surveyRoutes(year: s.profile.year).isEmpty {
+          Text("No scan for this model year.").foregroundStyle(amber)
+        } else {
+          HStack {
+            Text(s.title)
+            Picker("Transport", selection: $serial) {
+              Text("Direct USB").tag(false)
+              Text("USB serial").tag(true)
+            }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218)
+            Spacer()
+            Button("Review scan…") {
+              approval = Approval(
+                id: r.id, code: r.code, revision: s.captureRevision, scan: true, profile: s.title,
+                serial: serial,
+                detail: s.title + " · "
+                  + AdapterAction.survey.warning(.hs29, serial: serial, year: s.profile.year))
+            }.disabled(s.busy)
+          }
+          Text("Isolated test buses only. Compare the code. Results need a second approval.")
+            .foregroundStyle(amber)
+        }
+      } else {
+        Text(
+          s.listening
+            ? "Waiting for a local client. Check the request code before approving."
+            : "Turn this on to review requests from clients on this Mac. Each scan and snapshot needs your approval."
+        ).foregroundStyle(.secondary)
+      }
+    }.card().alert(item: $approval) { a in
+      Alert(
+        title: Text((a.scan ? "Start test scan · " : "Share snapshot · ") + a.code + "?"),
+        message: Text(a.detail),
+        primaryButton: .default(Text(a.scan ? "Start scan" : "Share")) {
+          if a.scan {
+            guard a.profile == s.title, a.revision == s.captureRevision else { return }
+            s.runAdapter(.survey, route: .hs29, serial: a.serial, requestID: a.id)
+          } else {
+            s.share(a.id, revision: a.revision)
+          }
+        }, secondaryButton: .cancel())
+    }
+  }
+}
+
 struct ConnectionView: View {
   @ObservedObject var s: Session
-  @State private var client = Client.codex
-  @State private var sharing = false
+  @State private var client: Client
+  init(s: Session, initialClient: Client = .codex, initialUSB: Bool = false) {
+    _identifyUSB = State(initialValue: initialUSB)
+    self.s = s
+    _client = State(initialValue: initialClient)
+  }
+  private enum Mode { case app, file, off }
+  @State private var mode = Mode.app
+  var sharing: Bool { mode == .file && s.captureURL != nil }
+  @State private var identifyUSB = false
   @State private var shareSDD = false
   @State private var running = false
   @State private var status = ""
   @State private var confirmation = false
   @State private var removing = false
   var setup: Connection {
-    var args = sharing ? s.captureURL.map { [s.raw ? "--raw" : "--capture", $0.path] } ?? [] : []
+    var args =
+      mode == .app
+      ? ["--app"]
+      : sharing ? s.captureURL.map { [s.raw ? "--raw" : "--capture", $0.path] } ?? [] : []
+    if mode == .app && identifyUSB { args.append("--usb") }
     if shareSDD && s.sdd != nil { args += ["--sdd", s.libraryURL.path] }
     return Connection(
       client: client,
@@ -178,7 +315,10 @@ struct ConnectionView: View {
         } else {
           status =
             (remove ? "Configuration removed." : "Configured · \(count) tools.")
-            + " Restart \(config.client.rawValue) to apply."
+            + (config.client == .persist
+              ? (remove
+                ? " Stop Mac access to close existing connections." : " Use mcp_tools on this Mac.")
+              : " Restart \(config.client.rawValue) to apply.")
         }
       } catch { status = error.localizedDescription }
     }
@@ -186,27 +326,40 @@ struct ConnectionView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
+        AppRequests(s: s)
         VStack(alignment: .leading, spacing: 16) {
           Text("Connect an AI client").font(.title3.bold())
           Picker("Client", selection: $client) {
             ForEach(Client.allCases, id: \.self) { c in Text(c.rawValue).tag(c) }
           }.pickerStyle(.segmented).labelsHidden()
-          Text("RR Diagnostics runs locally. Your client can send tool results to its AI provider.")
+          if client == .persist {
+            Text(
+              "Claude-Persist reads ~/.claude.json on this Mac. Claude Code can also use this entry. Chats with Mac access may share the same session and send results to a provider."
+            ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          } else {
+            Text(
+              "RR Diagnostics runs locally. Your client can send tool results to its AI provider."
+            )
             .foregroundStyle(.secondary)
+          }
           Divider()
           if s.sdd != nil {
             Toggle("Allow lookups in the imported SDD library", isOn: $shareSDD)
           }
-          Toggle("Share this session on launch", isOn: $sharing).disabled(s.captureURL == nil)
-          if let url = s.captureURL {
+          Picker("Session", selection: $mode) {
+            Text("Ask in app").tag(Mode.app)
+            Text("File on launch").tag(Mode.file)
+            Text("No session").tag(Mode.off)
+          }.pickerStyle(.segmented)
+          if mode == .app {
+            Toggle("Allow USB identification on request", isOn: $identifyUSB)
+          }
+          if mode == .file {
             Text(
-              sharing
-                ? "Each launch reads \(url.lastPathComponent), which may include VINs."
-                : "No capture will be attached to this setup."
-            ).foregroundStyle(.secondary)
-          } else {
-            Text("Open a file or save a CAN log in Session before sharing it.")
-              .foregroundStyle(.secondary)
+              s.captureURL.map {
+                "Each launch reads " + $0.lastPathComponent + ", which may include VINs."
+              } ?? "Open a file or save a log first. Until then no capture is attached."
+            ).foregroundStyle(amber)
           }
           HStack {
             Button {
@@ -225,26 +378,36 @@ struct ConnectionView: View {
             }
           }
           if !status.isEmpty { Text(status).foregroundStyle(mint).textSelection(.enabled) }
-        }.card()
+        }.card().disabled(running)
         VStack(alignment: .leading, spacing: 12) {
-          Text("Manual setup").font(.headline)
+          Text(client == .persist ? "Use in Claude-Persist" : "Manual setup").font(.headline)
           Text(
-            "Copy the settings for another client or review them before installing. Restart the client after any change."
+            client == .persist
+              ? "Enable Mac access in Claude-Persist. Paste the request into a trusted chat and review each permission on this Mac."
+              : "Copy the settings for another client or review them before installing. Restart the client after any change."
           ).foregroundStyle(.secondary)
           HStack {
             Button("Copy JSON") { copy(setup.json) }
-            Button("Copy Codex command") {
-              let quote: (String) -> String = {
-                "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            if client == .persist {
+              if setup.args.contains("--usb") {
+                Button("Copy USB request") { copy(setup.usbPrompt) }
               }
-              copy(
-                "codex mcp add rr-diagnostics -- "
-                  + ([setup.helper] + setup.args).map(quote).joined(separator: " "))
+              Button("Copy chat request") { copy(setup.persistPrompt) }
+              Text(setup.name).tagText()
+            } else {
+              Button("Copy Codex command") {
+                let quote: (String) -> String = {
+                  "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'"
+                }
+                copy(
+                  "codex mcp add rr-diagnostics -- "
+                    + ([setup.helper] + setup.args).map(quote).joined(separator: " "))
+              }
             }
           }
-          Text("Offline data only · no ECU writes").foregroundStyle(amber)
+          Text("No automatic scans or ECU writes").foregroundStyle(amber)
         }.card()
-      }.disabled(running)
+      }
     }.alert(
       removing ? "Remove RR Diagnostics?" : "Configure \(client.rawValue)?",
       isPresented: $confirmation
@@ -254,13 +417,20 @@ struct ConnectionView: View {
     } message: {
       Text(
         "This will " + (removing ? "remove" : "add or replace")
-          + " the rr-diagnostics entry in \(client.rawValue). "
+          + " the " + setup.name + " entry in "
+          + (client == .persist
+            ? "~/.claude.json for Claude-Persist and Claude Code. Close Claude Code first. "
+            : client.rawValue + ". ")
+          + (!removing && setup.args.contains("--usb")
+            ? "The helper can report numeric USB details of a possible adapter or one newly attached device on request, even with RR Diagnostics closed. "
+            : "")
           + (!removing && sharing ? "The selected file will be read at every startup. " : "")
           + (!removing && shareSDD
             ? "The AI provider may receive fault and measurement data. Share only if authorized."
             : ""))
     }.onChange(of: client) { _, _ in status = "" }.onChange(of: shareSDD) { _, _ in status = "" }
-      .onChange(of: sharing) { _, _ in status = "" }
+      .onChange(of: identifyUSB) { _, _ in status = "" }
+      .onChange(of: mode) { _, _ in status = "" }
   }
   func copy(_ text: String) {
     NSPasteboard.general.clearContents()

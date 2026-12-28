@@ -4,6 +4,7 @@ import SwiftUI
   @MainActor static func main() throws {
     _ = NSApplication.shared
     try testConnection()
+    try testRelay()
     let s = Session(loadLibrary: false)
     if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
       let db = Sdd.open(path: path)
@@ -61,11 +62,14 @@ import SwiftUI
     }
     precondition(surveyRoutes(year: 2006).isEmpty)
     precondition(AdapterAction.survey.usesCAN && !AdapterAction.survey.selectable)
+    let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: home) }
     for w in [960, 1380] {
       for (idx, p)
         in (Page.allCases + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
-          .adapter, .reader, .adapter,
+          .adapter, .reader, .adapter, .assistant,
         ])
         .enumerated()
       {
@@ -140,11 +144,17 @@ import SwiftUI
           s.adapterActive = true
           s.busy = true
         }
+        if idx == 20 {
+          s.allowRequests(true, home: home)
+          precondition(s.listening)
+          s.request = RelayRequest(id: 1, code: "41C59032", survey: true, shared: false)
+        }
         let host = NSHostingView(
           rootView: Desk(
             s: s,
             action: idx == 17 || idx == 19 ? .survey : idx >= 10 ? .uds : demo ? .scan : .bench,
-            route: idx == 11 ? .ms11 : .hs29, serial: idx == 11
+            route: idx == 11 ? .ms11 : .hs29, serial: idx == 11,
+            initialClient: idx == 20 ? .persist : .codex, initialUSB: idx == 20
           ).frame(width: CGFloat(w), height: 720)
             .environment(
               \.colorScheme, .dark))
@@ -163,6 +173,7 @@ import SwiftUI
           s.adapterActive = false
           s.busy = false
         }
+        if idx == 20 { s.allowRequests(false) }
         print(w, idx, host.bounds, rep.pixelsWide)
         precondition(Int(host.bounds.width) == w)
         try rep.representation(using: .png, properties: [:])!.write(

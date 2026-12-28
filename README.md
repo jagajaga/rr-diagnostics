@@ -35,7 +35,7 @@ For a recording, choose a source in **Session**, then **SDD fields** in **Signal
 1. Open a diagnostic response log or unfiltered classic CAN capture in **Session**. **Open responses** supports ISO-TP, KWP and [classical DS2 frames or serial JSONL](TECHNICAL.md#legacy-ds2-framing). For raw traffic use candump or CSV with the header `epoch,seq,ms,id,dlc,data`. The app builds its source list from the file. The bundled example is synthetic.
 2. Select any source. **Signal explorer** shows timestamps, bytes and available interpretations. Unknown payloads remain accessible.
 3. To test a field, enter an optional hex prefix, zero-based starting bit, width from 1 to 32, signedness, byte order, scale and offset. Start counts from the beginning of the payload including the prefix. Big endian counts from the most significant bit and little endian from the least. The plot displays up to 3,000 recent points. CSV exports the full selected series.
-4. **AI connection** sets up Codex, Cursor, Claude Desktop or VS Code. Other clients can use the manual configuration. Share only logs you intend the client to read. See [the tool reference](MCP.md).
+4. **AI connection** sets up Claude-Persist for macOS, Codex, Cursor, Claude Desktop or VS Code. [First USB check](MCP.md#first-cable-check-with-claude-persist-for-macos) walks through the optional plug-in watch. **Ask in app** lets you review a request and share an unsaved recording. Other clients can use the manual configuration. Share only logs you intend the client to read. See [the tool reference](MCP.md).
 
 ![Signal explorer showing synthetic responses](docs/explorer.png)
 

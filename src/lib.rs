@@ -1,8 +1,9 @@
+pub mod bridge;
 mod sdd;
 pub use sdd::*;
 mod mongoose;
 mod wire;
-pub use mongoose::mongoose_bench;
+pub use mongoose::{collect_usb, mongoose_bench};
 pub use mongoose::{VehicleCapture, jlr_capture, jlr_targets, survey_capture};
 use nusb::MaybeFuture;
 pub use wire::{CandidateRoute, SurveyControl, survey_routes};

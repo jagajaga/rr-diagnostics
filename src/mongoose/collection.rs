@@ -1,0 +1,191 @@
+//! Numeric USB evidence for first contact. No interfaces claimed or model commands.
+//! Names may be useful for matching a clone locally. Never include them in the report.
+use super::*;
+use serde_json::{Value, json};
+use std::time::Instant;
+
+fn recognized(vid: u16, descriptions: [Option<&str>; 2]) -> bool {
+    vid == 0x18e1
+        || descriptions.into_iter().flatten().any(|name| {
+            let name = name.to_ascii_lowercase();
+            ["mongoose", "drewtech", "drew tech", "jlr"]
+                .iter()
+                .any(|key| name.contains(key))
+        })
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Item<K> {
+    key: K,
+    vid: u16,
+    pid: u16,
+    revision: u16,
+    candidate: bool,
+}
+fn select<'a, K: Eq>(baseline: &[Item<K>], current: &'a [Item<K>]) -> Vec<&'a Item<K>> {
+    current
+        .iter()
+        .filter(|item| item.candidate || !baseline.contains(item))
+        .collect()
+}
+
+fn scan() -> Result<Vec<(Item<nusb::DeviceId>, nusb::DeviceInfo)>, String> {
+    let devices = nusb::list_devices()
+        .wait()
+        .map_err(|_| "USB enumeration failed")?;
+    Ok(devices
+        .map(|d| {
+            (
+                Item {
+                    key: d.id(),
+                    vid: d.vendor_id(),
+                    pid: d.product_id(),
+                    revision: d.device_version(),
+                    candidate: recognized(
+                        d.vendor_id(),
+                        [d.manufacturer_string(), d.product_string()],
+                    ),
+                },
+                d,
+            )
+        })
+        .collect())
+}
+fn inspect(info: &nusb::DeviceInfo) -> Value {
+    let interfaces=info.interfaces().take(32).map(|i|json!({
+        "number":i.interface_number(),"class":i.class(),"subclass":i.subclass(),"protocol":i.protocol()
+    })).collect::<Vec<_>>();
+    let mut report =
+        json!({"interfaces":interfaces,"status":"unverified_identifier","device_opened":false});
+    if (info.vendor_id(), info.product_id()) != (0x18e1, 0x0104) {
+        return report;
+    }
+    report["one_matching_serial_port"] = json!(serial::path().is_ok());
+    let Ok(device) = info.open().wait() else {
+        report["status"] = json!("descriptor_access_failed");
+        return report;
+    };
+    report["device_opened"] = json!(true);
+    let Ok(config) = device.active_configuration() else {
+        report["status"] = json!("no_active_configuration");
+        return report;
+    };
+    let mut endpoints = vec![];
+    for interface in config
+        .interface_alt_settings()
+        .filter(|i| i.alternate_setting() == 0)
+    {
+        for e in interface.endpoints() {
+            if endpoints.len() >= 64 {
+                report["status"] = json!("too_many_endpoints");
+                return report;
+            }
+            endpoints.push(json!({"interface":interface.interface_number(),"address":format!("{:02X}",e.address()),
+                "type":format!("{:?}",e.transfer_type()),"max_packet":e.max_packet_size()}));
+        }
+    }
+    report["endpoints"] = json!(endpoints);
+    report["status"] = json!(if validate_configuration(config).is_ok() {
+        "reference_layout_only"
+    } else {
+        "different_layout"
+    });
+    report
+}
+
+fn describe<K: Eq>(selected: &[&Item<K>]) -> Value {
+    let mut report = json!({"state":"no_candidate","active_commands":false,"vehicle_verified":false,
+        "next":"No matching USB device. Check the Mac accessory prompt and data cable. Start the watch before inserting an unknown revision."});
+    if selected.len() > 1 {
+        report["state"] = json!("ambiguous");
+        report["next"] = json!(
+            "Multiple candidates or USB changes. Repeat with one cable and no other device changes."
+        );
+    } else if let [item] = selected {
+        report["state"] = json!(if item.candidate {
+            "possible_adapter"
+        } else {
+            "unidentified_insertion"
+        });
+        report["usb_id"] = json!(format!("{:04X}:{:04X}", item.vid, item.pid));
+        report["device_release"] = json!(format!("{:04X}", item.revision));
+        report["next"] = json!(
+            "Check the physical cable label and a known-good reference trace. USB identifiers alone do not establish firmware, bus or vehicle support. Do not send probes."
+        );
+    }
+    report
+}
+
+static WATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
+    if wait_seconds > 90 {
+        return Err("Wait must be 0 to 90 seconds".into());
+    }
+    let _guard = WATCH
+        .try_lock()
+        .map_err(|_| "A USB watch is already running")?;
+    let start = Instant::now();
+    let mut rows = scan()?;
+    let baseline = rows
+        .iter()
+        .map(|(item, _)| item.clone())
+        .collect::<Vec<_>>();
+    let mut last = None;
+    loop {
+        let now = rows
+            .iter()
+            .map(|(item, _)| item.clone())
+            .collect::<Vec<_>>();
+        let selected = select(&baseline, &now);
+        let expired = start.elapsed() >= Duration::from_secs(wait_seconds.into());
+        let keys = selected.iter().map(|d| d.key).collect::<Vec<_>>();
+        // Let the device settle for two consecutive samples unless asked for an immediate snapshot.
+        let stable = !selected.is_empty() && last.as_ref() == Some(&keys);
+        if expired || stable {
+            let mut report = describe(&selected);
+            report["elapsed_ms"] = json!(start.elapsed().as_millis());
+            report["stable_samples"] = json!(stable);
+            if let [only] = selected.as_slice()
+                && let Some((_, info)) = rows.iter().find(|(d, _)| d.key == only.key)
+            {
+                report["metadata"] = inspect(info);
+            }
+            return Ok(report.to_string());
+        }
+        last = Some(keys);
+        std::thread::sleep(Duration::from_millis(500));
+        rows = scan()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn usb_evidence_excludes_unrelated_baseline_and_rejects_ambiguity() {
+        let item = |key, vid, pid| Item {
+            key,
+            vid,
+            pid,
+            revision: 0x100,
+            candidate: recognized(vid, [None, None]),
+        };
+        let baseline = [item(1, 0xabcd, 0x9876)];
+        let before = describe(&select(&baseline, &baseline));
+        assert_eq!(before["state"], "no_candidate");
+        assert!(!before.to_string().contains("ABCD"));
+        let mut now = vec![baseline[0].clone(), item(2, 0x1234, 0x5678)];
+        let inserted = describe(&select(&baseline, &now));
+        assert_eq!(inserted["usb_id"], "1234:5678");
+        assert_eq!(inserted["state"], "unidentified_insertion");
+        now.push(item(3, 0x18e1, 0x0104));
+        let many = describe(&select(&baseline, &now));
+        assert_eq!(many["state"], "ambiguous");
+        assert!(many.get("usb_id").is_none());
+        let known = describe(&select(&now, &now));
+        assert_eq!(known["usb_id"], "18E1:0104");
+        assert_eq!(known["vehicle_verified"], false);
+        assert!(recognized(0, [Some("Mongoose JLR"), None]));
+        assert!(collect_usb(91).is_err());
+    }
+}

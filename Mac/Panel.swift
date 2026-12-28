@@ -47,6 +47,8 @@ struct Desk: View {
   @State var action = AdapterAction.bench
   @State var route = CanRoute.hs29
   @State var serial = false
+  var initialClient = Client.codex
+  var initialUSB = false
   @State private var filter = ""
   @State private var device = ""
   var body: some View {
@@ -57,6 +59,14 @@ struct Desk: View {
         HStack {
           Text(s.page.rawValue).font(.system(size: 27, weight: .semibold))
           Spacer()
+          if let r = s.request, s.page != .assistant {
+            Button {
+              s.page = .assistant
+            } label: {
+              Text((r.shared ? "Sharing · " : "AI request · ") + r.code).tagText(
+                r.shared ? mint : amber)
+            }.buttonStyle(.plain)
+          }
           if [.modules, .signals, .workshop].contains(s.page) {
             Text("SIMULATION ONLY").tagText(amber)
           } else if s.page == .adapter {
@@ -73,7 +83,8 @@ struct Desk: View {
           case .reader: reader
           case .explore: Explorer(s: s)
           case .library: library
-          case .assistant: ConnectionView(s: s)
+          case .assistant:
+            ConnectionView(s: s, initialClient: initialClient, initialUSB: initialUSB)
           case .adapter: adapter
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -295,10 +306,7 @@ struct Desk: View {
             .alert("Discard the unsaved capture?", isPresented: $discardConfirmation) {
               Button("Cancel", role: .cancel) {}
               Button("Discard", role: .destructive) {
-                s.unsavedLog = nil
-                s.capture = nil
-                s.selectedSource = ""
-                s.counts = [:]
+                s.discardCapture()
               }
             }
         } else {
