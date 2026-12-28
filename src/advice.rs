@@ -236,7 +236,13 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     "obd_last_reported_counts":replies.into_iter().take(100).collect::<BTreeMap<_,_>>(),"obd_limits":"Missing categories or sources are unknown. Counts reflect the last decoded reply in capture order.","scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),
  "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"sequence_gaps":a.sequence_gaps,"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
  "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100});
+    let telemetry = (!a.telemetry_sources.is_empty()).then(|| json!({
+        "windows":crate::wire::monitor::MAX_READS, "sources":a.telemetry_sources,
+        "samples":a.samples,
+        "limits":"Mode 01 responses in sequential windows, with independent support per source. Adapter receipt times in seconds. No VIN, bank assignment, verified ECU identity or cause inferred. Counts exclude the initial support read."
+    }));
     let recording = json!({
+        "obd_telemetry":telemetry,
         "vin_search":a.vin_search,
         "obd_frame_count":a.obd_frames.len(),
         "obd_frames":a.obd_frames.iter().take(32).collect::<Vec<_>>(),

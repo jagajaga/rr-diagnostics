@@ -1,5 +1,7 @@
 mod broadcast;
-pub use broadcast::{BlockDifference, BroadcastComparison, ConfigurationBroadcast, compare_broadcasts};
+pub use broadcast::{
+    BlockDifference, BroadcastComparison, ConfigurationBroadcast, compare_broadcasts,
+};
 mod heater_can;
 pub(crate) mod heater_ds2;
 pub use heater_can::HeaterTrace;
@@ -18,6 +20,9 @@ pub use parts::ModulePart;
 pub(crate) mod archive;
 pub use archive::SnapshotCoverage;
 mod obd;
+mod telemetry;
+pub(crate) use telemetry::TELEMETRY_LIMIT;
+pub use telemetry::{TelemetrySource, telemetry_log};
 mod uds;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 pub use obd::ObdFrame;
@@ -34,6 +39,7 @@ pub struct VinSearchEvidence {
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub telemetry_sources: Vec<TelemetrySource>,
     pub configuration_broadcasts: Vec<ConfigurationBroadcast>,
     pub vin_search: Option<VinSearchEvidence>,
     pub snapshot_coverage: Vec<SnapshotCoverage>,
@@ -378,6 +384,8 @@ pub struct ScanOutcome {
     pub operation: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub monitor_dids: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub obd_windows: Vec<u8>,
     pub incomplete: bool,
     pub operator_stop: bool,
     pub cleanup_uncertain: bool,
@@ -397,6 +405,13 @@ impl ScanOutcome {
                 || self.monitor_dids.contains(&0xf190)
                 || self.monitor_dids.iter().collect::<BTreeSet<_>>().len()
                     != self.monitor_dids.len())
+        {
+            return false;
+        }
+        if !self.obd_windows.is_empty()
+            && (self.operation != "monitor"
+                || self.obd_windows.len() > crate::wire::monitor::MAX_READS + 1
+                || self.obd_windows.iter().any(|&v| !(1..=3).contains(&v)))
         {
             return false;
         }
@@ -535,6 +550,9 @@ pub(crate) fn annotate_with_plan(
         missing_secondary: count("7E9 no decoded reply"),
         ..Default::default()
     };
+    if outcome.operation == "monitor" {
+        outcome.obd_windows = telemetry::journal_windows(note);
+    }
     if matches!(
         outcome.operation.as_str(),
         "survey" | "inspection" | "media"
@@ -832,6 +850,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         }
         parts::mark_conflicts(&mut out);
         obd::summarize(&mut out);
+        telemetry::summarize(&log, &mut out);
         out.uds_sources = uds::summarize(&out);
         archive::summarize(&mut out);
     } else {

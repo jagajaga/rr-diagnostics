@@ -3,7 +3,7 @@
 pub(crate) mod freeze;
 mod jlr;
 mod measurement;
-mod monitor;
+pub(crate) mod monitor;
 pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
 mod pin8;
 mod power;
@@ -594,6 +594,7 @@ mod tests {
     mod pin8_tests;
     mod power_tests;
     mod snapshot_tests;
+    mod telemetry_tests;
     mod timeline_tests;
     mod transaction_tests;
     mod vin_tests;
@@ -753,6 +754,21 @@ mod tests {
                         r.extend(frame);
                     }
                     _ => {}
+                }
+            }
+            if op == 8 && word(b, 4) == ISO && self.fault.starts_with("monitor") {
+                // Script distinct adapter ticks in successive response windows.
+                let mut offset = 0;
+                while offset < r.len() {
+                    if word(&r, offset + 8) == 9 {
+                        let stamp = if self.fault == "monitor timestamp" {
+                            0
+                        } else {
+                            self.reads.len() as u32 * 1_400_000
+                        };
+                        r[offset + 20..offset + 24].copy_from_slice(&stamp.to_le_bytes());
+                    }
+                    offset += word(&r, offset) as usize + 4;
                 }
             }
             for part in r.chunks(13) {
@@ -1264,6 +1280,7 @@ mod tests {
         for reason in [
             "monitor wrong",
             "monitor duplicate",
+            "monitor timestamp",
             "monitor mismatch",
             "monitor empty",
             "silent",

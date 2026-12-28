@@ -79,10 +79,18 @@ import SwiftUI
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = analyze(log: log)
       let lines = SignalSeries.group(analysis.samples)
-      guard lines.count == 1, lines[0].signal == "RPM",
-        lines[0].values.map(\.value) == [800, 832, 936]
-      else { exit(1) }
+      if analysis.scanOutcome?.operation == "monitor" {
+        guard lines.count == 2, analysis.samples.count == 36,
+          analysis.telemetrySources.count == 1, analysis.telemetrySources.first?.answered == 36
+        else { exit(1) }
+      } else {
+        guard lines.count == 1, lines[0].signal == "RPM",
+          lines[0].values.map(\.value) == [800, 832, 936]
+        else { exit(1) }
+      }
       session.adopt(analysis, rawMode: false, url: URL(fileURLWithPath: path), synthetic: true)
+      if analysis.scanOutcome?.operation == "monitor",
+        !session.diagnosticReport.contains("36 requested · 36 answered · 0 missing") { exit(1) }
       session.page = .signals
       print("Telemetry · packaged RPM channel verified")
     }
@@ -143,7 +151,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false,
-            media: false, freeze: false, timeline: false,
+            media: false, freeze: false, telemetry: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
@@ -336,12 +344,13 @@ import SwiftUI
       }
     }
     let freeze = ProcessInfo.processInfo.environment["RR_FREEZE_REQUEST"] == "1"
+    let telemetry = ProcessInfo.processInfo.environment["RR_TELEMETRY_REQUEST"] == "1"
     let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
     let inspection = ProcessInfo.processInfo.environment["RR_INSPECTION_REQUEST"] == "1"
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || media || freeze || timeline || timelineIdle {
+    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || media || freeze || telemetry || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -350,8 +359,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !media && !freeze && !timeline, vinSearch: search,
-        inspection: inspection, media: media, freeze: freeze, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !media && !freeze && !telemetry && !timeline, vinSearch: search,
+        inspection: inspection, media: media, freeze: freeze, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
       if timelineIdle { session.request = nil }
       if timeline {
         session.timelineSeconds = 180
@@ -366,7 +375,9 @@ import SwiftUI
       }
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
       if freeze, session.request?.scanAction != .freeze { exit(1) }
+      if telemetry, session.request?.scanAction != .monitor { exit(1) }
       print(timelineIdle ? "Dual CAN · local client prompt"
+                   : telemetry ? "OBD · pending telemetry request without a capture grant"
                    : freeze ? "OBD · pending freeze frame request without a capture grant"
                    : timeline ? "Dual CAN · recording request without a capture grant"
                    : media ? "Media scan · pending review without a capture grant"

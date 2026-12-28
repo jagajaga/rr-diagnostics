@@ -96,7 +96,9 @@ struct Desk: View {
           {
             Button("Recording · Stop") { s.stopTimeline() }.disabled(s.stopping)
           }
-          if s.activeMonitor != nil && s.page != .signals {
+          if s.activeMonitor != nil && s.page != .signals
+            && !(s.page == .assistant && s.request.map { s.runningRequest($0.id) } == true)
+          {
             Button("Recording · Stop") { s.stopMonitor() }.disabled(s.stopping)
           }
           if s.page == .adapter || s.adapterActive {

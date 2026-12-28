@@ -1747,3 +1747,41 @@ fn broadcast_isolates_epochs_and_partial_clips() {
         2
     );
 }
+
+#[test]
+fn telemetry_checks_the_full_recording_before_sharing() {
+    let log = include_str!("fixtures/obd-telemetry.log");
+    let a = analyze(log.into());
+    let report = summary(&a);
+    let tele = &report["obd_telemetry"];
+    assert_eq!(tele["windows"], 36);
+    assert_eq!(tele["sources"][0]["requested"], 36);
+    assert_eq!(tele["samples"].as_array().unwrap().len(), 36);
+    let only_rpm = log
+        .replace("08100000", "00100000")
+        .replace("0341057800000000", "04410C0C80000000");
+    assert!(telemetry_log(only_rpm.clone()));
+    let (meta, raw) = log.split_once('\n').unwrap();
+    let mut reversed = raw.lines().collect::<Vec<_>>();
+    reversed.swap(1, 2);
+    for invalid in [
+        raw.to_string(),
+        format!("{meta}\n{}", reversed.join("\n")),
+        log.lines().take(37).collect::<Vec<_>>().join("\n"),
+        format!("{log}\n# other session"),
+        format!("{log}\n(53.000000) hs0 7E8#04410C0C80000000"),
+        log.replace("\"obd_windows\"", "\"old\""),
+        log.replace("\"cleanup_uncertain\":false", "\"cleanup_uncertain\":true"),
+        log.replace("\"incomplete\":false", "\"incomplete\":true"),
+        log.replace("\"missing_secondary\":37", "\"missing_secondary\":36"),
+        log.replacen("[1,1,1", "[1,2,1", 1),
+        log.replacen("3.800000", "2.400000", 1),
+        log.replacen("7E8#0441", "7E9#0441", 1),
+        log.replace("08100000", "00100000"),
+        only_rpm.replacen("3.800000", "2.399000", 1),
+    ] {
+        assert_ne!(invalid, log);
+        assert!(!telemetry_log(invalid.clone()), "{invalid}");
+        assert!(summary(&analyze(invalid))["obd_telemetry"].is_null());
+    }
+}

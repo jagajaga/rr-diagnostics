@@ -196,7 +196,7 @@ struct ConnectionApproval: Identifiable {
     guard let scan, let r = session.request, !r.shared,
       r.id == id, r.code == code, r.scanAction == scan, session.requestedCapture == nil,
       session.unsavedLog == nil, profile == session.title, revision == session.captureRevision,
-      serial == selectedSerial
+      serial == selectedSerial, !r.telemetry || serial == session.transportSerial
     else { return nil }
     return scan
   }
@@ -204,7 +204,8 @@ struct ConnectionApproval: Identifiable {
   @MainActor func currentShare(in session: Session, serial selectedSerial: Bool) -> Bool {
     guard scan == nil, let r = session.request, !r.shared, r.id == id, r.code == code,
       session.canShare, profile == session.title, revision == session.captureRevision,
-      serial == selectedSerial else { return false }
+      serial == selectedSerial, !r.telemetry || serial == session.transportSerial
+    else { return false }
     return true
   }
 }
@@ -299,7 +300,11 @@ private struct AppRequests: View {
   let copyRecording: (() -> Void)?
   @State private var approval: ConnectionApproval?
   @State private var measurement: MeasurementReview?
-  @State private var serial = false
+  @State private var scanSerial = false
+  private var transport: Binding<Bool> {
+    s.request?.telemetry == true ? $s.transportSerial : $scanSerial
+  }
+  private var serial: Bool { transport.wrappedValue }
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
@@ -345,7 +350,7 @@ private struct AppRequests: View {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
             Text(s.raw ? "Raw CAN" : "Responses").tagText()
             Spacer()
-            Button("Inspect") { s.page = r.freeze ? .faults : .reader }
+            Button("Inspect") { s.page = r.telemetry ? .signals : r.freeze ? .faults : .reader }
             Button("Share snapshot…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
@@ -355,15 +360,15 @@ private struct AppRequests: View {
               )
             }.disabled(s.busy)
           }
+        } else if s.runningRequest(r.id) && s.activeMonitor != nil {
+          HStack {
+            Text("Recording · \(s.pendingReadings.count) samples")
+            Spacer()
+            Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopMonitor() }.disabled(
+              s.stopping)
+          }
         } else if let m = r.measurement {
-          if s.runningRequest(r.id) && s.activeMeasurement != nil {
-            HStack {
-              Text("Recording · \(s.pendingReadings.count) samples")
-              Spacer()
-              Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopMonitor() }.disabled(
-                s.stopping)
-            }
-          } else if s.unsavedLog != nil {
+          if s.unsavedLog != nil {
             Button("Save or discard the current log in Session…") { s.page = .reader }
           } else if let review = s.measurementReview(requestID: r.id) {
             HStack {
@@ -405,12 +410,13 @@ private struct AppRequests: View {
         } else if let action = r.scanAction {
           HStack {
             Text(r.vinSearch ? "VIN only · HS and MS" : s.title)
-            Picker("Transport", selection: $serial) {
+            Picker("Transport", selection: transport) {
               Text("Direct USB").tag(false)
               Text("USB serial").tag(true)
-            }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218)
+            }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218).disabled(s.busy)
             Spacer()
-            Button(r.vinSearch ? "Review VIN search…" : r.freeze ? "Review read…" : "Review scan…") {
+            Button(r.vinSearch ? "Review VIN search…" : r.freeze ? "Review read…"
+              : r.telemetry ? "Review recording…" : "Review scan…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: action, profile: s.title,
                 serial: serial,
@@ -418,7 +424,10 @@ private struct AppRequests: View {
                   + action.warning(.hs29, serial: serial, year: s.profile.year))
             }.disabled(s.busy)
           }
-          if action == .inspection || action == .media || action == .freeze {
+          if r.telemetry {
+            Text("Check support, then send up to 36 requests for RPM, coolant temperature, speed, engine load, manifold pressure and airflow.")
+              .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          } else if action == .inspection || action == .media || action == .freeze {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text("Isolated test buses only. Compare the code. Results need a second approval.")
@@ -447,11 +456,13 @@ private struct AppRequests: View {
             : a.scan == .inspection ? "Detailed scan · "
             : a.scan == .media ? "Media scan · "
             : a.scan == .freeze ? "Read OBD freeze frame · "
+            : a.scan == .monitor ? "Record OBD telemetry · "
             : a.scan != nil ? "Start test scan · " : "Share snapshot · ")
             + a.code + "?"),
         message: Text(a.detail),
         primaryButton: .default(
-          Text(a.scan == .identify ? "Find VIN" : a.scan == .freeze ? "Read" : a.scan != nil ? "Start scan" : "Share")
+          Text(a.scan == .identify ? "Find VIN" : a.scan == .freeze ? "Read"
+            : a.scan == .monitor ? "Record" : a.scan != nil ? "Start scan" : "Share")
         ) {
           if a.scan != nil {
             guard let action = a.currentScan(in: s, serial: serial) else {

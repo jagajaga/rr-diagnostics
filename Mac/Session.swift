@@ -171,6 +171,7 @@ extension RelayRequest {
     if inspection { return .inspection }
     if media { return .media }
     if freeze { return .freeze }
+    if telemetry { return .monitor }
     return nil
   }
 }
@@ -280,6 +281,7 @@ struct TimelineShare: Identifiable {
   @Published var profile: Profile {
     didSet {
       if oldValue.year != profile.year || oldValue.engine != profile.engine {
+        invalidateTelemetryApproval()
         configuration = ConfigurationReview()
         broadcastReview = BroadcastReview()
       }
@@ -351,7 +353,16 @@ struct TimelineShare: Identifiable {
       && current.serial == review.serial && current.revision == review.revision
   }
   @Published var pendingReadings = [Reading]()
-  @Published var transportSerial = false
+  @Published var transportSerial = false {
+    didSet {
+      if oldValue != transportSerial { invalidateTelemetryApproval() }
+    }
+  }
+  private func invalidateTelemetryApproval() {
+    guard let request, request.telemetry, scanningFor == request.id || requestedCapture != nil
+    else { return }
+    decline(request.id)
+  }
   @Published var sourceIndex = SourceIndex()
   @Published var sessionJournal = ""
   var captureWarning: String? {
@@ -432,7 +443,7 @@ struct TimelineShare: Identifiable {
     if next?.id != request?.id {
       if let scanningFor, scanningFor == request?.id {
         if activeTimeline != nil { stopTimeline() }
-        else if activeMeasurement != nil { stopMonitor() }
+        else if activeMonitor != nil { stopMonitor() }
         else { stopSurvey() }
       }
       clearTimelineShare()
@@ -676,6 +687,9 @@ struct TimelineShare: Identifiable {
         year: m.year, engine: m.engine, keys: m.keys, serial: m.serial, confirmed: true,
         control: c)
     },
+    runTelemetry: @escaping @Sendable (Bool, MonitorControl) -> VehicleCapture = { serial, control in
+      monitorCapture(serial: serial, confirmed: true, control: control)
+    },
     runFreeze: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
       freezeCapture(serial: serial, confirmed: true, control: control)
@@ -722,6 +736,7 @@ struct TimelineShare: Identifiable {
     if let requestID {
       refreshRequest()
       guard let request, request.id == requestID, !request.shared, requestedCapture == nil,
+        !request.telemetry || (measurement == nil && serial == transportSerial),
         request.scanAction == action
           || (request.measurement != nil && action == .monitor
             && measurement.map(stillCurrent) == true)
@@ -736,9 +751,12 @@ struct TimelineShare: Identifiable {
     let engine = profile.engine
     let survey = action.usesSurveyControl ? SurveyControl() : nil
     let recording = action == .monitor ? MonitorControl() : nil
+    let obdMonitor = action == .monitor && measurement == nil
+    let initialRevision = captureRevision
     activeMeasurement = measurement
     activeMonitor = recording
     if recording != nil {
+      if obdMonitor { useSddMonitor = false }
       pendingReadings = []
       focusMeasurement = nil
       page = .signals
@@ -790,7 +808,7 @@ struct TimelineShare: Identifiable {
             let result = runMeasurement(measurement, recording)
             return ((header + [result.note]).joined(separator: "\n"), result.log)
           }
-          let result = monitorCapture(serial: serial, confirmed: true, control: recording)
+          let result = runTelemetry(serial, recording)
           return responses(result)
         }
         if let survey {
@@ -806,12 +824,9 @@ struct TimelineShare: Identifiable {
       usb = report
       if !log.isEmpty {
         var result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
-        if let recording {
-          pendingReadings.append(contentsOf: recording.drain())
-          result.samples = pendingReadings
-        }
+        if obdMonitor, requestID != nil { refreshRequest() }
         var savedLog = log
-        if action.usesSurveyControl && stopping && result.scanOutcome?.operatorStop != true,
+        if (action.usesSurveyControl || obdMonitor) && stopping && result.scanOutcome?.operatorStop != true,
           log.hasPrefix("# rr-scan-v1 "),
           let frames = log.split(separator: "\n", maxSplits: 1).last, frames.first == "("
         {
@@ -819,6 +834,15 @@ struct TimelineShare: Identifiable {
           usb = "Incomplete session · Stopped by operator\n" + report
           savedLog = annotateScan(log: String(frames), note: usb, operation: action.rawValue, year: year)
           result = await Task.detached { [savedLog] in inspectLog(log: savedLog, raw: false) }.value
+        }
+        if obdMonitor, let requestID, initialRevision != captureRevision {
+          decline(requestID)
+          notice = "The open session changed. The recording was discarded."
+          return
+        }
+        if let recording {
+          pendingReadings.append(contentsOf: recording.drain())
+          result.samples = pendingReadings
         }
         adopt(result, rawMode: action == .listen, log: savedLog)
         sessionJournal = usb
@@ -851,10 +875,11 @@ struct TimelineShare: Identifiable {
           page = .systems
         }
         if let requestID, request?.id == requestID {
-          if action == .freeze {
+          if action == .freeze || obdMonitor {
             refreshRequest()
-            guard request?.id == requestID, request?.freeze == true, !stopping,
-              year == profile.year, engine == profile.engine, freezeLog(log: savedLog)
+            guard request?.id == requestID, request?.scanAction == action, !stopping,
+              year == profile.year, engine == profile.engine,
+              obdMonitor ? (serial == transportSerial && telemetryLog(log: savedLog)) : freezeLog(log: savedLog)
             else {
               if request?.id == requestID { decline(requestID) }
               notice = "The OBD read or request changed or was incomplete. Results stay on this Mac."
@@ -862,7 +887,7 @@ struct TimelineShare: Identifiable {
             }
           }
           requestedCapture = captureRevision
-          page = .reader
+          page = obdMonitor ? .signals : .reader
         }
       } else if action.replacesSession {
         if let requestID {

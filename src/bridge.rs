@@ -1,6 +1,7 @@
 //! One local operator-reviewed request at a time. This protocol carries no
 //! adapter arguments, file paths or text for the operator to act on.
 use crate::MAX_MONITOR_KEYS;
+use crate::capture::TELEMETRY_LIMIT;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
@@ -109,6 +110,7 @@ pub struct RelayRequest {
     pub inspection: bool,
     pub media: bool,
     pub freeze: bool,
+    pub telemetry: bool,
     pub timeline: bool,
     pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
@@ -154,7 +156,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' | b'B' | b'V' | b'I' | b'A' | b'F' | b'T' => None,
+                b'C' | b'S' | b'B' | b'V' | b'I' | b'A' | b'F' | b'P' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -177,6 +179,7 @@ impl Peer {
                 inspection: self.header[0] == b'I',
                 media: self.header[0] == b'A',
                 freeze: self.header[0] == b'F',
+                telemetry: self.header[0] == b'P',
                 timeline: self.header[0] == b'T',
                 shared: false,
             });
@@ -370,6 +373,14 @@ impl AppRelay {
         {
             return false;
         }
+        if request.telemetry
+            && (flags & 1 != 0
+                || bytes.len() > TELEMETRY_LIMIT
+                || !std::str::from_utf8(&bytes)
+                    .is_ok_and(|log| crate::telemetry_log(log.to_owned())))
+        {
+            return false;
+        }
         if request.media
             && (flags & 1 != 0 || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::media_log))
         {
@@ -463,6 +474,7 @@ mod tests {
         let (mut socket, req) = open();
         assert!(
             req.freeze
+                && !req.telemetry
                 && !req.shared
                 && !req.timeline
                 && !req.survey
@@ -493,6 +505,66 @@ mod tests {
         let mut data = vec![0; log.len() + 5];
         socket.read_exact(&mut data).unwrap();
         assert_eq!(data[0], 2);
+        assert_eq!(&data[1..5], &(log.len() as u32).to_be_bytes());
+        assert_eq!(&data[5..], log.as_bytes());
+        relay.dismiss(req.id);
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn telemetry_requires_new_approval_and_a_complete_monitor_log() {
+        let dir = std::env::temp_dir().join(format!("rrp-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = || {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(b"P1234").unwrap();
+            (socket, relay.poll().unwrap())
+        };
+        let (mut declined, old) = open();
+        relay.dismiss(old.id);
+        assert_eq!(declined.read(&mut [0]).unwrap(), 0);
+        let (mut socket, req) = open();
+        assert!(
+            req.telemetry
+                && !req.shared
+                && !req.freeze
+                && !req.timeline
+                && !req.survey
+                && !req.board
+                && !req.vin_search
+                && !req.inspection
+                && !req.media
+                && req.measurement.is_none()
+        );
+        let log = include_str!("../tests/fixtures/obd-telemetry.log");
+        assert!(!relay.share(old.id, true, false, false, log.into()));
+        assert!(!relay.share(req.id, false, false, false, log.into()));
+        assert!(!relay.share(req.id, true, true, false, log.into()));
+        for invalid in [
+            include_str!("../tests/fixtures/obd-freeze.log").to_owned(),
+            include_str!("../tests/fixtures/measurement.log").to_owned(),
+            log.replace("monitor", "scan"),
+            log.replacen("7E8", "7E9", 1),
+            log.replacen("08100000", "00000000", 1),
+            log.lines().take(37).collect::<Vec<_>>().join("\n"),
+            format!("{log}(90) hs0 7E8#04410C0C80\n"),
+            "x".repeat(TELEMETRY_LIMIT + 1),
+        ] {
+            assert!(!relay.share(req.id, true, false, true, invalid));
+        }
+        assert!(!relay.poll().unwrap().shared);
+        assert!(relay.share(req.id, true, false, false, log.into()));
+        assert!(!relay.share(req.id, true, false, false, log.into()));
+        let mut data = vec![0; log.len() + 5];
+        socket.read_exact(&mut data).unwrap();
+        assert_eq!(data[0], 0);
         assert_eq!(&data[1..5], &(log.len() as u32).to_be_bytes());
         assert_eq!(&data[5..], log.as_bytes());
         relay.dismiss(req.id);

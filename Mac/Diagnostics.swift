@@ -252,6 +252,17 @@ extension Session {
     lines += a.coverageLines
     lines += snapshotLines(a.freezeFrames)
     lines += a.obdFrameLines
+    if a.scanOutcome?.operation == "monitor" {
+      lines += ["", "OBD telemetry · Mode 01"]
+      if a.telemetrySources.isEmpty {
+        lines.append("Polling skipped, incomplete or unverified. Check the adapter output.")
+      }
+      for source in a.telemetrySources {
+        let pids = source.advertisedPids.joined(separator: ", ")
+        lines.append("\(source.source) · Support mask \(source.mask) · Selected PIDs " + (pids.isEmpty ? "none" : pids))
+        lines.append("\(source.requested) requested · \(source.answered) answered · \(source.missing) missing")
+      }
+    }
     let missing = recordedRoutes.filter { index.uds[$0.source] == nil }
     if !missing.isEmpty {
       lines +=

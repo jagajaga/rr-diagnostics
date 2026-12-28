@@ -10,7 +10,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const PIDS: [u8; 6] = [12, 5, 13, 4, 11, 16];
-const MAX_READS: usize = 36;
+pub(crate) const MAX_READS: usize = 36;
 #[derive(uniffi::Object, Default)]
 pub struct MonitorControl {
     used: AtomicBool,
@@ -45,11 +45,17 @@ impl MonitorControl {
         }
     }
 }
-fn supports(mask: u32, pid: u8) -> bool {
+pub(crate) fn supports(mask: u32, pid: u8) -> bool {
     (1..=32).contains(&pid) && mask & (1u32 << (32 - pid)) != 0
 }
+pub(crate) fn allowed(mask: u32) -> Vec<u8> {
+    PIDS.into_iter()
+        .filter(|&pid| supports(mask, pid))
+        .collect()
+}
+
 impl<T: Pipe> Link<'_, T> {
-    fn window(&mut self, pid: u8) -> Result<crate::Analysis, String> {
+    fn window(&mut self, pid: u8, last: &mut Option<f64>) -> Result<crate::Analysis, String> {
         let start = self.log.len();
         self.obd_read(&[1, pid])?;
         let a = crate::analyze(self.log[start..].to_string());
@@ -73,19 +79,23 @@ impl<T: Pipe> Link<'_, T> {
                 return Err(format!("Conflicting response for PID {pid:02X}"));
             }
         }
+        if last.is_some_and(|t| a.packets[0].time <= t)
+            || a.packets.windows(2).any(|p| p[0].time > p[1].time)
+        {
+            return Err("Repeated or reversed OBD response time".into());
+        }
+        *last = a.packets.last().map(|p| p.time);
         Ok(a)
     }
     pub(super) fn record_obd(&mut self, control: &MonitorControl) -> Result<(), String> {
         control.check()?;
         let mut masks = BTreeMap::new();
-        for p in self.window(0)?.packets {
+        let mut last = None;
+        for p in self.window(0, &mut last)?.packets {
             let mask = u32::from_be_bytes(p.bytes[2..].try_into().map_err(|_| "Invalid PID mask")?);
             masks.insert(p.source, mask);
         }
-        let allowed = PIDS
-            .into_iter()
-            .filter(|&pid| masks.values().any(|&m| supports(m, pid)))
-            .collect::<Vec<_>>();
+        let allowed = allowed(masks.values().fold(0, |bits, mask| bits | mask));
         if allowed.is_empty() {
             return Err("No supported monitor PIDs in 41 00 replies".into());
         }
@@ -93,9 +103,9 @@ impl<T: Pipe> Link<'_, T> {
         for pid in allowed.into_iter().cycle().take(MAX_READS) {
             control.check()?;
             if Instant::now() >= until {
-                break;
+                return Err("OBD recording time limit reached".into());
             }
-            let a = self.window(pid)?;
+            let a = self.window(pid, &mut last)?;
             if a.samples.len() != a.packets.len()
                 || a.samples.iter().any(|r| {
                     !masks
@@ -107,6 +117,6 @@ impl<T: Pipe> Link<'_, T> {
             }
             control.publish(a.samples);
         }
-        Ok(())
+        control.check()
     }
 }

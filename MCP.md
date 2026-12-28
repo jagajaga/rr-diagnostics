@@ -36,6 +36,18 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 **File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
 
+## Request OBD telemetry
+
+Choose **Ask in app** and turn on the listener. On an isolated bench, call `request_session` with `{"action":"telemetry"}`. No SDD library is needed. Match the code on the Mac, select the transport and choose **Review recording…**. Only the operator can start recording. The [Mode 01 monitor](TECHNICAL.md#obd-monitor) checks advertised signals before polling. The client cannot supply PIDs, addresses or diagnostic bytes.
+
+Inspect the result in **Telemetry** and approve **Share snapshot** separately. A stopped or incomplete run, a different open recording or a change of profile or transport cannot satisfy this request. Wait for the matching code and `ready` state. Read `diagnose_session.obd_telemetry`, then release with `request_session` and `{"action":"release"}`.
+
+- `windows` counts the 36 data requests. One request may yield two samples.
+- `sources` records each address, its support mask and the monitored PIDs it advertised. The requested, answered and missing counts cover only those PIDs.
+- `samples` contains sequential readings with adapter receipt times in seconds. Keep sources separate. Channels sampled at different times can reflect different operating conditions.
+
+For saved logs, `analyze_capture` returns the same field. A null result means the sequence could not be established. A plausible sequence alone cannot prove vehicle identity, physical origin or a failed component.
+
 ## Request an OBD freeze frame
 
 With **Ask in app** and the listener enabled, call `request_session` with `{"action":"freeze"}`. This asks for a fresh [frame 00 read](TECHNICAL.md#obd-freeze-frames) on an isolated bench. The client cannot choose an address, PID, frame number or transport. The operator compares the displayed code, selects Direct USB or USB serial, reviews the request list and decides whether to start. A previous capture cannot satisfy this request.
@@ -223,7 +235,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, inspection, media, freeze, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, inspection, media, freeze, telemetry, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

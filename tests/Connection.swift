@@ -77,7 +77,7 @@ func testConnection() throws {
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
-  freezeOnly: Bool = false
+  freezeOnly: Bool = false, telemetryOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -164,6 +164,7 @@ func testConnection() throws {
     precondition(r.vinSearch == (action == "identify") && r.inspection == (action == "inspection"))
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     precondition(r.freeze == (action == "freeze"))
+    precondition(r.telemetry == (action == "telemetry"))
     return r.id
   }
   _ = rpc(
@@ -186,6 +187,167 @@ func testConnection() throws {
     let until = Date().addingTimeInterval(5)
     while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     precondition(!s.busy)
+  }
+  if telemetryOnly {
+    let action = AdapterAction.monitor
+    let blocked: @Sendable (Bool, MonitorControl) -> VehicleCapture = { _, _ in
+      fatalError("Unauthorized OBD recording")
+    }
+    let log = try String(contentsOfFile: "tests/fixtures/obd-telemetry.log", encoding: .utf8)
+    let frames = log.split(separator: "\n").dropFirst().joined(separator: "\n") + "\n"
+    let polls = ["00"] + (0..<36).map { $0.isMultiple(of: 2) ? "0C" : "05" }
+    let rows = polls.map { "7DF [01, \($0)] · 7E8 answered · 7E9 no decoded reply\n" }
+    let note = "37 received frames\n" + rows.joined()
+    let read: @Sendable (Bool, MonitorControl) -> VehicleCapture = { serial, _ in
+      precondition(serial)
+      return VehicleCapture(note: note, log: frames)
+    }
+    let profile = s.profile
+    let other = s.options.first { $0.year != profile.year }!
+    let analysis = analyze(log: log)
+    precondition(telemetryLog(log: log) && !telemetryLog(log: survey))
+    precondition(analysis.samples.count == 36 && analysis.telemetrySources.count == 1)
+    precondition(analysis.telemetrySources.first?.advertisedPids == ["0C", "05"])
+    precondition(monitorCapture(serial: false, confirmed: false, control: MonitorControl()).log.isEmpty)
+    s.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+    let original = s.captureRevision
+    s.transportSerial = true
+    s.useSddMonitor = true
+    _ = call("request_session", ["action": "telemetry", "pid": 12], reject: true)
+    let wrong = ask("freeze")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: wrong, runTelemetry: blocked)
+    precondition(!s.busy && !s.canShare)
+    s.decline(wrong)
+    waitFor("closed")
+
+    let id = ask("telemetry")
+    let review = ConnectionApproval(
+      id: id, code: s.request!.code, revision: original, scan: action, profile: s.title,
+      serial: true, detail: action.warning(.hs11, serial: true))
+    precondition(review.currentScan(in: s, serial: true) == action)
+    s.choose(other)
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.choose(profile)
+    s.transportSerial = false
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runTelemetry: blocked)
+    precondition(!s.busy && !s.canShare && s.requestedCapture == nil && s.useSddMonitor)
+    s.share(id, revision: original)
+    waitFor("waiting")
+    s.transportSerial = true
+    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runTelemetry: read)
+    precondition(s.activeMonitor != nil && s.activeMeasurement == nil && s.runningRequest(id))
+    precondition(!s.useSddMonitor && s.page == .signals && !s.canShare)
+    s.stopMonitor()
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.scanOutcome?.operatorStop == true)
+    precondition(s.activeMonitor == nil && !s.adapterActive)
+    precondition(s.diagnosticReport.contains("Polling skipped, incomplete or unverified"))
+    let revoked = ask("telemetry")
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.runAdapter(action, route: .hs11, serial: true, requestID: revoked, runTelemetry: blocked)
+    precondition(!s.busy && s.unsavedLog != nil)
+    s.discardCapture()
+    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runTelemetry: blocked)
+    precondition(!s.busy)
+    s.runAdapter(action, route: .hs11, serial: true, requestID: revoked, runTelemetry: read)
+    s.decline(revoked)
+    precondition(s.stopping)
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.scanOutcome?.operatorStop == true)
+    s.discardCapture()
+
+    let released = ask("telemetry")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: released, runTelemetry: read)
+    _ = call("request_session", ["action": "release"])
+    waitFor("idle")
+    precondition(s.stopping)
+    finish()
+    precondition(!s.canShare && s.capture?.scanOutcome?.operatorStop == true)
+    s.discardCapture()
+
+    let stale = ask("telemetry")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: stale, runTelemetry: read)
+    s.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+    let replaced = s.captureRevision
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.captureRevision == replaced && s.unsavedLog == nil)
+
+    let short = ask("telemetry")
+    let partial = frames.split(separator: "\n").dropLast().joined(separator: "\n") + "\n"
+    s.runAdapter(action, route: .hs11, serial: true, requestID: short, runTelemetry: { _, _ in
+      VehicleCapture(note: "36 received frames\n" + rows.dropLast().joined(), log: partial)
+    })
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.telemetrySources.isEmpty == true)
+    s.discardCapture()
+    let failed = ask("telemetry")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: failed, runTelemetry: { _, _ in
+      VehicleCapture(note: note + "Cleanup uncertain", log: frames)
+    })
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.scanOutcome?.cleanupUncertain == true)
+    s.discardCapture()
+
+    let switched = ask("telemetry")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: switched, runTelemetry: read)
+    finish()
+    precondition(s.canShare)
+    s.choose(other)
+    waitFor("closed")
+    precondition(!s.canShare)
+    s.choose(profile)
+    s.discardCapture()
+    let changed = ask("telemetry")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: changed, runTelemetry: read)
+    finish()
+    precondition(s.canShare)
+    s.transportSerial = false
+    waitFor("closed")
+    precondition(!s.canShare)
+    s.discardCapture()
+    s.transportSerial = true
+    let fresh = ask("telemetry")
+    // Local recordings are independent of a waiting client, even with an identical log.
+    s.runAdapter(action, route: .hs11, serial: true, runTelemetry: read)
+    finish()
+    precondition(!s.canShare && s.capture?.telemetrySources.count == 1)
+    s.discardCapture()
+    s.runAdapter(action, route: .hs11, serial: true, requestID: fresh, runTelemetry: read)
+    // Inject the same readings the hardware MonitorControl would deliver on its ticks.
+    s.pendingReadings = analysis.samples
+    finish()
+    waitFor("waiting")
+    precondition(s.canShare && s.captureRevision != original && s.page == .signals)
+    precondition(s.capture?.samples == analysis.samples && s.activeMonitor == nil)
+    precondition(s.diagnosticReport.contains("hs0 7E8 · Support mask 08100000"))
+    precondition(s.diagnosticReport.contains("36 requested · 36 answered · 0 missing"))
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    let share = ConnectionApproval(
+      id: fresh, code: s.request!.code, revision: s.captureRevision, scan: nil, profile: s.title,
+      serial: true, detail: "Share snapshot")
+    precondition(share.currentShare(in: s, serial: true))
+    precondition(!share.currentShare(in: s, serial: false))
+    s.share(fresh, revision: original)
+    waitFor("waiting")
+    s.example = true
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    let reply = call("diagnose_session")
+    precondition((reply["app_session"] as? Object)?["action"] as? String == "telemetry")
+    let telemetry = reply["obd_telemetry"] as! Object
+    precondition(telemetry["windows"] as? Int == 36 && (telemetry["samples"] as? [Object])?.count == 36)
+    precondition((telemetry["sources"] as? [Object])?.first?["mask"] as? String == "08100000")
+    s.discardCapture()
+    waitFor("closed")
+    precondition(!share.currentShare(in: s, serial: true))
+    print("OBD · Mac telemetry review, stop, stale grants, partial logs, second approval and revocation passed")
+    return
   }
   if freezeOnly {
     let action = AdapterAction.freeze

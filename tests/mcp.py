@@ -692,7 +692,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer, _ = listener.accept()
         peer.settimeout(3)
         expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
-                    "inspection": b"I", "media": b"A", "freeze": b"F", "timeline": b"T"}[action]
+                    "inspection": b"I", "media": b"A", "freeze": b"F", "telemetry": b"P",
+                    "timeline": b"T"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
         return peer
@@ -779,6 +780,81 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             wait_board("closed")
     print("OBD freeze frame isolation, trigger recheck, fresh approval and release passed")
     # OBD freeze end
+
+    # OBD telemetry start
+    telemetry_path = Path("tests/fixtures/obd-telemetry.log")
+    telemetry = telemetry_path.read_bytes()
+    short_run = b"\n".join(telemetry.splitlines()[:-1])
+
+    def check_telemetry(report):
+        assert report["scan_outcome"]["operation"] == "monitor"
+        assert report["obd_frame_count"] == report["fault_count"] == report["freeze_frame_count"] == 0
+        assert report["packet_count"] == 37 and "monitor" not in report
+        recording = report["obd_telemetry"]
+        assert recording["windows"] == 36
+        source, = recording["sources"]
+        assert source["source"] == "hs0 7E8" and source["mask"] == "08100000"
+        assert source["advertised_pids"] == ["0C", "05"]
+        assert (source["requested"], source["answered"], source["missing"]) == (36, 36, 0)
+        samples = recording["samples"]
+        assert [(s["signal"], s["value"]) for s in samples] == [("RPM", 800), ("Coolant °C", 80)] * 18
+        assert all(s["source"] == "hs0 7E8" for s in samples)
+        assert all(a["time"] < b["time"] for a, b in zip(samples, samples[1:]))
+
+    with subprocess.Popen([helper, "--capture", str(telemetry_path)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        initialize_board()
+        rejected("request_session", action="telemetry")
+        check_telemetry(json.loads(call("diagnose_session")))
+        check_telemetry(json.loads(call("analyze_capture", log=telemetry.decode())))
+        assert json.loads(call("analyze_capture", log=short_run.decode()))["obd_telemetry"] is None
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "telemetry" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+        for extra in [dict(pid=12), dict(address=0x7DF), dict(raw=True), dict(confirmed=True),
+                      dict(command="clear"), dict(duration=30), dict(serial=True), dict(key=12)]:
+            rejected("request_session", action="telemetry", **extra)
+        wait_board("idle")
+        with ask_board("telemetry"):
+            assert "No operator-selected log" in call("diagnose_session")
+        wait_board("closed")
+        with ask_board("telemetry") as peer:
+            release_board()
+            assert peer.recv(1) == b""
+        for flags in [2, 0]:
+            with ask_board("telemetry") as peer:
+                rejected("request_session", action="current")
+                rejected("inspect_packets", offset=0)
+                reply_board(peer, telemetry, flags)
+                state = wait_board("ready", capture=True)
+                assert state["action"] == "telemetry" and state["synthetic"] == bool(flags & 2)
+                report = json.loads(call("diagnose_session"))
+                assert report["app_session"] == state and not report["raw_can"]
+                check_telemetry(report)
+                rejected("request_session", action="freeze")
+                if flags == 2:
+                    release_board()
+                    assert peer.recv(1) == b""
+            wait_board("idle" if flags == 2 else "closed")
+            assert "No operator-selected log" in call("diagnose_session")
+        for flags, body in [
+            (1, telemetry), (3, telemetry), (0, b"\xff"), (2, short_run),
+            (0, Path("tests/fixtures/obd-freeze.log").read_bytes()),
+            (0, Path("tests/fixtures/measurement.log").read_bytes()),
+            (2, telemetry.replace(b"hs0", b"ms0")), (0, telemetry.replace(b"monitor", b"scan")),
+            (0, telemetry.replace(b"08100000", b"08000000", 1)),
+            (0, telemetry + b"(90) hs0 7E8#04410C0C80\n"),
+        ]:
+            with ask_board("telemetry") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        with ask_board("telemetry") as peer:
+            peer.sendall(bytes([0]) + (8193).to_bytes(4, "big"))
+            wait_board("closed")
+    print("OBD telemetry source masks, sequential readings, approval and revocation passed")
+    # OBD telemetry end
 
     detailed = Path('tests/fixtures/inspection.log').read_bytes()
     with launch_board_helper() as proc:
@@ -1085,7 +1161,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "media", "freeze", "timeline"]:
+        for action in ["current", "survey", "identify", "inspection", "media", "freeze", "telemetry", "timeline"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

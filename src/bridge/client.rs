@@ -48,6 +48,8 @@ fn receive(
         header[0] == 1 && (1..=TIMELINE_LIMIT).contains(&size)
     } else if kind == b'F' {
         matches!(header[0], 0 | 2) && (1..=FREEZE_LIMIT).contains(&size)
+    } else if kind == b'P' {
+        matches!(header[0], 0 | 2) && (1..=TELEMETRY_LIMIT).contains(&size)
     } else if matches!(kind, b'I' | b'A' | b'M' | b'G') {
         matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
     } else if kind == b'V' {
@@ -104,6 +106,11 @@ fn receive(
         } else {
             inspect_log(log, header[0] & 1 != 0)
         };
+        if kind == b'P' && data.telemetry_sources.is_empty() {
+            return Err(io::Error::other(
+                "Expected complete OBD telemetry recording",
+            ));
+        }
         if kind == b'V'
             && data
                 .vin_search
@@ -260,6 +267,7 @@ impl AppClient {
             "inspection" => b'I',
             "media" => b'A',
             "freeze" => b'F',
+            "telemetry" => b'P',
             "timeline" => b'T',
             "board" => b'B',
             "release" => {
@@ -268,7 +276,7 @@ impl AppClient {
             }
             _ => {
                 return Err(
-                    "Expected current, identify, survey, inspection, media, freeze, timeline, board or release"
+                    "Expected current, identify, survey, inspection, media, freeze, telemetry, timeline, board or release"
                         .into(),
                 );
             }
@@ -292,17 +300,47 @@ impl AppClient {
 mod tests {
     use super::*;
 
+    fn read_recording(kind: u8, flags: u8, bytes: &[u8]) -> io::Result<Outcome> {
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        writer.write_all(&[flags]).unwrap();
+        writer
+            .write_all(&(bytes.len() as u32).to_be_bytes())
+            .unwrap();
+        writer.write_all(bytes).unwrap();
+        receive(reader, kind, Instant::now() + REQUEST, None)
+    }
+
+    #[test]
+    fn telemetry_receive_rechecks_scope_encoding_and_framing() {
+        let log = include_bytes!("../../tests/fixtures/obd-telemetry.log");
+        for flags in [0, 2] {
+            let Outcome::Ready(Payload::Capture(a, received), _) =
+                read_recording(b'P', flags, log).unwrap()
+            else {
+                panic!("Missing Mode 01 recording");
+            };
+            assert_eq!(received, flags);
+            assert_eq!(a.samples.len(), 36);
+            assert!(a.obd_frames.is_empty() && a.faults.is_empty() && a.vins.is_empty());
+        }
+        for flags in [1, 3, 4] {
+            assert!(read_recording(b'P', flags, log).is_err());
+        }
+        for invalid in [
+            &b"\xff"[..],
+            &[],
+            &log[..log.len() - 10],
+            include_bytes!("../../tests/fixtures/obd-freeze.log"),
+            include_bytes!("../../tests/fixtures/measurement.log"),
+        ] {
+            assert!(read_recording(b'P', 0, invalid).is_err());
+        }
+        assert!(read_recording(b'F', 0, log).is_err());
+    }
+
     #[test]
     fn freeze_receive_rechecks_scope_encoding_and_framing() {
-        let read = |flags, bytes: &[u8]| {
-            let (mut writer, reader) = UnixStream::pair().unwrap();
-            writer.write_all(&[flags]).unwrap();
-            writer
-                .write_all(&(bytes.len() as u32).to_be_bytes())
-                .unwrap();
-            writer.write_all(bytes).unwrap();
-            receive(reader, b'F', Instant::now() + REQUEST, None)
-        };
+        let read = |flags, bytes: &[u8]| read_recording(b'F', flags, bytes);
         let log = include_bytes!("../../tests/fixtures/obd-freeze.log");
         for flags in [0, 2] {
             let Outcome::Ready(Payload::Capture(a, received), _) = read(flags, log).unwrap() else {
