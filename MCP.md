@@ -4,10 +4,19 @@
 
 1. Move RRDiagnostics.app to Applications and open **AI connection → Claude-Persist**. Keep **Ask in app** selected. Turn on **Allow USB identification on request**. Close Claude Code before changing its settings.
 2. Choose **Set up Claude-Persist** and review the permission. This registers `rr-diagnostics-persist` under `mcpServers` in `~/.claude.json`. Claude Code can also use this server. Existing `rr-diagnostics` entries are separate.
-3. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run `coverage` and `collect_usb`. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
+3. Turn on **Allow until quit** for board requests. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run `coverage` and `collect_usb`. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
 4. When the chat starts the 90-second watch, **plug only the cable into the Mac**. Leave the vehicle end disconnected. Approve a macOS accessory prompt if shown. No Terminal commands or manual log transfer are needed. An unknown device that was already present can be missed. Repeat with it unplugged at the start.
 
-The helper returns numeric USB details of a possible adapter or one new USB device. It omits names, serial numbers and port paths. It can report an unrelated device if that is what changed. Multiple candidates produce an ambiguous result. Only 18E1:0104 is opened to inspect the active configuration. Even a matching endpoint layout leaves firmware, pins and vehicle support unverified. No interfaces are claimed, no serial port is opened and no vendor or CAN commands are sent. The first check ends there.
+The helper returns numeric USB details of a possible adapter or one new USB device. It omits names, serial numbers and port paths. It can report an unrelated device if that is what changed. Multiple candidates produce an ambiguous result. Only 18E1:0104 is opened to inspect the active configuration. Even a matching endpoint layout leaves firmware, pins and vehicle support unverified. No interfaces are claimed, no serial port is opened and no vendor or CAN commands are sent. The metadata check ends there.
+
+### Optional board check with any supported client
+
+In **AI connection**, select your client, **Ask in app** and **Allow USB identification on request**. Apply the setup, restart the client and turn on **Allow until quit**. **Copy USB request** supplies a prompt for the selected client. Keep the vehicle end disconnected throughout. Close other diagnostic tools. Disconnecting the vehicle is a physical check the operator must make.
+
+1. After `collect_usb` reports a single 18E1:0104 with `metadata.status` equal to `reference_layout_only`, the client can ask for `request_session` with `{"action":"board"}`. Compare the eight-character code in the chat and **AI connection**. Decline any unexpected request.
+2. Select **USB serial** if one matching macOS callout is available, or **Direct USB**. Choose **Review board check…**. The app independently checks the device and descriptors. **Read and share** authorizes one attempt with that transport and shares the board result. Approval expires after one minute. Keep the adapter connected until the check finishes.
+3. Only read `coverage.app_session.board` when the action is `board`, the code matches and the state is `ready`. The client receives the USB ID, device release, transport and result category. Only a successful reply includes board kind, status, firmware and `reference_match`. No serial number, port path, raw board memory or vehicle log is included. Other data sources configured independently, such as a private SDD library, retain their own grants.
+4. Stop after the result. Revoke in the app or call `request_session` with action `release`. A timeout, mismatch or transport error needs investigation. If cleanup is uncertain, unplug the adapter. Even a matching reply leaves CAN wiring, electrical behavior and vehicle compatibility unknown. The [reference and replay test](TECHNICAL.md#disconnected-board-check) explain the limits.
 
 USB access is optional and persists in the client settings. It works while RR Diagnostics is closed. To disable it, run setup again with USB identification unchecked or use **Remove**. Stop existing Mac access and restart the client. The in-app listener switch controls session requests only.
 
@@ -145,7 +154,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, survey or release. Check the code and wait for approval before analysis. |
+| request_session | action of current, survey, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | read_events | offset to a page of interpreted records, potentially including VINs |

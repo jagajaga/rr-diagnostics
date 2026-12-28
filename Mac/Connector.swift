@@ -31,8 +31,16 @@ struct Connection {
   // default name, which it can also import from another client on this Mac.
   var name: String { client == .persist ? "rr-diagnostics-persist" : "rr-diagnostics" }
   var usbPrompt: String {
-    "Use this Mac’s mcp_tools for server " + name
-      + ". Use mcp_call to check coverage.usb_identification. If enabled, tell me to plug only the Mongoose USB cable into the Mac now, with the vehicle end disconnected. Immediately call collect_usb with wait_seconds 90. Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. If ambiguous or absent, explain and wait. Do not send adapter or vehicle commands. Keep all data private. Stop before any active test."
+    let intro = client == .persist
+      ? "Use this Mac’s mcp_tools and mcp_call for server " + name
+      : "Use the " + name + " MCP server on this Mac"
+    return intro
+      + ". Check coverage.usb_identification. If disabled, stop and explain how to enable it. "
+      + "Ask me to plug only the Mongoose USB cable into the Mac now, with the vehicle end disconnected. "
+      + "Immediately call collect_usb with wait_seconds 90. Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. "
+      + "Stop unless metadata.status is reference_layout_only. Only with me present and the vehicle end still disconnected, call request_session with action board. "
+      + "Show me the code. Wait for my approval in RR Diagnostics. Read coverage.app_session.board only when that code is ready. "
+      + "Report any mismatch or uncertainty. Release only this request with request_session action release. Do not request vehicle access or repeat the test."
   }
   var persistPrompt: String {
     "Use this Mac’s mcp_tools for server " + name
@@ -173,6 +181,37 @@ private struct Approval: Identifiable {
   var measurement: MeasurementReview? = nil
 }
 
+private struct BoardRequest: View {
+  @ObservedObject var s: Session
+  let id: UInt64
+  @State private var review: BoardReview?
+
+  var body: some View {
+    Text("Disconnect the cable from the vehicle. Leave USB connected to this Mac.")
+      .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+    HStack {
+      Picker("Transport", selection: $s.transportSerial) {
+        Text("Direct USB").tag(false)
+        Text("USB serial").tag(true)
+      }.labelsHidden().pickerStyle(.segmented).frame(width: 210)
+      Spacer()
+      Button("Review board check…") {
+        Task { review = await s.prepareBoard(id) }
+      }
+    }.disabled(s.busy || s.adapterActive)
+    Text("This request shares only the board result. It excludes any open recording.")
+      .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      .alert(item: $review) { a in
+        Alert(
+          title: Text("Read and share board info · " + a.code + "?"),
+          message: Text(
+            a.check.warning() + "\nCheck that the code matches your chat."),
+          primaryButton: .default(Text("Read and share")) { s.readAndShareBoard(a) },
+          secondaryButton: .cancel())
+      }
+  }
+}
+
 private struct AppRequests: View {
   @ObservedObject var s: Session
   @State private var approval: Approval?
@@ -189,21 +228,30 @@ private struct AppRequests: View {
       if let r = s.request {
         HStack {
           Text(r.code).tagText(r.shared ? mint : amber)
-          Text(
-            r.shared
-              ? "Snapshot shared"
-              : s.canShare
-                ? "Share a snapshot"
-                : r.measurement != nil
-                  ? "New SDD recording" : r.survey ? "New two-bus scan" : "Share a snapshot"
-          ).bold()
+          if r.board {
+            Text(r.shared ? "Board result shared" : "Check adapter firmware").bold()
+          } else {
+            Text(
+              r.shared
+                ? "Snapshot shared"
+                : s.canShare
+                  ? "Share a snapshot"
+                  : r.measurement != nil
+                    ? "New SDD recording" : r.survey ? "New two-bus scan" : "Share a snapshot"
+            ).bold()
+          }
           Spacer()
           Button(r.shared ? "Revoke" : "Decline") { s.decline(r.id) }
         }
         if r.shared {
+          if r.board, let summary = s.sharedBoardSummary {
+            Text(summary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          }
           Text(
             "Access ends after 15 minutes. Revoking stops future reads. Your client may retain results."
           ).foregroundStyle(.secondary)
+        } else if r.board {
+          BoardRequest(s: s, id: r.id).id(r.id)
         } else if s.canShare {
           HStack {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
@@ -449,10 +497,13 @@ struct ConnectionView: View {
           ).foregroundStyle(.secondary)
           HStack {
             Button("Copy JSON") { copy(setup.json) }
-            if client == .persist {
-              if setup.args.contains("--usb") {
-                Button("Copy USB request") { copy(setup.usbPrompt) }
+            if setup.args.contains("--usb") {
+              Button("Copy USB request") {
+                copy(setup.usbPrompt)
+                if !s.listening { status = "Copied. Turn on Allow until quit to review a board request." }
               }
+            }
+            if client == .persist {
               Button("Copy chat request") { copy(setup.persistPrompt) }
               Text(setup.name).tagText()
             } else {
@@ -483,7 +534,7 @@ struct ConnectionView: View {
             ? "~/.claude.json for Claude-Persist and Claude Code. Close Claude Code first. "
             : client.rawValue + ". ")
           + (!removing && setup.args.contains("--usb")
-            ? "The helper can report numeric USB details of a possible adapter or one newly attached device on request, even with RR Diagnostics closed. "
+            ? "The helper can report numeric USB details of a possible adapter or one newly attached device on request, even with RR Diagnostics closed. Reading and sharing firmware requires a separate approval in the app. "
             : "")
           + (!removing && sharing ? "The selected file will be read at every startup. " : "")
           + (!removing && setup.args.contains("--ccf")

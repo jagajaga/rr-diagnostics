@@ -31,6 +31,22 @@ public final class Persist {
                     || !usb.getText().contains("\"vehicle_verified\":false")
                     || usb.getText().contains("/dev/")) throw new AssertionError("Unexpected USB report");
             System.out.println("Claude Persist desktop USB metadata check passed");
+            var board = call(client, "request_session", "board");
+            if (!board.contains("\"waiting\"")) throw new AssertionError(board);
+            Files.writeString(home.toPath().resolve("board.json"), board);
+            boolean closed = false;
+            for (int i = 0; i < 100; i++) {
+                var state = call(client, "coverage", null);
+                if (state.contains("\"operator_capture\":true") || state.contains("\"board\":"))
+                    throw new AssertionError("Unexpected data on pending or declined request");
+                if (state.contains("\"closed\"")) {
+                    closed = true;
+                    break;
+                }
+                Thread.sleep(50);
+            }
+            if (!closed) throw new AssertionError("Mac did not decline the matching board request");
+            System.out.println("Claude Persist board request and decline with no log access passed");
             var pending = call(client, "request_session", "current");
             if (!pending.contains("\"waiting\"")) throw new AssertionError(pending);
             Files.writeString(home.toPath().resolve("pending.json"), pending);

@@ -1,6 +1,8 @@
 //! MongoosePro JLR USB transport.
 //! Reference: wheelerlaw/mongoosepro-arm64 dtmonpro.c at 8eddee5.
+mod board;
 mod collection;
+pub use board::{BoardCheck, BoardReport, review_board};
 mod serial;
 pub use collection::collect_usb;
 #[cfg(test)]
@@ -140,7 +142,7 @@ struct UsbLayout {
     numbers: std::collections::BTreeSet<u8>,
 }
 fn validate_configuration(
-    config: nusb::descriptors::ConfigurationDescriptor<'_>,
+    config: &nusb::descriptors::ConfigurationDescriptor<'_>,
 ) -> Result<UsbLayout, String> {
     let mut layout = Layout::default();
     let mut bulk = None;
@@ -192,11 +194,38 @@ fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
     }
     let device = info.open().wait().map_err(|e| e.to_string())?;
     let config = device.active_configuration().map_err(|e| e.to_string())?;
+    let layout = validate_configuration(&config)?;
+    let (mut usb, claims, bulk) = claim(&device, layout)?;
+    let Some(mode) = mode else {
+        return run(&mut usb).map(|note| (note, String::new()));
+    };
+    let mut pipe = pipes(&claims, bulk)?;
+    let (opened, closed) = session(&mut usb, || exchange(&mut pipe, mode));
+    let (mut note, log) =
+        opened.unwrap_or_else(|e| (format!("USB open failed · {e}"), String::new()));
+    if let Err(e) = closed {
+        note.push_str(&format!(" USB close failed · {e}"))
+    }
+    Ok((note, log))
+}
+
+fn session<T>(
+    usb: &mut impl Bench,
+    read: impl FnOnce() -> T,
+) -> (Result<T, String>, Result<(), String>) {
+    let result = usb.session(true).map(|_| read());
+    (result, usb.session(false))
+}
+
+fn claim(
+    device: &Device,
+    layout: UsbLayout,
+) -> Result<(Usb<'_>, Vec<nusb::Interface>, u8), String> {
     let UsbLayout {
         interrupt: (number, address, length),
         numbers,
         bulk,
-    } = validate_configuration(config)?;
+    } = layout;
     // No kernel-driver detach or configuration change. Require all relevant interfaces.
     let mut claims = vec![];
     for n in numbers {
@@ -213,30 +242,23 @@ fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
     let status = intf
         .endpoint::<Interrupt, In>(address)
         .map_err(|e| e.to_string())?;
-    let mut usb = Usb {
-        device: &device,
+    let usb = Usb {
+        device,
         status,
         length,
     };
-    let Some(mode) = mode else {
-        return run(&mut usb).map(|note| (note, String::new()));
-    };
+    Ok((usb, claims, bulk))
+}
+
+fn pipes(claims: &[nusb::Interface], bulk: u8) -> Result<Pipes, String> {
     let bulk = claims
         .iter()
         .find(|i| i.interface_number() == bulk)
         .ok_or("Missing JLR bulk interface")?;
-    let mut pipe = Pipes {
+    Ok(Pipes {
         input: bulk.endpoint::<Bulk, In>(0x82).map_err(|e| e.to_string())?,
         output: bulk.endpoint::<Bulk, Out>(1).map_err(|e| e.to_string())?,
-    };
-    let (mut note, log) = match usb.session(true) {
-        Ok(()) => exchange(&mut pipe, mode),
-        Err(e) => (format!("USB open failed · {e}"), String::new()),
-    };
-    if let Err(e) = usb.session(false) {
-        note.push_str(&format!(" USB close failed · {e}"))
-    }
-    Ok((note, log))
+    })
 }
 
 #[derive(uniffi::Record)]

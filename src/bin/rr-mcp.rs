@@ -491,17 +491,20 @@ impl Diagnostics {
         })
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current) or to review a fresh isolated two-bus test (survey). Show the code to the operator. Wait for coverage.app_session.state ready before analysis. release forgets access. No automatic hardware access.",
+        description = "With --app, ask the operator for the current snapshot (current) or to review a fresh isolated two-bus test (survey). With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
+        if p.action == "board" && !self.usb {
+            return Err("Board requests require --app --usb and Mac operator approval.".into());
+        }
         self.app
             .as_ref()
             .ok_or("App requests disabled. Configure with --app.")?
             .request(p.action)
     }
     #[tool(
-        description = "Start here. Coverage, supported profiles, limits and app_session state. No direct ECU access or writes.",
+        description = "Start here. Coverage, supported profiles, limits, app_session state and any approved board identity result. No direct ECU access or writes.",
         annotations(read_only_hint = true)
     )]
     fn coverage(&self, Parameters(_): Parameters<NoArguments>) -> String {

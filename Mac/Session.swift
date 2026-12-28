@@ -153,6 +153,13 @@ struct MeasurementReview {
   }
 }
 
+struct BoardReview: Identifiable {
+  let id: UInt64
+  let code: String
+  let serial: Bool
+  let check: BoardCheck
+}
+
 @MainActor final class Session: ObservableObject {
   let options = profiles()
   @Published var configuration = ConfigurationReview()
@@ -257,6 +264,7 @@ struct MeasurementReview {
   @Published private(set) var listening = false
   @Published var request: RelayRequest?
   @Published private(set) var requestedCapture: UUID?
+  @Published private(set) var sharedBoardSummary: String?
   private var originalLog: String?
   var gatewayReviewText: String? { serialReview(.parking) }
   func serialReview(_ action: AdapterAction) -> String? {
@@ -288,8 +296,9 @@ struct MeasurementReview {
       if let scanningFor, scanningFor == request?.id {
         if activeMeasurement != nil { stopMonitor() } else { stopSurvey() }
       }
+      sharedBoardSummary = nil
       requestedCapture =
-        next?.survey == false && next?.measurement == nil && originalLog != nil
+        next?.survey == false && next?.board == false && next?.measurement == nil && originalLog != nil
         ? captureRevision : nil
     }
     if next != request { request = next }
@@ -299,7 +308,57 @@ struct MeasurementReview {
     refreshRequest()
   }
   var canShare: Bool {
-    requestedCapture == captureRevision && capture != nil && originalLog?.isEmpty == false
+    request?.board == false && requestedCapture == captureRevision && capture != nil
+      && originalLog?.isEmpty == false
+  }
+  // The client can request a review. Only the Mac chooses the transport and
+  // holds the checked device until the operator approves this one read.
+  func boardRequestCurrent(_ id: UInt64, serial: Bool) -> Bool {
+    refreshRequest()
+    guard let r = request else { return false }
+    return r.id == id && r.board && !r.shared && !r.survey && r.measurement == nil
+      && requestedCapture == nil && serial == transportSerial && !busy && !adapterActive
+  }
+  func prepareBoard(_ id: UInt64) async -> BoardReview? {
+    let serial = transportSerial
+    guard boardRequestCurrent(id, serial: serial) else { return nil }
+    busy = true
+    let check = await Task.detached { reviewBoard(serial: serial) }.value
+    busy = false
+    guard boardRequestCurrent(id, serial: serial), let r = request else { return nil }
+    guard !check.warning().isEmpty else {
+      notice = check.issue()
+      return nil
+    }
+    return BoardReview(id: id, code: r.code, serial: serial, check: check)
+  }
+  func readAndShareBoard(_ review: BoardReview) {
+    guard boardRequestCurrent(review.id, serial: review.serial), request?.code == review.code,
+      !review.check.warning().isEmpty
+    else {
+      notice = "The request or transport changed. Review the board check again."
+      return
+    }
+    busy = true
+    adapterActive = true
+    let read = Task.detached { review.check.run(confirmed: true) }
+    Task {
+      defer {
+        adapterActive = false
+        busy = false
+      }
+      let report = await read.value
+      usb = report.summary()
+      refreshRequest()
+      guard let r = request, r.id == review.id, r.board, !r.shared,
+        relay.shareBoard(id: r.id, confirmed: true, report: report)
+      else {
+        notice = "Board result kept on this Mac. Review USB devices for details."
+        return
+      }
+      sharedBoardSummary = usb
+      refreshRequest()
+    }
   }
   func share(_ id: UInt64, revision: UUID) {
     refreshRequest()

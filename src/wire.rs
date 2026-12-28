@@ -216,8 +216,12 @@ impl<T: Pipe> Link<'_, T> {
                 && word(&b, 4) == (op | 0x8000)
                 && word(&b, 6) == seq
             {
-                if op == 0x100 && b.len() == 12 {
-                    return Ok(b);
+                if op == 0x100 {
+                    return if b.len() == 12 && self.rx.is_empty() {
+                        Ok(b)
+                    } else {
+                        Err("Unexpected echo length or trailing data".into())
+                    };
                 }
                 if b.len() < 20 {
                     return Err("Short adapter response".into());
@@ -233,6 +237,9 @@ impl<T: Pipe> Link<'_, T> {
                     ));
                 }
                 return Ok(b);
+            }
+            if node == DEVICE && !self.opened && matches!(op, 0x100 | 0x109) {
+                return Err("Unexpected initial board response".into());
             }
             self.ingest(&b)?;
         }
@@ -267,7 +274,7 @@ impl<T: Pipe> Link<'_, T> {
         if matches!(mode, Mode::Identify) {
             return Ok(format!("{info}. No CAN channel opened."));
         }
-        if kind != 5 || fw != 0x01011000 || !matches!(state, 1 | 2) {
+        if !reference_board(kind, state, fw) {
             return Err(format!(
                 "{info}. No matching capture reference. CAN and serial blocked."
             ));
@@ -433,8 +440,23 @@ impl<T: Pipe> Link<'_, T> {
     }
 }
 
-pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
-    let mut link = Link {
+pub(crate) fn reference_board(kind: u8, state: u8, fw: u32) -> bool {
+    kind == 5 && fw == 0x01011000 && matches!(state, 1 | 2)
+}
+
+// The disconnected check accepts a single matching reply for each request.
+// In particular, a board reply buffered alongside the echo is stale.
+pub(crate) fn board_only(io: &mut impl Pipe) -> Result<(u8, u8, u32), String> {
+    let mut link = link(io);
+    let response = link.identify()?;
+    if !link.rx.is_empty() {
+        return Err("Trailing board data".into());
+    }
+    Ok(response)
+}
+
+fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
+    Link {
         pipe: io,
         seq: 0,
         rx: vec![],
@@ -451,7 +473,11 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
         line: pin8::Line::default(),
         recorder: None,
         previous_channel: None,
-    };
+    }
+}
+
+pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
+    let mut link = link(io);
     let identity_only = matches!(mode, Mode::Identify | Mode::CheckPin8);
     let label = match &mode {
         Mode::Parking(r) => Some(("PAM", r.vin.clone())),

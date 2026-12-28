@@ -14,6 +14,10 @@ use std::{
 };
 
 const LIMIT: usize = 8_388_608;
+// Snapshot flags use only bits 0 (raw) and 1 (synthetic). A board result
+// has a separate, fixed wire format and can never carry a recording.
+const BOARD_REPLY: u8 = 4;
+const BOARD_BYTES: usize = 10;
 const REQUEST: Duration = Duration::from_secs(300);
 const GRANT: Duration = Duration::from_secs(900);
 
@@ -71,6 +75,7 @@ pub struct RelayRequest {
     pub id: u64,
     pub code: String,
     pub survey: bool,
+    pub board: bool,
     pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
 }
@@ -108,7 +113,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' => None,
+                b'C' | b'S' | b'B' => None,
                 b'M' => match RelayMeasurement::decode(&self.header[5..]) {
                     Some(m) => Some(m),
                     None => return false,
@@ -123,6 +128,7 @@ impl Peer {
                 ),
                 measurement,
                 survey: self.header[0] == b'S',
+                board: self.header[0] == b'B',
                 shared: false,
             });
             self.deadline = Instant::now() + REQUEST;
@@ -233,13 +239,32 @@ impl AppRelay {
         if !confirmed || log.is_empty() || log.len() > LIMIT {
             return false;
         }
+        let flags = (raw as u8) | ((synthetic as u8) << 1);
+        self.deliver(id, flags, log.into_bytes())
+    }
+    pub fn share_board(
+        &self,
+        id: u64,
+        confirmed: bool,
+        report: std::sync::Arc<crate::BoardReport>,
+    ) -> bool {
+        if !confirmed {
+            return false;
+        }
+        let bytes = report.payload();
+        bytes.len() == BOARD_BYTES && self.deliver(id, BOARD_REPLY, bytes)
+    }
+}
+
+impl AppRelay {
+    fn deliver(&self, id: u64, flags: u8, bytes: Vec<u8>) -> bool {
         let (Some(listener), seq) = &mut *self.0.lock().unwrap() else {
             return false;
         };
         let Some(request) = listener.poll(seq) else {
             return false;
         };
-        if request.id != id || request.shared {
+        if request.id != id || request.shared || request.board != (flags == BOARD_REPLY) {
             return false;
         }
         let peer = listener.peer.as_mut().unwrap();
@@ -250,11 +275,10 @@ impl AppRelay {
         peer.deadline = Instant::now() + GRANT;
         std::thread::spawn(move || {
             let until = Instant::now() + Duration::from_secs(5);
-            let flags = [(raw as u8) | ((synthetic as u8) << 1)];
             for mut part in [
-                &flags[..],
-                &(log.len() as u32).to_be_bytes(),
-                log.as_bytes(),
+                &[flags][..],
+                &(bytes.len() as u32).to_be_bytes(),
+                &bytes[..],
             ] {
                 while !part.is_empty() {
                     match writer.write(part) {
@@ -282,6 +306,78 @@ pub use client::{AppClient, SessionView};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn board_result_requires_one_current_confirmed_board_request() {
+        let dir = std::env::temp_dir().join(format!("rrb-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = |header: &[u8]| {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(header).unwrap();
+            socket
+        };
+        let payload = [0, 1, 0, 0, 5, 1, 1, 1, 16, 0];
+        let send = |id, confirmed| {
+            let report = crate::BoardReport::decode(&payload).unwrap();
+            relay.share_board(id, confirmed, std::sync::Arc::new(report))
+        };
+        for header in [&b"C1234"[..], b"S1234", b"M1234\x07\xd8\0\0\0\x01\x07"] {
+            let mut socket = open(header);
+            let other = relay.poll().unwrap();
+            assert!(!other.board && !send(other.id, true));
+            relay.dismiss(other.id);
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        }
+        let _extra = open(b"B1234extra");
+        assert!(relay.poll().is_none());
+        let mut declined = open(b"B1234");
+        let previous = relay.poll().unwrap();
+        relay.dismiss(previous.id);
+        assert_eq!(declined.read(&mut [0]).unwrap(), 0);
+        let mut socket = open(b"B12");
+        assert!(relay.poll().is_none());
+        socket.write_all(b"34").unwrap();
+        let current = relay.poll().unwrap();
+        assert!(current.board && !current.survey && current.measurement.is_none());
+        assert_eq!(current.code, previous.code);
+        assert!(!send(previous.id, true));
+        assert!(!send(current.id, false));
+        for (raw, synthetic) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(!relay.share(current.id, true, raw, synthetic, "0123456789".into()));
+        }
+        assert!(!relay.poll().unwrap().shared);
+        assert!(send(current.id, true));
+        assert!(relay.poll().unwrap().shared);
+        assert!(!send(current.id, true));
+        let mut data = [0; 15];
+        socket.read_exact(&mut data).unwrap();
+        assert_eq!(data[..5], [4, 0, 0, 0, 10]);
+        assert_eq!(data[5..], payload);
+        relay.dismiss(current.id);
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        let mut expired = open(b"B1234");
+        let id = relay.poll().unwrap().id;
+        relay
+            .0
+            .lock()
+            .unwrap()
+            .0
+            .as_mut()
+            .unwrap()
+            .peer
+            .as_mut()
+            .unwrap()
+            .deadline = Instant::now();
+        assert!(!send(id, true));
+        assert_eq!(expired.read(&mut [0]).unwrap(), 0);
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn only_a_current_confirmed_socket_receives_one_message() {
         let dir = std::env::temp_dir().join(format!("rr-{}", std::process::id()));

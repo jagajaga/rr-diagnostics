@@ -85,7 +85,7 @@ fn inspect(info: &nusb::DeviceInfo) -> Value {
         }
     }
     report["endpoints"] = json!(endpoints);
-    report["status"] = json!(if validate_configuration(config).is_ok() {
+    report["status"] = json!(if validate_configuration(&config).is_ok() {
         "reference_layout_only"
     } else {
         "different_layout"
@@ -149,6 +149,11 @@ pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
                 && let Some((_, info)) = rows.iter().find(|(d, _)| d.key == only.key)
             {
                 report["metadata"] = inspect(info);
+                if report["metadata"]["status"] == "reference_layout_only" {
+                    report["next"] = json!(
+                        "With the operator present and the vehicle end disconnected, request_session action board asks for local review. Stop after the result. The layout cannot establish firmware or vehicle support."
+                    );
+                }
             }
             return Ok(report.to_string());
         }
@@ -188,4 +193,18 @@ mod tests {
         assert!(recognized(0, [Some("Mongoose JLR"), None]));
         assert!(collect_usb(91).is_err());
     }
+}
+
+pub(super) fn unique_board() -> Result<nusb::DeviceInfo, String> {
+    let mut candidates = scan()?.into_iter().filter(|(item, _)| item.candidate);
+    let Some((item, info)) = candidates.next() else {
+        return Err("No Mongoose candidate connected.".into());
+    };
+    if candidates.next().is_some() {
+        return Err("Multiple USB candidates. Connect only one adapter.".into());
+    }
+    if (item.vid, item.pid) != (0x18e1, 0x0104) {
+        return Err("This USB ID has no supported board check.".into());
+    }
+    Ok(info)
 }

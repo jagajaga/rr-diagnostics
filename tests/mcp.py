@@ -525,3 +525,115 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/archive.log'], stdin
         assert not changes(other)["available"]
     print("MCP stored records, payload and status changes, incomplete scans and mismatched sources passed")
 # Archive end
+
+# Board start
+# Only the Unix relay is simulated. The packaged MCP helper runs over stdio.
+import socket
+import time
+
+with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UNIX) as listener:
+    directory = Path(home) / '.rr-diagnostics'
+    directory.mkdir(mode=0o700)
+    listener.bind(str(directory / 'v1.sock'))
+    listener.settimeout(3)
+    listener.listen(1)
+
+    def launch_board_helper(*options):
+        return subprocess.Popen([helper, '--app', *options], env=dict(os.environ, HOME=home),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def initialize_board():
+        rpc('initialize', dict(protocolVersion='2025-11-25', capabilities={},
+                               clientInfo=dict(name='rr-check', version='1')))
+        rpc('notifications/initialized', {}, True)
+
+    def wait_board(state, capture=False):
+        deadline = time.monotonic() + 3
+        while True:
+            result = json.loads(call("coverage"))
+            status = result["app_session"]
+            if status["state"] == state:
+                assert result["operator_capture"] == capture and not result["raw_can"]
+                if state != "ready" or capture:
+                    assert "board" not in status
+                return status
+            assert time.monotonic() < deadline, status
+            time.sleep(.01)
+
+    def ask_board(action="board"):
+        request = json.loads(call("request_session", action=action))
+        assert request["state"] == "waiting" and "board" not in request
+        peer, _ = listener.accept()
+        peer.settimeout(3)
+        expected = {"board": b"B", "current": b"C", "survey": b"S"}[action]
+        assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
+        assert wait_board("waiting") == request
+        return peer
+
+    def reply_board(peer, payload, flags=4):
+        peer.sendall(bytes([flags]) + len(payload).to_bytes(4, 'big') + payload)
+
+    def release_board():
+        assert json.loads(call("request_session", action="release")) == {"state":"idle"}
+        wait_board("idle")
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        rejected("request_session", action="board")
+        wait_board("idle")
+
+    with launch_board_helper("--usb") as proc:
+        initialize_board()
+        for key in ["serial", "confirmed", "command", "transport", "execute"]:
+            rejected("request_session", action="board", **{key: True})
+        wait_board("idle")
+        good = bytes([0, 1, 0, 0, 5, 1, 1, 1, 16, 0])
+        with ask_board("current") as peer:
+            reply_board(peer, fixture.read_bytes(), 0)
+            wait_board("ready", capture=True)
+            assert json.loads(call("diagnose_session"))["packet_count"] > 0
+            rejected("request_session", action="board")
+            release_board()
+
+        with ask_board() as peer:
+            rejected("request_session", action="current")
+            assert "No operator-selected log" in call("diagnose_session")
+            reply_board(peer, good)
+            status = wait_board("ready")
+            assert status["action"] == "board" and "synthetic" not in status
+            board = status["board"]
+            assert board["usb_id"] == "18E1:0104" and board["device_release"] == "0100"
+            assert board["result"] == "reply_received" and board["transport"] == "direct_usb"
+            assert (board["kind"], board["status"], board["firmware"]) == (5, 1, "1.1.16.0")
+            assert board["reference_match"] and not board["vehicle_verified"]
+            assert "No operator-selected log" in call("diagnose_session")
+            assert "No operator-selected log" in call("read_events", offset=0)
+            rejected("inspect_packets", offset=0)
+        wait_board("closed")  # Mac revoked access after sharing.
+        with ask_board():
+            pass  # Mac declined.
+        wait_board("closed")
+
+        for action in ["current", "survey"]:
+            with ask_board(action) as peer:
+                reply_board(peer, good)
+                wait_board("closed")
+        for flags, data in [
+            (0, fixture.read_bytes()), (1, good), (2, good), (3, good), (5, good),
+            (4, good[:-1]), (4, good + b"x"), (4, b"\x02" + good[1:]),
+            (4, good[:3] + b"\x05" + bytes(6)), (4, good[:3] + b"\x02" + good[4:]),
+        ]:
+            with ask_board() as peer:
+                reply_board(peer, data, flags)
+                wait_board("closed")
+        for code, result in enumerate(["review_invalid", "transport_error", "invalid_reply",
+                                       "cleanup_uncertain"], 1):
+            with ask_board() as peer:
+                reply_board(peer, bytes([1, 1, 0, code]) + bytes(6))
+                report = wait_board("ready")["board"]
+                assert report["result"] == result and report["transport"] == "usb_serial"
+                assert not any(key in report for key in ("firmware", "kind", "status"))
+                release_board()
+                assert peer.recv(1) == b""
+        print("Board approval, typed relay replies, revocation and capture isolation passed")
+# Board end

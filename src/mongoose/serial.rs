@@ -21,7 +21,7 @@ pub(super) fn path() -> Result<String, String> {
     select(serialport::available_ports().map_err(|e| e.to_string())?)
 }
 
-struct Cdc(TTYPort);
+pub(super) struct Cdc(TTYPort);
 impl Pipe for Cdc {
     fn needs_echo(&self) -> bool {
         false
@@ -51,9 +51,8 @@ impl Pipe for Cdc {
     }
 }
 
-pub(super) fn run(mode: Mode) -> Result<(String, String), String> {
-    let name = path()?;
-    let port = serialport::new(&name, 115_200)
+pub(super) fn open(name: &str) -> Result<Cdc, String> {
+    let port = serialport::new(name, 115_200)
         .data_bits(serialport::DataBits::Eight)
         .parity(serialport::Parity::None)
         .stop_bits(serialport::StopBits::One)
@@ -64,7 +63,11 @@ pub(super) fn run(mode: Mode) -> Result<(String, String), String> {
     if !port.exclusive() || name != path()? {
         return Err("Could not verify an exclusive, stable JLR serial port".into());
     }
-    let (note, log) = exchange(&mut Cdc(port), mode);
+    Ok(Cdc(port))
+}
+pub(super) fn run(mode: Mode) -> Result<(String, String), String> {
+    let name = path()?;
+    let (note, log) = exchange(&mut open(&name)?, mode);
     Ok((format!("USB serial · {name}\n{note}"), log))
 }
 
@@ -104,6 +107,10 @@ mod tests {
     }
     #[test]
     fn serial_board_identification() {
+        check_board(false);
+        check_board(true);
+    }
+    fn check_board(typed: bool) {
         let (mut peer, host) = TTYPort::pair().unwrap();
         peer.set_timeout(Duration::from_secs(2)).unwrap();
         let other = std::thread::spawn(move || {
@@ -123,13 +130,20 @@ mod tests {
             peer
         });
         let mut cdc = Cdc(host);
-        let (note, log) = exchange(&mut cdc, Mode::Identify);
+        if typed {
+            assert_eq!(
+                crate::wire::board_only(&mut cdc).unwrap(),
+                (5, 2, 0x01011000)
+            );
+        } else {
+            let (note, log) = exchange(&mut cdc, Mode::Identify);
+            assert!(
+                note.contains("Board 5 · status 2 · firmware 1.1.16.0"),
+                "{note}"
+            );
+            assert!(log.is_empty());
+        }
         let peer = other.join().unwrap();
-        assert!(
-            note.contains("Board 5 · status 2 · firmware 1.1.16.0"),
-            "{note}"
-        );
-        assert!(log.is_empty());
         assert_eq!(peer.bytes_to_read().unwrap(), 0);
         assert!(cdc.receive(Duration::from_millis(25)).unwrap().is_none());
         drop(peer);

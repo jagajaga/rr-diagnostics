@@ -24,10 +24,20 @@ import Foundation
     try process.run()
     defer { if process.isRunning { process.terminate() } }
     let until = Date().addingTimeInterval(30)
+    var declined = false
     var approved = false
     while process.isRunning && Date() < until {
       s.refreshRequest()
-      if !approved, let r = s.request, !r.survey,
+      if !declined, let r = s.request, r.board,
+        let data = try? Data(contentsOf: home.appendingPathComponent("board.json")),
+        let message = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+        message["code"] == r.code, message["action"] == "board"
+      {
+        precondition(!s.canShare && !s.busy && !s.adapterActive && s.unsavedLog == log)
+        s.decline(r.id)
+        declined = true
+      }
+      if declined, !approved, let r = s.request, !r.board, !r.survey,
         let data = try? Data(contentsOf: home.appendingPathComponent("pending.json")),
         let message = try? JSONSerialization.jsonObject(with: data) as? [String: String],
         message["code"] == r.code, message["action"] == "current"
@@ -41,7 +51,7 @@ import Foundation
     if process.isRunning { process.terminate() }
     process.waitUntilExit()
     s.refreshRequest()
-    precondition(approved && process.terminationStatus == 0 && s.request == nil)
+    precondition(declined && approved && process.terminationStatus == 0 && s.request == nil)
     try config.install(home: home, remove: true)
   }
 }

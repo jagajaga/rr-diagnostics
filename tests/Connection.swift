@@ -74,7 +74,7 @@ func testConnection() throws {
   print("Settings merge, remove, invalid settings and MCP checks passed")
 }
 
-@MainActor func testRelay() throws {
+@MainActor func testRelay(boardOnly: Bool = false) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
   let root = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
@@ -85,7 +85,9 @@ func testConnection() throws {
   let bundled = fm.currentDirectoryPath + "/out/RRDiagnostics.app/Contents/Helpers/rr-mcp"
   p.executableURL = URL(
     fileURLWithPath: ProcessInfo.processInfo.environment["RR_HELPER"] ?? bundled)
-  if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
+  if boardOnly {
+    p.arguments = ["--app", "--usb"]
+  } else if let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] {
     let db = Sdd.open(path: path)
     precondition(db.problem().isEmpty)
     s.sdd = db
@@ -154,7 +156,7 @@ func testConnection() throws {
     waitFor("waiting")
     let r = s.request!
     precondition(reply["code"] as? String == r.code && r.survey == (action == "survey"))
-    precondition(!s.busy && !s.adapterActive)
+    precondition(r.board == (action == "board") && !s.busy && !s.adapterActive)
     return r.id
   }
   _ = rpc(
@@ -165,7 +167,7 @@ func testConnection() throws {
     ])
   _ = rpc("notifications/initialized", [:], notify: true)
   waitFor("idle")
-  _ = call("collect_usb", ["wait_seconds": 0], reject: true)
+  if !boardOnly { _ = call("collect_usb", ["wait_seconds": 0], reject: true) }
   _ = call("request_session", ["action": "current"], reject: true)
   s.allowRequests(true, home: root)
   precondition(s.listening)
@@ -173,6 +175,54 @@ func testConnection() throws {
   _ = call("request_session", ["action": "write"], reject: true)
   let fixture = try String(contentsOfFile: "tests/sample.log", encoding: .utf8)
   let survey = try String(contentsOfFile: "tests/survey.log", encoding: .utf8)
+  if boardOnly {
+    let prompt = Connection(client: .persist, helper: bundled, args: ["--app", "--usb"]).usbPrompt
+    for term in ["reference_layout_only", "vehicle end", "action board", "coverage.app_session.board"] {
+      precondition(prompt.contains(term))
+    }
+    for client in Client.allCases where client != .persist {
+      let prompt = Connection(client: client, helper: bundled, args: ["--app","--usb"]).usbPrompt
+      precondition(prompt.contains("rr-diagnostics MCP") && prompt.contains("action board"))
+      precondition(!prompt.contains("mcp_call") && !prompt.contains("mcp_tools"))
+    }
+    s.adopt(analyze(log: fixture), rawMode: false, log: fixture, synthetic: true)
+    let revision = s.captureRevision
+    let originalUSB = s.usb
+    _ = call("request_session", ["action": "board", "serial": true], reject: true)
+    let id = ask("board")
+    precondition(s.boardRequestCurrent(id, serial: false))
+    precondition(!s.canShare && s.requestedCapture == nil && s.sharedBoardSummary == nil)
+    s.share(id, revision: revision)
+    precondition(!s.notice.isEmpty && s.request?.shared == false)
+    s.notice = ""
+    waitFor("waiting")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    _ = call("request_session", ["action": "current"], reject: true)
+    s.transportSerial = true
+    precondition(!s.boardRequestCurrent(id, serial: false))
+    precondition(s.boardRequestCurrent(id, serial: true))
+    s.busy = true
+    precondition(!s.boardRequestCurrent(id, serial: true))
+    s.busy = false
+    s.adapterActive = true
+    precondition(!s.boardRequestCurrent(id, serial: true))
+    s.adapterActive = false
+    _ = call("request_session", ["action": "release"])
+    waitFor("idle")
+    precondition(!s.boardRequestCurrent(id, serial: true))
+    let next = ask("board")
+    precondition(next != id && !s.boardRequestCurrent(id, serial: true))
+    s.decline(next)
+    waitFor("closed")
+    let current = ask("current")
+    precondition(!s.boardRequestCurrent(current, serial: true) && s.canShare)
+    s.decline(current)
+    waitFor("closed")
+    precondition(s.captureRevision == revision && s.unsavedLog == fixture && s.usb == originalUSB)
+    print("MCP · board request, transport, busy, cancellation and open log isolation passed")
+    return
+  }
+  _ = call("request_session", ["action": "board"], reject: true)
   s.adopt(analyze(log: fixture), rawMode: false, synthetic: true, sourceText: fixture)
   let first = ask("current")
   _ = call("inspect_packets", ["offset": 0], reject: true)

@@ -20,33 +20,48 @@ struct Pending {
 }
 enum Outcome {
     Waiting,
-    Ready(Arc<Analysis>, u8, Instant),
+    Ready(Payload, Instant),
     Closed,
+}
+enum Payload {
+    Capture(Arc<Analysis>, u8),
+    Board(crate::BoardReport),
 }
 impl Drop for Pending {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(Shutdown::Both);
     }
 }
-fn receive(mut socket: UnixStream) -> io::Result<Outcome> {
+fn receive(mut socket: UnixStream, board: bool, expires: Instant) -> io::Result<Outcome> {
     socket.set_read_timeout(Some(REQUEST))?;
     let mut header = [0; 5];
     socket.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
-    if size == 0 || size > LIMIT || header[0] > 3 {
-        return Err(io::Error::other("Invalid snapshot"));
+    let valid = if board {
+        header[0] == BOARD_REPLY && size == BOARD_BYTES
+    } else {
+        header[0] < BOARD_REPLY && (1..=LIMIT).contains(&size)
+    };
+    if !valid || Instant::now() >= expires {
+        return Err(io::Error::other("Unexpected or expired response"));
     }
     socket.set_read_timeout(Some(Duration::from_secs(6)))?;
     let mut bytes = vec![0; size];
     socket.read_exact(&mut bytes)?;
-    let log = String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid encoding"))?;
+    if Instant::now() >= expires {
+        return Err(io::Error::other("Expired response"));
+    }
     socket.set_nonblocking(true)?;
-    let analysis = inspect_log(log, header[0] & 1 != 0);
-    Ok(Outcome::Ready(
-        Arc::new(analysis),
-        header[0],
-        Instant::now() + GRANT,
-    ))
+    let payload = if board {
+        Payload::Board(
+            crate::BoardReport::decode(&bytes)
+                .ok_or_else(|| io::Error::other("Invalid board report"))?,
+        )
+    } else {
+        let log = String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid encoding"))?;
+        Payload::Capture(Arc::new(inspect_log(log, header[0] & 1 != 0)), header[0])
+    };
+    Ok(Outcome::Ready(payload, Instant::now() + GRANT))
 }
 impl Pending {
     fn start(action: String, kind: u8, selection: Option<RelayMeasurement>) -> io::Result<Self> {
@@ -72,8 +87,9 @@ impl Pending {
         let reader = socket.try_clone()?;
         let outcome = Arc::new(Mutex::new(Outcome::Waiting));
         let result = outcome.clone();
+        let expires = Instant::now() + REQUEST;
         std::thread::Builder::new().spawn(move || {
-            let value = receive(reader).unwrap_or(Outcome::Closed);
+            let value = receive(reader, kind == b'B', expires).unwrap_or(Outcome::Closed);
             *result.lock().unwrap() = value;
         })?;
         Ok(Self {
@@ -81,7 +97,7 @@ impl Pending {
             code,
             action,
             outcome,
-            expires: Instant::now() + REQUEST,
+            expires,
         })
     }
     fn view(&mut self) -> SessionView {
@@ -96,14 +112,19 @@ impl Pending {
                 view.status["state"] = json!("waiting")
             }
             // The reader sets O_NONBLOCK on the shared descriptor before publishing.
-            Outcome::Ready(data, flags, deadline)
+            Outcome::Ready(payload, deadline)
                 if Instant::now() < *deadline
                     && matches!(self.socket.read(&mut [0]),Err(e) if e.kind()==ErrorKind::WouldBlock) =>
             {
-                view.capture = Some(data.clone());
-                view.raw = flags & 1 != 0;
                 view.status["state"] = json!("ready");
-                view.status["synthetic"] = json!(flags & 2 != 0);
+                match payload {
+                    Payload::Board(report) => view.status["board"] = report.json(),
+                    Payload::Capture(data, flags) => {
+                        view.capture = Some(data.clone());
+                        view.raw = flags & 1 != 0;
+                        view.status["synthetic"] = json!(flags & 2 != 0);
+                    }
+                }
             }
             _ => {
                 let _ = self.socket.shutdown(Shutdown::Both);
@@ -142,21 +163,23 @@ impl AppClient {
             "measurement" if selection.is_some() => b'M',
             "current" => b'C',
             "survey" => b'S',
+            "board" => b'B',
             "release" => {
                 *current = None;
                 return Ok(json!({"state":"idle"}).to_string());
             }
-            _ => return Err("Expected current, survey or release".into()),
+            _ => return Err("Expected current, survey, board or release".into()),
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"
         {
             return Err("Release the previous request first".into());
         }
-        let mut p = Pending::start(action, kind, selection).map_err(
+        let p = Pending::start(action, kind, selection).map_err(
             |_| "Open RR Diagnostics on this account and enable local requests in AI connection.",
         )?;
-        let status = p.view().status;
+        // A fast reply must still be read through coverage after the request.
+        let status = json!({"state":"waiting","action":p.action,"code":p.code});
         *current = Some(p);
         Ok(status.to_string())
     }

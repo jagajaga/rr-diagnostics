@@ -1,0 +1,499 @@
+//! Single-use, disconnected board check. The relay can ask for review, but
+//! cannot choose the device, port, transport, opcode or any bytes to send.
+use super::{
+    ACTIVE, Bench, Device, MaybeFuture, Pipe, UsbLayout, claim, collection, pipes, serial, session,
+    validate_configuration,
+};
+use crate::wire::{board_only, reference_board};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+#[derive(PartialEq, Eq)]
+struct Target<K = nusb::DeviceId> {
+    id: K,
+    release: u16,
+    config: Vec<u8>,
+    port: Option<String>,
+}
+
+fn inspect(serial: bool) -> Result<(Target, Device, UsbLayout), String> {
+    let info = collection::unique_board()?;
+    let device = info
+        .open()
+        .wait()
+        .map_err(|_| "Cannot inspect this USB adapter.")?;
+    let config = device
+        .active_configuration()
+        .map_err(|_| "No active USB configuration.")?;
+    let layout = validate_configuration(&config)?;
+    let target = Target {
+        id: info.id(),
+        release: info.device_version(),
+        config: config.as_bytes().to_vec(),
+        port: if serial { Some(serial::path()?) } else { None },
+    };
+    Ok((target, device, layout))
+}
+
+type Identity = (u8, u8, u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Failure {
+    Review = 1,
+    Transport = 2,
+    Invalid = 3,
+    Cleanup = 4,
+}
+type Reading = Result<Identity, Failure>;
+
+fn direct(usb: &mut impl Bench, pipe: &mut impl Pipe) -> Reading {
+    let (result, close) = session(usb, || board_only(pipe));
+    close.map_err(|_| Failure::Cleanup)?;
+    result
+        .map_err(|_| Failure::Transport)?
+        .map_err(|_| Failure::Invalid)
+}
+
+fn checked<K: Eq>(
+    expected: &Target<K>,
+    actual: &Target<K>,
+    read: impl FnOnce() -> Reading,
+) -> Reading {
+    if actual != expected {
+        return Err(Failure::Review);
+    }
+    read()
+}
+
+fn run_hardware(expected: &Target) -> Reading {
+    let _guard = ACTIVE.try_lock().map_err(|_| Failure::Review)?;
+    let (actual, device, layout) = inspect(expected.port.is_some()).map_err(|_| Failure::Review)?;
+    checked(expected, &actual, || {
+        let stable = || {
+            let info = collection::unique_board().map_err(|_| Failure::Review)?;
+            if info.id() != expected.id
+                || info.device_version() != expected.release
+                || device
+                    .active_configuration()
+                    .map_err(|_| Failure::Review)?
+                    .as_bytes()
+                    != expected.config
+            {
+                return Err(Failure::Review);
+            }
+            if let Some(name) = &expected.port
+                && serial::path().as_ref() != Ok(name)
+            {
+                return Err(Failure::Review);
+            }
+            Ok(())
+        };
+        let result = if let Some(port) = &expected.port {
+            let mut pipe = serial::open(port).map_err(|_| Failure::Transport)?;
+            stable()?;
+            board_only(&mut pipe).map_err(|_| Failure::Invalid)
+        } else {
+            let (mut usb, claims, bulk) = claim(&device, layout).map_err(|_| Failure::Transport)?;
+            let mut pipe = pipes(&claims, bulk).map_err(|_| Failure::Transport)?;
+            stable()?;
+            direct(&mut usb, &mut pipe)
+        }?;
+        stable()?;
+        Ok(result)
+    })
+}
+
+#[derive(uniffi::Object)]
+pub struct BoardCheck {
+    target: Result<Target, String>,
+    started: Instant,
+    spent: AtomicBool,
+}
+
+#[uniffi::export]
+pub fn review_board(serial: bool) -> Arc<BoardCheck> {
+    let target = match ACTIVE.try_lock() {
+        Ok(_guard) => inspect(serial).map(|(target, _, _)| target),
+        Err(_) => Err("Another adapter operation is active.".into()),
+    };
+    Arc::new(BoardCheck {
+        target,
+        started: Instant::now(),
+        spent: AtomicBool::new(false),
+    })
+}
+fn approve(
+    spent: &AtomicBool,
+    age: Duration,
+    confirmed: bool,
+    read: impl FnOnce() -> Reading,
+) -> Reading {
+    if !confirmed || age >= Duration::from_secs(60) || spent.swap(true, Ordering::AcqRel) {
+        return Err(Failure::Review);
+    }
+    read()
+}
+
+#[uniffi::export]
+impl BoardCheck {
+    pub fn warning(&self) -> String {
+        let Ok(t) = &self.target else {
+            return String::new();
+        };
+        let action = if t.port.is_some() {
+            "USB serial · request board information once."
+        } else {
+            "Direct USB · open a USB session, send echo and board information requests, then close."
+        };
+        format!(
+            "18E1:0104 · USB revision {:04X}\n{action}\n\nDisconnect the vehicle end and close other diagnostic tools. No vehicle channel will be opened.\n\nShare the transport, USB revision, result, board type, status and firmware with this client. It may send them to a provider. No serial number, port path or vehicle log. Approval expires in one minute.",
+            t.release
+        )
+    }
+    pub fn issue(&self) -> String {
+        self.target.as_ref().err().cloned().unwrap_or_default()
+    }
+    pub fn run(&self, confirmed: bool) -> Arc<BoardReport> {
+        let target = self.target.as_ref().ok();
+        let reading = approve(&self.spent, self.started.elapsed(), confirmed, || {
+            run_hardware(target.ok_or(Failure::Review)?)
+        });
+        Arc::new(BoardReport {
+            serial: target.is_some_and(|t| t.port.is_some()),
+            release: target.map_or(0, |t| t.release),
+            reading,
+        })
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct BoardReport {
+    serial: bool,
+    release: u16,
+    reading: Reading,
+}
+fn version(fw: u32) -> String {
+    let [a, b, c, d] = fw.to_be_bytes();
+    format!("{a}.{b}.{c}.{d}")
+}
+impl BoardReport {
+    pub(crate) fn payload(&self) -> Vec<u8> {
+        let mut bytes = vec![u8::from(self.serial)];
+        bytes.extend(self.release.to_be_bytes());
+        match self.reading {
+            Ok((kind, status, fw)) => {
+                bytes.extend([0, kind, status]);
+                bytes.extend(fw.to_be_bytes());
+            }
+            Err(code) => {
+                bytes.push(code as u8);
+                bytes.resize(10, 0);
+            }
+        }
+        bytes
+    }
+    #[cfg(any(test, feature = "mcp"))]
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let &[serial, a, b, result, kind, status, w, x, y, z] = bytes else {
+            return None;
+        };
+        if serial > 1 || (result != 0 && bytes[4..] != [0; 6]) {
+            return None;
+        }
+        let reading = match result {
+            0 => Ok((kind, status, u32::from_be_bytes([w, x, y, z]))),
+            1 => Err(Failure::Review),
+            2 => Err(Failure::Transport),
+            3 => Err(Failure::Invalid),
+            4 => Err(Failure::Cleanup),
+            _ => return None,
+        };
+        Some(Self {
+            serial: serial == 1,
+            release: u16::from_be_bytes([a, b]),
+            reading,
+        })
+    }
+    #[cfg(any(test, feature = "mcp"))]
+    pub(crate) fn json(&self) -> serde_json::Value {
+        use serde_json::json;
+        let result = match self.reading {
+            Ok(_) => "reply_received",
+            Err(Failure::Review) => "review_invalid",
+            Err(Failure::Transport) => "transport_error",
+            Err(Failure::Invalid) => "invalid_reply",
+            Err(Failure::Cleanup) => "cleanup_uncertain",
+        };
+        let mut value = json!({"usb_id":"18E1:0104","device_release":format!("{:04X}",self.release),
+            "transport":if self.serial {"usb_serial"}else{"direct_usb"},"result":result,"vehicle_verified":false});
+        if let Ok((kind, status, fw)) = self.reading {
+            value["kind"] = json!(kind);
+            value["status"] = json!(status);
+            value["firmware"] = json!(version(fw));
+            value["reference_match"] = json!(reference_board(kind, status, fw));
+        }
+        value
+    }
+}
+#[uniffi::export]
+impl BoardReport {
+    pub fn summary(&self) -> String {
+        let label = if self.serial {
+            "USB serial"
+        } else {
+            "Direct USB"
+        };
+        let message = match self.reading {
+            Ok((kind, status, fw)) => {
+                let verdict = if reference_board(kind, status, fw) {
+                    "Reference fields match. Vehicle support remains unverified."
+                } else {
+                    "Reference mismatch. Stop here."
+                };
+                format!(
+                    "Board {kind} · status {status} · firmware {}. {verdict}",
+                    version(fw)
+                )
+            }
+            Err(Failure::Review) => "Check expired, adapter changed or busy. Review again.".into(),
+            Err(Failure::Transport) => {
+                "Could not open the selected transport. Close other tools and inspect USB devices."
+                    .into()
+            }
+            Err(Failure::Invalid) => "No valid board reply. Keep the vehicle disconnected.".into(),
+            Err(Failure::Cleanup) => {
+                "USB close failed. State unknown. Disconnect the adapter.".into()
+            }
+        };
+        format!(
+            "{label} · 18E1:0104 · revision {:04X}\n{message}",
+            self.release
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn one_approval_one_adapter() {
+        let spent = AtomicBool::new(false);
+        for (age, confirmed) in [(0, false), (60, true)] {
+            assert_eq!(
+                approve(&spent, Duration::from_secs(age), confirmed, || panic!()),
+                Err(Failure::Review)
+            );
+        }
+        let target = || Target {
+            id: 42,
+            release: 256,
+            config: vec![1, 2],
+            port: Some("port".into()),
+        };
+        for other in [
+            Target { id: 43, ..target() },
+            Target {
+                release: 257,
+                ..target()
+            },
+            Target {
+                config: vec![2, 1],
+                ..target()
+            },
+            Target {
+                port: None,
+                ..target()
+            },
+            Target {
+                port: Some("new".into()),
+                ..target()
+            },
+        ] {
+            assert_eq!(
+                checked(&target(), &other, || panic!()),
+                Err(Failure::Review)
+            );
+        }
+        assert_eq!(
+            approve(&spent, Duration::ZERO, true, || checked(
+                &target(),
+                &target(),
+                || Err(Failure::Transport)
+            )),
+            Err(Failure::Transport)
+        );
+        assert_eq!(
+            approve(&spent, Duration::ZERO, true, || panic!()),
+            Err(Failure::Review)
+        );
+    }
+
+    #[derive(Default)]
+    struct Gate {
+        events: Vec<bool>,
+        fail: Option<bool>,
+    }
+    impl Bench for Gate {
+        fn session(&mut self, open: bool) -> Result<(), String> {
+            self.events.push(open);
+            if Some(open) == self.fail {
+                return Err("offline".into());
+            }
+            Ok(())
+        }
+        fn report(&mut self) -> Result<Vec<u8>, String> {
+            panic!("No interrupt read")
+        }
+    }
+    struct Replay {
+        packets: VecDeque<Vec<u8>>,
+        sent: Vec<Vec<u8>>,
+    }
+    impl Pipe for Replay {
+        fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+            self.sent.push(bytes.to_vec());
+            Ok(())
+        }
+        fn receive(&mut self, _: Duration) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.packets.pop_front())
+        }
+    }
+
+    fn replies() -> (Vec<u8>, Vec<u8>) {
+        // B1 echo and selected board fields only. Other device data is omitted.
+        let echo = vec![12, 0, 234, 81, 0, 0, 1, 0, 0, 129, 1, 0, 0, 0, 228, 0];
+        let mut board = vec![180, 0, 82, 81, 0, 0, 1, 0, 9, 129, 2, 0, 0, 0, 25, 119];
+        board.resize(184, 0);
+        board[24..26].copy_from_slice(&[5, 1]);
+        board[40..44].copy_from_slice(&[0, 16, 1, 1]);
+        (echo, board)
+    }
+    fn replay(packets: Vec<Vec<u8>>, fail: Option<bool>) -> (Reading, Vec<Vec<u8>>) {
+        let mut usb = Gate {
+            fail,
+            ..Default::default()
+        };
+        let mut pipe = Replay {
+            packets: packets.into(),
+            sent: vec![],
+        };
+        let result = direct(&mut usb, &mut pipe);
+        assert_eq!(usb.events, [true, false]);
+        (result, pipe.sent)
+    }
+    #[test]
+    fn direct_rechecks_frame_before_accepting_identity() {
+        let (echo, board) = replies();
+        for split in 1..board.len() {
+            let (r, sent) = replay(
+                vec![echo.clone(), board[..split].into(), board[split..].into()],
+                None,
+            );
+            assert_eq!(r, Ok((5, 1, 0x01011000)));
+            assert_eq!(
+                sent,
+                [
+                    vec![12, 0, 234, 81, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0],
+                    vec![12, 0, 234, 81, 1, 0, 0, 0, 9, 1, 2, 0, 0, 0, 0, 0]
+                ]
+            );
+        }
+        for i in [0, 2, 4, 6, 8, 10, 16] {
+            let mut bad = board.clone();
+            bad[i] ^= 1;
+            assert_eq!(
+                replay(vec![echo.clone(), bad], None).0,
+                Err(Failure::Invalid)
+            );
+        }
+        let mut trailing = board.clone();
+        trailing.push(0);
+        for reply in [board[..183].to_vec(), trailing, vec![]] {
+            assert_eq!(
+                replay(vec![echo.clone(), reply], None).0,
+                Err(Failure::Invalid)
+            );
+        }
+        for wrong in [
+            vec![],
+            vec![board.clone()],
+            vec![[echo.clone(), board.clone()].concat()],
+        ] {
+            let (status, sent) = replay(wrong, None);
+            assert_eq!(status, Err(Failure::Invalid));
+            assert_eq!(sent.len(), 1);
+        }
+        assert_eq!(
+            replay(vec![], Some(true)),
+            (Err(Failure::Transport), vec![])
+        );
+        assert_eq!(
+            replay(vec![echo, board], Some(false)).0,
+            Err(Failure::Cleanup)
+        );
+    }
+    #[test]
+    fn report_unmatched_board_without_authorizing_vehicle() {
+        for (kind, state, fw, reference) in [
+            (5, 1, 0x01011000, true),
+            (5, 2, 0x01011000, true),
+            (4, 1, 0x01011000, false),
+            (5, 3, 0x01011000, false),
+            (5, 1, 0x01011001, false),
+        ] {
+            let report = BoardReport {
+                serial: true,
+                release: 0x102,
+                reading: Ok((kind, state, fw)),
+            };
+            let bytes = report.payload();
+            assert_eq!(bytes.len(), 10);
+            let restored = BoardReport::decode(&bytes).unwrap();
+            assert_eq!(restored.summary(), report.summary());
+            assert_eq!(restored.json()["reference_match"], reference);
+            assert_eq!(restored.json()["vehicle_verified"], false);
+        }
+    }
+    #[test]
+    #[ignore = "Optional public B1 USBPcap file, see TECHNICAL.md"]
+    fn replay_unmodified_usb_responses() {
+        use sha2::{Digest, Sha256};
+        let file = std::fs::read(std::env::var("RR_B1_PCAP").unwrap()).unwrap();
+        assert_eq!(
+            Sha256::digest(&file)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            "b63410c6974e330692dc03e2aa8bc68b305883b4cc77dd8b81225f03e9ce28f9"
+        );
+        let mut data = &file[24..];
+        let mut transfers = vec![];
+        while transfers.len() < 4 {
+            let size = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+            let record = &data[16..16 + size];
+            data = &data[16 + size..];
+            let h = u16::from_le_bytes(record[..2].try_into().unwrap()) as usize;
+            if matches!(record[21], 1 | 0x82) && h < record.len() {
+                transfers.push((record[21], record[h..].to_vec()));
+            }
+        }
+        assert_eq!(
+            transfers.iter().map(|t| t.0).collect::<Vec<_>>(),
+            [1, 0x82, 1, 0x82]
+        );
+        let (r, sent) = replay(vec![transfers[1].1.clone(), transfers[3].1.clone()], None);
+        assert_eq!(r, Ok((5, 1, 0x01011000)));
+        assert_eq!(sent.len(), 2);
+        // The Windows trace varies the last two header bytes. Our requests zero them.
+        for (command, index) in sent.iter().zip([0, 2]) {
+            assert_eq!(command.len(), transfers[index].1.len());
+            assert_eq!(&command[..14], &transfers[index].1[..14]);
+            assert_eq!(&command[14..], [0, 0]);
+        }
+    }
+}
