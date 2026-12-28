@@ -1,6 +1,7 @@
 //! MongoosePro JLR application framing. Evidence and limits in TECHNICAL.md.
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
 pub(crate) mod calibration;
+pub(crate) mod fault29;
 pub(crate) mod freeze;
 mod jlr;
 mod measurement;
@@ -75,6 +76,7 @@ pub(crate) enum Mode {
     Address(u16, String, std::sync::Arc<SurveyControl>),
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
+    Fault29(std::sync::Arc<SurveyControl>),
     Obd29(std::sync::Arc<SurveyControl>),
     Scan,
     Freeze(std::sync::Arc<SurveyControl>),
@@ -133,6 +135,7 @@ struct Link<'a, T: Pipe> {
     tx: Transmission,
     freeze: Option<freeze::Window>,
     calibration: Option<calibration::Guard>,
+    fault29: Option<fault29::Guard>,
     obd29: Option<obd29::Guard>,
     journal: String,
     extended: bool,
@@ -175,6 +178,9 @@ impl<T: Pipe> Link<'_, T> {
         // even one with a plausible future sequence, is never bus traffic.
         if word(b, 4) & 0x8000 != 0 {
             return Err("Unexpected adapter reply outside the matching command".into());
+        }
+        if let Some(guard) = self.fault29.as_mut() {
+            guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
         }
         if let Some(guard) = self.obd29.as_mut() {
             guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
@@ -409,6 +415,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Parking(reference, _) => self.parking(reference)?,
             Mode::Body(reference, _) => self.body(reference)?,
             Mode::Heater(reference, _) => self.heater(reference)?,
+            Mode::Fault29(control) => self.read_fault29(&control)?,
             Mode::Obd29(control) => self.read_obd29(&control)?,
             Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_) => {
                 if matches!(mode, Mode::Freeze(_)) {
@@ -593,6 +600,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         tx: Transmission::Idle,
         freeze: None,
         calibration: None,
+        fault29: None,
         obd29: None,
         journal: String::new(),
         extended: false,
@@ -616,7 +624,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     };
     link.ds2 = mode.ds2_control().cloned();
     let emissions = match &mode {
-        Mode::Obd29(c) => Some(c.clone()),
+        Mode::Fault29(c) | Mode::Obd29(c) => Some(c.clone()),
         _ => None,
     };
     let mut result = emissions
@@ -663,6 +671,7 @@ mod tests {
     mod address_tests;
     mod body_tests;
     mod calibration_tests;
+    mod fault29_tests;
     mod filter_trace;
     mod freeze_tests;
     mod heater_tests;

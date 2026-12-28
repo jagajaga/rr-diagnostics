@@ -77,7 +77,7 @@ func testConnection() throws {
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
-  freezeOnly: Bool = false, calibrationOnly: Bool = false, emissionsOnly: Bool = false, ds2Only: Bool = false,
+  freezeOnly: Bool = false, calibrationOnly: Bool = false, emissionsOnly: Bool = false, fault29Only: Bool = false, ds2Only: Bool = false,
   telemetryOnly: Bool = false, addressOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
@@ -166,6 +166,7 @@ func testConnection() throws {
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     precondition(r.freeze == (action == "freeze"))
     precondition(r.calibration == (action == "calibration"))
+    precondition(r.fault29 == (action == "fault29"))
     precondition(r.obd29 == (action == "obd29"))
     precondition(r.ds2 == (["body", "heater", "parking"].contains(action) ? action : ""))
     precondition(r.telemetry == (action == "telemetry"))
@@ -636,10 +637,10 @@ func testConnection() throws {
     print("OBD · Mac telemetry review, stop, stale grants, partial logs, second approval and revocation passed")
     return
   }
-  if calibrationOnly || emissionsOnly {
-    let action: AdapterAction = emissionsOnly ? .obd29 : .calibration
+  if calibrationOnly || emissionsOnly || fault29Only {
+    let action: AdapterAction = fault29Only ? .fault29 : emissionsOnly ? .obd29 : .calibration
     let name = action.rawValue
-    let file = emissionsOnly ? "obd29.log" : "obd-calibration.log"
+    let file = fault29Only ? "fault29.log" : emissionsOnly ? "obd29.log" : "obd-calibration.log"
     let blocked: @Sendable (Bool, SurveyControl) -> VehicleCapture = { _, _ in
       fatalError("Unauthorized emissions request")
     }
@@ -653,9 +654,18 @@ func testConnection() throws {
     typealias Read = @Sendable (Bool, SurveyControl) -> VehicleCapture
     func start(_ request: UInt64, _ runner: @escaping Read) {
       s.runAdapter(action, route: .hs11, serial: true, requestID: request, describeAdapter: { "" },
-        runCalibration: emissionsOnly ? blocked : runner, runEmissions: emissionsOnly ? runner : blocked)
+        runCalibration: calibrationOnly ? runner : blocked, runEmissions: emissionsOnly ? runner : blocked,
+        runFault29: fault29Only ? runner : blocked)
     }
-    if emissionsOnly {
+    if fault29Only {
+      precondition(fault29Capture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
+      precondition(fault29Log(log: log) && !fault29Log(log: survey) && !emissionsLog(log: log))
+      let corrupt = log.replacingOccurrences(of: "210101", with: "220101")
+      s.adopt(analyze(log: corrupt), rawMode: false, synthetic: true, sourceText: corrupt)
+      precondition(s.fault29Coverage == Session.fault29Incomplete)
+      s.adopt(analyze(log: log), rawMode: true, synthetic: true, sourceText: log)
+      precondition(s.fault29Coverage == nil)
+    } else if emissionsOnly {
       precondition(emissionsCapture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
       precondition(emissionsLog(log: log) && !emissionsLog(log: survey))
     } else {
@@ -666,7 +676,7 @@ func testConnection() throws {
     let prior = s.captureRevision
     s.transportSerial = true
     _ = call("request_session", ["action": name, "pid": 4], reject: true)
-    let wrong = ask("freeze")
+    let wrong = ask(fault29Only ? "obd29" : "freeze")
     start(wrong, blocked)
     precondition(!s.busy && !s.canShare)
     s.decline(wrong)
@@ -719,9 +729,17 @@ func testConnection() throws {
     start(fresh, read)
     finish()
     waitFor("waiting")
-    precondition(s.canShare && s.captureRevision != replacement && s.page == (emissionsOnly ? .signals : .reader))
+    precondition(s.canShare && s.captureRevision != replacement && s.page == (fault29Only ? .faults : emissionsOnly ? .signals : .reader))
     precondition(s.activeSurvey == nil)
-    if emissionsOnly {
+    if fault29Only {
+      let expected = "hs0 18DAF110 · Stored 3 · Pending 1 · Permanent 1\nhs0 18DAF118 · Stored 0 · Pending 0 · Permanent unavailable"
+      precondition(s.capture?.faults.count == 5 && s.fault29Coverage == expected)
+      precondition(s.capture?.faults.map(\.listTitle) == [
+        "P0299  ·  Stored", "P0234  ·  Stored", "P0101  ·  Stored",
+        "P0299  ·  Pending", "P0234  ·  Permanent"
+      ])
+      precondition(s.diagnosticReport.contains(expected) && s.diagnosticReport.contains(Session.fault29Scope))
+    } else if emissionsOnly {
       precondition(s.capture?.samples.count == 7 && s.capture?.responders.count == 2)
       precondition(s.capture?.samples.filter { $0.signal.contains("default scale") }.count == 2)
     } else { precondition(s.capture?.calibrations.count == 2) }
@@ -738,7 +756,15 @@ func testConnection() throws {
     waitFor("ready")
     let reply = call("diagnose_session")
     precondition((reply["app_session"] as? Object)?["action"] as? String == name)
-    if emissionsOnly {
+    if fault29Only {
+      let data = reply["fault29"] as! Object
+      let sources = data["sources"] as! Object
+      let first = sources["hs0 18DAF110"] as! Object
+      let other = sources["hs0 18DAF118"] as! Object
+      precondition(first["stored"] as? Int == 3 && first["pending"] as? Int == 1)
+      precondition(other["pending"] as? Int == 0 && other["permanent"] is NSNull)
+      precondition(reply["obd29"] == nil)
+    } else if emissionsOnly {
       let data = reply["obd29"] as! Object
       let samples = data["samples"] as! [Object]
       precondition(samples.count == 7)
@@ -747,8 +773,9 @@ func testConnection() throws {
       let source = rows.first { $0["source"] as? String == "hs0 7E9" }
       precondition(rows.count == 2 && source?["cvns"] as? [String] == ["00001234"])
     }
-    precondition(reply["fault_count"] as? Int == 0)
+    precondition(reply["fault_count"] as? Int == (fault29Only ? 5 : 0))
     s.discardCapture()
+    precondition(s.fault29Coverage == nil)
     waitFor("closed")
     precondition(!share.currentShare(in: s, serial: true))
     print("\(name) · separate approval, transport, stop, stale scan, report sharing and revocation passed")

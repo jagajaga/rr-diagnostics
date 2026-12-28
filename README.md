@@ -62,6 +62,8 @@ Save the response log and report. Reopen a complete log through **Session → Op
 
 **USB devices → Read 29-bit emissions** asks for advertised signals on an isolated bench. The [fixed read plan](docs/obd29.md) preserves up to eight 29-bit sources. It samples each of six supported parameters once and rechecks the support masks. MAP and MAF use default scales. This is separate from the 11-bit monitor and the manufacturer survey. A [29-bit MCP request](docs/obd29-mcp.md) requires local approval to read and then to share.
 
+**USB devices → Read 29-bit OBD faults** runs a [separate emissions fault read](docs/fault29.md) on an isolated bench. Review stored, pending and permanent counts by reply address in **Fault codes**. Unavailable categories stay separate from explicit zeroes.
+
 ## Check ride height and factory records
 
 In **Configuration → Ride height** enter paired workshop measurements and ECU indications for a 2006–09 L322. [Compare the two sides](docs/ride-height.md) and save a report. GAP retired this calculation in favour of guided calibration. RR Diagnostics cannot adjust a sensor.

@@ -190,7 +190,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, ds2: "", telemetry: false, timeline: false,
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, ds2: "", telemetry: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
@@ -446,6 +446,15 @@ import SwiftUI
       }
       print("SDD · packaged workshop reference verified")
     }
+    if let file = ProcessInfo.processInfo.environment["RR_FAULT29_FIXTURE"] {
+      let log = try String(contentsOfFile: file, encoding: .utf8)
+      let a = inspectLog(log: log, raw: false)
+      session.adopt(a, rawMode: false, synthetic: true, sourceText: log)
+      guard a.faults.count == 5, session.fault29Coverage?.contains("Permanent unavailable") == true,
+        session.diagnosticReport.contains("Stored 3"), !session.canShare else { exit(1) }
+      session.page = .faults
+      print("Emissions · synthetic 29-bit fault coverage and report verified")
+    }
     if let screen = ProcessInfo.processInfo.environment["RR_SCREEN"],
       let page = Page(rawValue: screen)
     {
@@ -460,6 +469,7 @@ import SwiftUI
       }
     }
     let ds2 = ProcessInfo.processInfo.environment["RR_DS2_REQUEST"] ?? ""
+    let fault29 = ProcessInfo.processInfo.environment["RR_FAULT29_REQUEST"] == "1"
     let obd29 = ProcessInfo.processInfo.environment["RR_OBD29_REQUEST"] == "1"
     let calibration = ProcessInfo.processInfo.environment["RR_CALIBRATION_REQUEST"] == "1"
     let freeze = ProcessInfo.processInfo.environment["RR_FREEZE_REQUEST"] == "1"
@@ -470,7 +480,7 @@ import SwiftUI
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || obd29 || telemetry || timeline || timelineIdle {
+    if !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || obd29 || fault29 || telemetry || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -479,8 +489,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !telemetry && !timeline, vinSearch: search,
-        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, obd29: obd29, ds2: ds2, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !fault29 && !telemetry && !timeline, vinSearch: search,
+        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, obd29: obd29, fault29: fault29, ds2: ds2, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
       if !ds2.isEmpty {
         guard let action = session.request?.scanAction, action.usesDS2,
           ConnectionApproval.ds2(in: session) == nil else { exit(1) }
@@ -508,6 +518,7 @@ import SwiftUI
       }
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
       if address, session.request?.scanAction != .address { exit(1) }
+      if fault29, session.request?.scanAction != .fault29 { exit(1) }
       if obd29, session.request?.scanAction != .obd29 { exit(1) }
       if calibration, session.request?.scanAction != .calibration { exit(1) }
       if freeze, session.request?.scanAction != .freeze { exit(1) }
@@ -515,6 +526,7 @@ import SwiftUI
       print(!ds2.isEmpty ? "DS2 · pending " + ds2 + " request without a capture grant"
                    : timelineIdle ? "Dual CAN · local client prompt"
                    : telemetry ? "OBD · pending telemetry request without a capture grant"
+                   : fault29 ? "Emissions · pending fault request without a capture grant"
                    : obd29 ? "Emissions · pending 29-bit request without a capture grant"
                    : calibration ? "OBD · pending calibration read without a capture grant"
                    : freeze ? "OBD · pending freeze frame request without a capture grant"

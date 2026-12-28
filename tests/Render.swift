@@ -6,6 +6,10 @@ import SwiftUI
     testHeightSheet()
     testEventReview()
     testExtendedObdReview()
+    if CommandLine.arguments.contains("--fault29") {
+      try testRelay(fault29Only: true)
+      return
+    }
     if CommandLine.arguments.contains("--obd29") {
       try testRelay(emissionsOnly: true)
       return
@@ -97,6 +101,7 @@ import SwiftUI
     try testRelay(ds2Only: true)
     try testCalibration()
     try testRelay(calibrationOnly: true)
+    try testRelay(fault29Only: true)
     try testRelay(emissionsOnly: true)
     try testRelay(mediaOnly: true)
     try testRelay(timelineOnly: true)
@@ -454,7 +459,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, ds2: "", telemetry: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, ds2: "", telemetry: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =
@@ -1267,6 +1272,19 @@ import SwiftUI
 
 @MainActor private func testExtendedObdReview() {
   let s = Session(loadLibrary: false)
+  for route in CanRoute.allCases {
+    let a = AdapterAction.fault29
+    precondition(a.operation(route) == "fault29" && a.usesSurveyControl && a.usesCAN && !a.selectable)
+    for serial in [false, true] {
+      s.transportSerial = serial
+      let info = s.adapterReview(a, route: route)
+      precondition(info.serial == serial)
+      for term in ["18DB33F1", "18DAF1xx", "18DAxxF1", "29-bit", "500 kbit/s", "pins 6 and 14",
+        "Isolated", "stored (03)", "pending (07)", "permanent (0A)", "No clearing"] {
+        precondition(info.warning.contains(term), term)
+      }
+    }
+  }
   let a = AdapterAction.obd29
   precondition(a.replacesSession && a.usesCAN && !a.selectable)
   for route in CanRoute.allCases {

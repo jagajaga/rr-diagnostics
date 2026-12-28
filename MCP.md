@@ -51,6 +51,10 @@ These are isolated bench operations for 2007–09 L322 profiles. The [pin 8 rout
 3. Inspect the new log and decide separately whether to **Share snapshot**. It includes the VIN label and identification reply. The Mac checks the read against the approved reference. Both relay endpoints require a complete matching DS2 recording of at most 65,536 bytes. A raw, synthetic, reference or incomplete log cannot satisfy the request. The client does not receive the reference file through this grant. File labels and flags cannot establish authenticity.
 4. Wait for the matching action, code and `ready` state in `coverage.app_session`. Use `diagnose_session` and `inspect_packets`. These local codes and flags are provisional and separate from the standard fault count. Keep the vehicle and controller identity unverified until independently confirmed. Revoke in the app or call `request_session` with `{"action":"release"}`.
 
+## Request 29-bit emissions faults
+
+Use `request_session` with `{"action":"fault29"}` for the [isolated bench fault read](docs/fault29-mcp.md). Review `fault29.sources`, `fault29.codes` and `fault29.refusals` separately. The live-value request below gives no permission to read fault memory.
+
 ## Request 29-bit emissions
 
 Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac reviews a fixed plan, checks support before and after the readings and separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). This operation is separate from 11-bit telemetry.

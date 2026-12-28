@@ -8,9 +8,10 @@ pub use sdd::*;
 mod mongoose;
 pub use mongoose::{UsbTraceReview, inspect_usb_trace};
 mod wire;
-pub use mongoose::emissions_capture;
-pub use wire::emissions_log;
+pub use mongoose::{emissions_capture, fault29_capture};
 pub use wire::calibration::calibration_capture;
+pub use wire::emissions_log;
+pub use wire::fault29::{fault29_log, fault29_report, fault29_summary};
 pub use wire::freeze::freeze_capture;
 #[uniffi::export]
 pub fn calibration_log(log: String) -> bool {

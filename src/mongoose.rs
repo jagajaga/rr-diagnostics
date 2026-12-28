@@ -346,10 +346,28 @@ pub fn jlr_capture(operation: String, confirmed: bool) -> VehicleCapture {
     capture(mode, serial.is_some())
 }
 #[uniffi::export]
+pub fn fault29_capture(
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    guarded_emissions(serial, confirmed, control, Mode::Fault29)
+}
+
+#[uniffi::export]
 pub fn emissions_capture(
     serial: bool,
     confirmed: bool,
     control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    guarded_emissions(serial, confirmed, control, Mode::Obd29)
+}
+
+fn guarded_emissions(
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+    operation: fn(std::sync::Arc<crate::SurveyControl>) -> Mode,
 ) -> VehicleCapture {
     if !confirmed || control.check().is_err() {
         return VehicleCapture {
@@ -362,7 +380,7 @@ pub fn emissions_capture(
             log: String::new(),
         };
     }
-    let mut result = capture(Mode::Obd29(control.clone()), serial);
+    let mut result = capture(operation(control.clone()), serial);
     // Also cover a stop during the outer vendor session close.
     if control.check().is_err() && !result.note.contains("Stopped by operator") {
         result

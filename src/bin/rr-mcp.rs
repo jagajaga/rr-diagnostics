@@ -132,6 +132,7 @@ struct Diagnostics {
     capture: Option<Arc<Analysis>>,
     raw: bool,
     obd29: bool,
+    fault29: Option<serde_json::Value>,
     sdd: Option<Arc<Sdd>>,
     configuration: Option<Arc<ConfigurationReport>>,
     app: Option<Arc<AppClient>>,
@@ -171,6 +172,7 @@ impl Diagnostics {
                 capture: self.capture.clone(),
                 raw: self.raw,
                 obd29: self.obd29,
+                fault29: self.fault29.clone(),
                 status: json!({"state":"disabled"}),
             },
         }
@@ -230,8 +232,16 @@ impl Diagnostics {
         }
         db.freeze_values(vin.clone(), frame.clone())
     }
-    fn report(&self, a: &Analysis, obd29: bool) -> serde_json::Value {
+    fn report(
+        &self,
+        a: &Analysis,
+        obd29: bool,
+        fault29: Option<&serde_json::Value>,
+    ) -> serde_json::Value {
         let mut result = summary(a);
+        if let Some(report) = fault29 {
+            result["fault29"] = report.clone();
+        }
         if obd29 {
             let sources: std::collections::BTreeMap<_, _> = a
                 .packets
@@ -752,7 +762,7 @@ impl Diagnostics {
         )
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 (freeze), a Mode 09 calibration ID and CVN read (calibration), a 29-bit Mode 01 emissions read with per-source PID support recheck (obd29), a fresh 11-bit Mode 01 OBD recording (telemetry), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 (freeze), a Mode 09 calibration ID and CVN read (calibration), a 29-bit Mode 01 emissions read with per-source PID support recheck (obd29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh 11-bit Mode 01 OBD recording (telemetry), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, after collect_usb reports reference_layout_only, board asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release forgets access. No automatic hardware access.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
@@ -825,13 +835,13 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, stored OBD conditions in obd_frames, complete Mode 09 emissions software observations in calibrations, 29-bit emissions observations in obd29, sequential 11-bit Mode 01 samples in obd_telemetry, signal statistics, missing evidence and next checks. No full-car health verdict.",
+        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, stored OBD conditions in obd_frames, complete Mode 09 emissions software observations in calibrations, 29-bit emissions observations in obd29, per-source emissions fault counts in fault29 (null means unavailable), sequential 11-bit Mode 01 samples in obd_telemetry, signal statistics, missing evidence and next checks. No full-car health verdict.",
         annotations(read_only_hint = true)
     )]
     fn diagnose_session(&self, Parameters(_): Parameters<NoArguments>) -> String {
         let view = self.snapshot();
         view.capture.as_ref().map(|a|{
-            let mut result=self.report(a,view.obd29);
+            let mut result=self.report(a,view.obd29,view.fault29.as_ref());
             result["app_session"]=view.status;
             result["raw_can"]=json!(view.raw);
             result.to_string()
@@ -860,7 +870,10 @@ impl Diagnostics {
     )]
     fn analyze_capture(&self, Parameters(p): Parameters<Log>) -> Result<String, String> {
         let obd29 = p.log.len() <= 16_384 && emissions_log(p.log.clone());
-        Ok(self.report(&short_log(p.log)?, obd29).to_string())
+        let fault29 = fault29_report(&p.log);
+        Ok(self
+            .report(&short_log(p.log)?, obd29, fault29.as_ref())
+            .to_string())
     }
 
     #[tool(
@@ -1078,6 +1091,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let raw = args.first().is_some_and(|x| x == "--raw");
     let app = (args.len() == 1 && args[0] == "--app").then(|| Arc::new(AppClient::default()));
     let mut obd29 = false;
+    let mut fault29 = None;
     let capture = match args.as_slice() {
         [_] if app.is_some() => None,
         [] => None,
@@ -1091,6 +1105,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .read_to_string(&mut log)?;
             if log.len() > 8388608 {
                 return Err("Capture exceeds 8 MiB".into());
+            }
+            if !raw {
+                fault29 = fault29_report(&log);
             }
             obd29 = !raw && log.len() <= 16_384 && emissions_log(log.clone());
             Some(Arc::new(inspect_log(log, raw)))
@@ -1106,6 +1123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         capture,
         raw,
         obd29,
+        fault29,
         sdd,
         configuration,
         app,

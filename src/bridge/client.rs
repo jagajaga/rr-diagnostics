@@ -9,6 +9,7 @@ pub struct SessionView {
     pub capture: Option<Arc<Analysis>>,
     pub raw: bool,
     pub obd29: bool,
+    pub fault29: Option<Value>,
     pub status: Value,
 }
 struct Pending {
@@ -24,7 +25,7 @@ enum Outcome {
     Closed,
 }
 enum Payload {
-    Capture(Arc<Analysis>, u8, bool),
+    Capture(Arc<Analysis>, u8, bool, Option<Value>),
     Board(crate::BoardReport),
 }
 impl Drop for Pending {
@@ -54,6 +55,8 @@ fn receive(
         matches!(header[0], 0 | 2) && (1..=FREEZE_LIMIT).contains(&size)
     } else if kind == b'K' {
         matches!(header[0], 0 | 2) && (1..=CALIBRATION_LIMIT).contains(&size)
+    } else if kind == b'J' {
+        matches!(header[0], 0 | 2) && (1..=FAULT29_LIMIT).contains(&size)
     } else if kind == b'E' {
         matches!(header[0], 0 | 2) && (1..=OBD29_LIMIT).contains(&size)
     } else if kind == b'P' {
@@ -112,6 +115,17 @@ fn receive(
         if kind == b'K' && !crate::capture::calibration_log(&log) {
             return Err(io::Error::other("Expected a complete OBD calibration read"));
         }
+        let fault29 = if matches!(kind, b'J' | b'C') && header[0] & 1 == 0 && size <= FAULT29_LIMIT
+        {
+            crate::fault29_report(&log)
+        } else {
+            None
+        };
+        if kind == b'J' && fault29.is_none() {
+            return Err(io::Error::other(
+                "Expected complete 29-bit emissions fault read",
+            ));
+        }
         let obd29 = matches!(kind, b'E' | b'C')
             && header[0] & 1 == 0
             && size <= OBD29_LIMIT
@@ -153,7 +167,7 @@ fn receive(
         {
             return Err(io::Error::other("Expected VIN search log"));
         }
-        Payload::Capture(Arc::new(data), header[0], obd29)
+        Payload::Capture(Arc::new(data), header[0], obd29, fault29)
     };
     if Instant::now() >= expires {
         return Err(ErrorKind::TimedOut.into());
@@ -214,6 +228,7 @@ impl Pending {
             capture: None,
             raw: false,
             obd29: false,
+            fault29: None,
             status: json!({"state":"closed","action":self.action,"code":self.code}),
         };
         match &*outcome {
@@ -228,8 +243,9 @@ impl Pending {
                 view.status["state"] = json!("ready");
                 match payload {
                     Payload::Board(report) => view.status["board"] = report.json(),
-                    Payload::Capture(data, flags, obd29) => {
+                    Payload::Capture(data, flags, obd29, fault29) => {
                         view.obd29 = *obd29;
+                        view.fault29 = fault29.clone();
                         view.capture = Some(data.clone());
                         view.raw = flags & 1 != 0;
                         view.status["synthetic"] = json!(flags & 2 != 0);
@@ -255,6 +271,7 @@ impl AppClient {
                 capture: None,
                 raw: false,
                 obd29: false,
+                fault29: None,
                 status: json!({"state":"idle"}),
             })
     }
@@ -306,6 +323,7 @@ impl AppClient {
             "freeze" => b'F',
             "calibration" => b'K',
             "obd29" => b'E',
+            "fault29" => b'J',
             "telemetry" => b'P',
             "timeline" => b'T',
             "board" => b'B',
@@ -317,7 +335,7 @@ impl AppClient {
                 .iter()
                 .find(|(_, name)| *name == other)
                 .map(|(kind, _)| *kind)
-                .ok_or("Expected current, identify, survey, inspection, address, media, freeze, calibration, obd29, telemetry, timeline, heater, parking, body, board or release")?,
+                .ok_or("Expected current, identify, survey, inspection, address, media, freeze, calibration, obd29, fault29, telemetry, timeline, heater, parking, body, board or release")?,
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"
@@ -352,7 +370,7 @@ mod tests {
     fn address_receive_requires_complete_rechecked_results_and_correct_grant() {
         let log = include_bytes!("../../tests/fixtures/address.log");
         for flags in [0, 2] {
-            let Outcome::Ready(Payload::Capture(a, received, false), _) =
+            let Outcome::Ready(Payload::Capture(a, received, false, None), _) =
                 read_recording(b'D', flags, log).unwrap()
             else {
                 panic!("Missing address scan");
@@ -388,7 +406,7 @@ mod tests {
     #[test]
     fn ds2_receive_rechecks_scope_origin_and_flags() {
         let log = include_str!("../../tests/fixtures/body.jsonl").replace("synthetic", "recording");
-        let Outcome::Ready(Payload::Capture(a, 0, false), _) =
+        let Outcome::Ready(Payload::Capture(a, 0, false, None), _) =
             read_recording(b'Y', 0, log.as_bytes()).unwrap()
         else {
             panic!("Missing DS2 result");
@@ -409,10 +427,50 @@ mod tests {
     }
 
     #[test]
+    fn fault29_receive_checks_size_flags_scope_and_evidence() {
+        let log = include_bytes!("../../tests/fixtures/fault29.log");
+        for flags in [0, 2] {
+            for kind in [b'J', b'C'] {
+                let Outcome::Ready(Payload::Capture(a, received, false, Some(report)), _) =
+                    read_recording(kind, flags, log).unwrap()
+                else {
+                    panic!("Missing fault report")
+                };
+                assert_eq!(received, flags);
+                assert_eq!(a.faults.len(), 5);
+                assert_eq!(report["sources"]["hs0 18DAF110"]["stored"], 3);
+                assert_eq!(report["sources"]["hs0 18DAF118"]["pending"], 0);
+                assert!(report["sources"]["hs0 18DAF118"]["permanent"].is_null());
+            }
+            for kind in [b'E', b'F', b'P', b'K', b'V', b'I', b'D', b'A', b'S', b'Y'] {
+                assert!(read_recording(kind, flags, log).is_err());
+            }
+        }
+        for flags in [1, 3, 4, 255] {
+            assert!(read_recording(b'J', flags, log).is_err());
+        }
+        for invalid in [
+            &log[..log.len() / 2],
+            &b"\xff"[..],
+            &[],
+            include_bytes!("../../tests/fixtures/obd29.log"),
+        ] {
+            assert!(read_recording(b'J', 0, invalid).is_err());
+        }
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        writer.write_all(&[0, 0, 2, 0, 1]).unwrap();
+        writer.shutdown(Shutdown::Write).unwrap();
+        let Err(error) = receive(reader, b'J', Instant::now() + REQUEST, None) else {
+            panic!("oversized grant")
+        };
+        assert_eq!(error.kind(), ErrorKind::Other);
+    }
+
+    #[test]
     fn obd29_receive_checks_size_flags_scope_and_evidence() {
         let log = include_bytes!("../../tests/fixtures/obd29.log");
         for flags in [0, 2] {
-            let Outcome::Ready(Payload::Capture(a, received, true), _) =
+            let Outcome::Ready(Payload::Capture(a, received, true, None), _) =
                 read_recording(b'E', flags, log).unwrap()
             else {
                 panic!("Missing emissions read")
@@ -451,7 +509,7 @@ mod tests {
     fn calibration_receive_rechecks_scope_encoding_and_framing() {
         let log = include_bytes!("../../tests/fixtures/obd-calibration.log");
         for flags in [0, 2] {
-            let Outcome::Ready(Payload::Capture(a, received, false), _) =
+            let Outcome::Ready(Payload::Capture(a, received, false, None), _) =
                 read_recording(b'K', flags, log).unwrap()
             else {
                 panic!("Missing calibration read");
@@ -482,7 +540,7 @@ mod tests {
     fn telemetry_receive_rechecks_scope_encoding_and_framing() {
         let log = include_bytes!("../../tests/fixtures/obd-telemetry.log");
         for flags in [0, 2] {
-            let Outcome::Ready(Payload::Capture(a, received, false), _) =
+            let Outcome::Ready(Payload::Capture(a, received, false, None), _) =
                 read_recording(b'P', flags, log).unwrap()
             else {
                 panic!("Missing Mode 01 recording");
@@ -511,7 +569,8 @@ mod tests {
         let read = |flags, bytes: &[u8]| read_recording(b'F', flags, bytes);
         let log = include_bytes!("../../tests/fixtures/obd-freeze.log");
         for flags in [0, 2] {
-            let Outcome::Ready(Payload::Capture(a, received, false), _) = read(flags, log).unwrap()
+            let Outcome::Ready(Payload::Capture(a, received, false, None), _) =
+                read(flags, log).unwrap()
             else {
                 panic!("Missing Mode 02 response");
             };
@@ -555,7 +614,7 @@ mod tests {
         // Partial captures retain their warning. A separate current-session
         // approval still permits sharing an existing measurement recording.
         for (kind, expected) in [(b'G', plan()), (b'C', None)] {
-            let Outcome::Ready(Payload::Capture(a, 2, false), _) =
+            let Outcome::Ready(Payload::Capture(a, 2, false, None), _) =
                 read(kind, 2, &partial, expected).unwrap()
             else {
                 panic!("Missing grouped measurement");

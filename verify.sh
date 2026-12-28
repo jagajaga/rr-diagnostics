@@ -32,6 +32,10 @@ RR_DS2_REQUEST=parking "$app/Contents/MacOS/RRDiagnostics" --verify-package
 # Only in the non-interactive package check. No adapter is opened.
 sed 's/"synthetic"/"reference"/' tests/fixtures/body.jsonl > "$dest/test-only.jsonl"
 RR_DS2_REQUEST=body RR_DS2_REFERENCE="$dest/test-only.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_FAULT29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+for screen in Session "Fault codes"; do
+  RR_SCREEN="$screen" RR_FAULT29_FIXTURE="$PWD/tests/fixtures/fault29.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+done
 RR_OBD29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CALIBRATION_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_OBD_FREEZE_FIXTURE="$PWD/tests/fixtures/obd-freeze.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -58,7 +62,7 @@ done
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-for operation in obd29 calibration media address inspection identify pin8 parking heater body timeline; do
+for operation in fault29 obd29 calibration media address inspection identify pin8 parking heater body timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package

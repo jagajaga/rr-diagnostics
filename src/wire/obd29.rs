@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 const PIDS: [u8; 6] = [4, 5, 11, 12, 13, 16];
-const FUNCTIONAL: u32 = 0x18db33f1;
-const RESPONSE: u32 = 0x18daf100;
-const MASK: u32 = 0x1fffff00;
+pub(super) const FUNCTIONAL: u32 = 0x18db33f1;
+pub(super) const RESPONSE: u32 = 0x18daf100;
+pub(super) const MASK: u32 = 0x1fffff00;
 type Sources = BTreeMap<u8, u32>;
 
 #[derive(Default)]
@@ -192,13 +192,13 @@ impl<T: Pipe> Link<'_, T> {
 // A dedicated grant is narrower than the general recording importer.
 // Require exactly the unmodified syntax produced by Link::ingest, including
 // the width, timestamp precision, padding, final LF and a clean scan header.
-struct Row {
-    time: u32,
-    id: u32,
-    frame: [u8; 8],
+pub(super) struct Row {
+    pub time: u32,
+    pub id: u32,
+    pub frame: [u8; 8],
 }
 
-fn row(line: &str) -> Option<Row> {
+pub(super) fn row(line: &str) -> Option<Row> {
     let (time, data) = line.strip_prefix('(')?.split_once(") hs0 ")?;
     let (seconds, fraction) = time.split_once('.')?;
     if fraction.len() != 6

@@ -279,6 +279,7 @@ struct Desk: View {
         let diagnostics = Dictionary(uniqueKeysWithValues: a.udsSources.map { ($0.source, $0) })
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
+            if let coverage = s.fault29Coverage { Fault29Evidence(coverage: coverage) }
             if a.scanOutcome?.operation == "calibration" {
               CalibrationEvidence(analysis: a, filter: filter)
             }
@@ -628,7 +629,7 @@ struct Desk: View {
               Text("Isolated test buses only · HS on 6/14, then MS on 3/11").foregroundStyle(amber)
             }
           }
-        } else if action == .obd29 {
+        } else if action.usesExtendedObd {
           Text("Isolated bench only · HS 29-bit · 500 kbit/s on 6/14").foregroundStyle(amber)
         } else if action.usesCAN {
           Text("Isolated test bus only · " + (action.selectable ? route : .hs11).wiring)
@@ -637,7 +638,7 @@ struct Desk: View {
         if s.activeDS2 != nil {
           Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopDS2() }.disabled(
             s.stopping)
-        } else if s.activeSurvey != nil && (s.surveyAction != action || action == .freeze || action == .calibration || action == .obd29) {
+        } else if s.activeSurvey != nil && (s.surveyAction != action || action.readsObd) {
           HStack {
             Text(s.surveyAction.label)
             Spacer()

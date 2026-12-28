@@ -116,11 +116,21 @@ struct SourceIndex {
 }
 
 extension Fault {
-  var category: String {
+  private var obdClass: String? {
     switch service {
-    case 0x43: return "OBD · Stored"
-    case 0x47: return "OBD · Pending"
-    case 0x4a: return "OBD · Permanent"
+    case 0x43: return "Stored"
+    case 0x47: return "Pending"
+    case 0x4a: return "Permanent"
+    default: return nil
+    }
+  }
+  var listTitle: String {
+    guard let obdClass else { return code }
+    return code + "  ·  " + obdClass
+  }
+  var category: String {
+    if let obdClass { return "OBD · " + obdClass }
+    switch service {
     case 0x59: return "UDS · 59 02"
     case 0x58: return "KWP candidate"
     default: return "Unclassified"
@@ -410,6 +420,7 @@ extension Session {
       "Counts reflect only recorded traffic. Missing replies cannot establish vehicle health or fitted equipment.",
     ]
     if let mediaNote { lines.append(mediaNote) }
+    if let fault29Coverage { lines += ["", Self.fault29Scope, fault29Coverage] }
     if let summary = a.addressSummary {
       lines += ["", summary, "Route names are candidates. A VIN from another address cannot identify this module."]
       lines += a.addressResults.map(\.evidence)
@@ -1079,6 +1090,18 @@ struct WorkshopSheet: View {
   }
 }
 
+struct Fault29Evidence: View {
+  let coverage: String
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(Session.fault29Scope).font(.headline)
+      Text(verbatim: coverage).font(.system(.callout, design: .monospaced))
+        .foregroundStyle(coverage == Session.fault29Incomplete ? amber : Color.primary)
+        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+    }.frame(maxWidth: .infinity, alignment: .leading).card()
+  }
+}
+
 struct FaultsView: View {
   @ObservedObject var s: Session
   @State private var search = ""
@@ -1087,6 +1110,7 @@ struct FaultsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       SessionBar(s: s)
+      if let coverage = s.fault29Coverage { Fault29Evidence(coverage: coverage) }
       if let a = s.capture, !a.faults.isEmpty && !a.obdFrames.isEmpty {
         Picker("Fault evidence", selection: $showObd) {
           Text("Fault records (\(a.faults.count))").tag(false)
@@ -1128,7 +1152,7 @@ struct FaultsView: View {
                 ForEach(ids, id: \.self) { i in
                   let f = a.faults[i]
                   SourceButton(
-                    title: f.code, subtitle: f.source, badge: String(format: "%.3f s", f.time),
+                    title: f.listTitle, subtitle: f.source, badge: String(format: "%.3f s", f.time),
                     selected: current == i, warning: false
                   ) { selected = i }
                 }

@@ -852,7 +852,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer.settimeout(3)
         expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "telemetry": b"P",
-                    "calibration": b"K", "obd29": b"E", "timeline": b"T", "heater": b"H", "parking": b"R",
+                    "calibration": b"K", "obd29": b"E", "fault29": b"J", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
@@ -1016,6 +1016,95 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
                 wait_board("closed")
     print("MCP 29-bit emissions scope, masks, samples, validation and revocation passed")
     # OBD29 end
+
+    # FAULT29 start
+    fault_read_path = Path("tests/fixtures/fault29.log")
+    fault_read = fault_read_path.read_bytes()
+    shifted_mask = fault_read.replace(b"06410018310000", b"06410018310001", 1)
+    assert shifted_mask != fault_read
+
+    def check_fault_read(report):
+        assert report["scan_outcome"]["operation"] == "fault29"
+        assert not report["obd_telemetry"] and not report["calibrations"]
+        evidence = report["fault29"]
+        engine, second = "hs0 18DAF110", "hs0 18DAF118"
+        assert "obd29" not in report and evidence["limits"]
+        assert evidence["sources"] == {
+            engine: dict(mask="18310000", stored=3, pending=1, permanent=1),
+            second: dict(mask="00180000", stored=0, pending=0, permanent=None),
+        }, evidence
+        assert evidence["codes"][engine]["stored"] == ["P0299", "P0234", "P0101"]
+        assert evidence["codes"][second] == dict(stored=[], pending=[], permanent=None)
+        assert evidence["refusals"] == {}
+        assert report["fault_count"] == 5
+        assert {(f["source"], f["service"], f["code"]) for f in report["faults"]} == {
+            (engine, 0x43, "P0299"), (engine, 0x43, "P0234"), (engine, 0x43, "P0101"),
+            (engine, 0x47, "P0299"), (engine, 0x4A, "P0234")
+        }, report
+
+    for option in ["--capture", "--raw"]:
+        with subprocess.Popen([helper, option, str(fault_read_path)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as proc:
+            initialize_board()
+            rejected("request_session", action="fault29")
+            report = json.loads(call("diagnose_session"))
+            if option == "--capture":
+                check_fault_read(report)
+                check_fault_read(json.loads(call("analyze_capture", log=fault_read.decode())))
+                assert "fault29" not in json.loads(call("analyze_capture", log=shifted_mask.decode()))
+            else:
+                assert "fault29" not in report
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "fault29" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+        for extra in [dict(pid=12), dict(address=0x18DAF110), dict(raw=True), dict(confirmed=True),
+                      dict(command="write"), dict(serial=True), dict(path=str(fault_read_path))]:
+            rejected("request_session", action="fault29", **extra)
+        wait_board("idle")
+        with ask_board("fault29"):
+            assert "No operator-selected log" in call("diagnose_session")
+        wait_board("closed")
+        for action, flags in [("fault29", 2), ("fault29", 0), ("current", 2)]:
+            with ask_board(action) as peer:
+                rejected("request_session", action="obd29")
+                reply_board(peer, fault_read, flags)
+                state = wait_board("ready", capture=True)
+                assert state["action"] == action and state["synthetic"] == bool(flags & 2)
+                report = json.loads(call("diagnose_session"))
+                assert report["app_session"] == state and not report["raw_can"]
+                check_fault_read(report)
+                if flags == 2:
+                    release_board()
+                    assert peer.recv(1) == b""
+            wait_board("idle" if flags == 2 else "closed")
+            assert "No operator-selected log" in call("diagnose_session")
+        for flags, body in [
+            (0, Path("tests/fixtures/obd29.log").read_bytes()),
+            (0, fault_read.replace(b"#210101",b"#220101")),
+            (0, fault_read.replace(b"#10084303",b"#10084304")),
+            (1, fault_read), (3, fault_read), (4, fault_read), (0, b"\xff"), (2, shifted_mask),
+            (0, Path("tests/fixtures/obd-calibration.log").read_bytes()),
+            (0, Path("tests/fixtures/obd-telemetry.log").read_bytes()),
+            (0, fault_read.replace(b"fault29", b"scan")), (0, fault_read.replace(b"hs0", b"ms0")),
+            (0, fault_read.replace(b"18DAF110", b"7E8")), (2, fault_read[:-47]),
+            (0, fault_read.replace(b'"incomplete":false', b'"incomplete":true')),
+            (2, fault_read.replace(b'"cleanup_uncertain":false', b'"cleanup_uncertain":true')),
+            (0, fault_read + b"(12) hs0 7E8#04410C0C80\n"),
+        ]:
+            with ask_board("fault29") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        with ask_board("fault29") as peer:
+            peer.sendall(bytes([0]) + (131073).to_bytes(4, "big"))
+            wait_board("closed")
+        for action in ["obd29", "freeze", "telemetry", "calibration", "survey"]:
+            with ask_board(action) as peer:
+                reply_board(peer, fault_read, 2)
+                wait_board("closed")
+    print("MCP 29-bit fault read scope, masks, sources, validation and revocation passed")
+    # FAULT29 end
 
     # OBD calibration start
     calibration_path = Path("tests/fixtures/obd-calibration.log")
@@ -1663,7 +1752,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "obd29",
+        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "obd29", "fault29",
                        "telemetry", "timeline", "heater", "parking", "body"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
