@@ -402,7 +402,23 @@ import SwiftUI
       print("Configuration · packaged synthetic broadcast evidence verified")
     }
     var workshopPreview: WorkshopSelection?
-    if let view = ProcessInfo.processInfo.environment["RR_WORKSHOP_VIEW"] {
+    if ProcessInfo.processInfo.environment["RR_WORKSHOP_VIEW"] == "general" {
+      guard let db = session.sdd, db.hasGeneralWorkshop(),
+        let petrol = session.options.first(where: { $0.year == 2008 && $0.engine == "4.2 V8 SC" })
+      else { exit(1) }
+      session.discardCapture()
+      session.profile = petrol
+      session.page = .library
+      session.libraryTab = .workshop
+      session.workshopQuery = "P0154-00"
+      guard let row = db.searchWorkshop(year: petrol.year, engine: petrol.engine,
+        query: session.workshopQuery, loggerOnly: false).first(where: { $0.module == "PCM" }),
+        let match = session.workshopSelection(row),
+        match.screens.first?.link == "general fault type", match.screens.first?.screenId == "23528"
+      else { exit(1) }
+      workshopPreview = match
+      print("SDD · packaged general fault-type page and engine selection verified")
+    } else if let view = ProcessInfo.processInfo.environment["RR_WORKSHOP_VIEW"] {
       guard let db = session.sdd, db.hasWorkshop() else { exit(1) }
       session.query = "P132B-22"
       session.libraryTab = .faults

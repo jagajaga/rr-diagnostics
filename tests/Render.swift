@@ -506,6 +506,12 @@ import SwiftUI
   let d = db.search(year: 2008, engine: "3.6 TDV8", query: "P132B-22").first!
   precondition(s.workshopSelection(d) == nil)
   s.sdd = db
+  let petrol = db.workshop(year: 2008, engine: "4.2 V8 SC", module: "PCM", code: "P0154-00")
+  let shared = petrol.filter { $0.link == "general fault type" }
+  precondition(shared.map(\.screenId) == (db.hasGeneralWorkshop() ? ["23528"] : []))
+  precondition(petrol.last?.link == "base" && petrol.last?.screenId == "23363")
+  precondition(db.workshop(year: 2008, engine: "3.6 TDV8", module: "PCM", code: "P0154-00")
+    .allSatisfy { $0.screenId != "23528" })
   let manual = s.workshopSelection(d)!
   let all = db.searchWorkshop(year: 2008, engine: "3.6 TDV8", query: "", loggerOnly: false)
   let logged = db.searchWorkshop(year: 2008, engine: "3.6 TDV8", query: "", loggerOnly: true)

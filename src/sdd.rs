@@ -35,6 +35,8 @@ const MEASUREMENTS_SHA: &str = "5cf576ee66c346129cc2fbb0bee1662afb5a830c94cfb5ab
 const SERVICES_SHA: &str = "f690140431503291ee3329565636f2222c6fbf1b9f37cd5bf348dd7db749e548";
 const WORKSHOP_SHA: &str = "5f50dfb558f16d50e397321ed3cc6b87080c2865c1846c4bf5d13aacc4782353";
 const RULES_SHA: &str = "480e236a5891936ec561bf7b1e628f54dbeeba511b84de8b4a270290e316b42f";
+// Independently reconstructed from the English XML and the prior cache.
+const GENERAL_SHA: &str = "4ebe7ece890470a7b93a4453d629ff21beaf1e5ec9633c4242d2cec42b0710cf";
 const MAX_CACHE: u64 = 48 * 1024 * 1024;
 const EXPECTED: usize = 11524;
 const HELP: std::ops::RangeInclusive<usize> = 11646..=17816;
@@ -145,7 +147,14 @@ fn load(path: &Path) -> Result<Sdd, String> {
     workshop.sort_by(|a, b| {
         (&a.code, &a.module, &a.group, &a.engine).cmp(&(&b.code, &b.module, &b.group, &b.engine))
     });
-    if workshop.len() != 8450 || workshop.iter().map(|s| s.lines.len()).sum::<usize>() != 70671 {
+    if workshop.len() != 9890
+        || workshop
+            .iter()
+            .filter(|s| s.link == workshop::GENERAL)
+            .count()
+            != 1440
+        || workshop.iter().map(|s| s.lines.len()).sum::<usize>() != 80273
+    {
         return Err(format!(
             "Incomplete SDD workshop index · {} linked screens",
             workshop.len()
@@ -244,6 +253,7 @@ fn parse_help(
     let mut screens = BTreeMap::new();
     let mut unambiguous = true;
     let mut links = BTreeMap::<_, Vec<_>>::new();
+    let mut offers = BTreeMap::<_, Vec<_>>::new();
     for x in root.descendants().filter(Node::is_element) {
         match x.tag_name().name() {
             "dtcDescription" => {
@@ -273,6 +283,16 @@ fn parse_help(
                         .children()
                         .filter(|n| n.has_tag_name("helpScreenQualifier"))
                     {
+                        // Count even unsupported equipment conditions. A second
+                        // offer prevents treating a general page as the sole choice.
+                        if q.attribute("model") == Some("L322")
+                            && let Some(year) = q.attribute("year")
+                        {
+                            offers
+                                .entry((id, year))
+                                .or_default()
+                                .push(x.attribute("name"));
+                        }
                         if let Some(key) = qualification(q) {
                             links
                                 .entry((id, key))
@@ -312,8 +332,28 @@ fn parse_help(
                 let Some(id) = sel.attribute(key) else {
                     continue;
                 };
-                let Some(ids) = links.get(&(id, (group, engine))) else {
-                    continue;
+                let (ids, general) = if let Some(ids) = links.get(&(id, (group, engine))) {
+                    (ids, false)
+                } else {
+                    // A typed DTC may link to one unrestricted failure-type
+                    // page. Recheck its entire source name and keep the DTC's
+                    // engine filter. Never fill gaps from another model or year.
+                    if engine.is_empty() || link != "fault type" {
+                        continue;
+                    }
+                    let Some((base, suffix)) = code.rsplit_once('-') else {
+                        continue;
+                    };
+                    let Some([Some(name)]) = offers.get(&(id, group)).map(Vec::as_slice) else {
+                        continue;
+                    };
+                    if *name != format!("FLT_TYPE_{suffix}_DTC_{base}_{module}_HLP") {
+                        continue;
+                    }
+                    let Some(ids) = links.get(&(id, (group, ""))) else {
+                        continue;
+                    };
+                    (ids, true)
                 };
                 let [Some(screen_id)] = ids.as_slice() else {
                     continue;
@@ -330,10 +370,14 @@ fn parse_help(
                         engine: engine.into(),
                         module: module.into(),
                         code: code.clone(),
-                        link: link.into(),
+                        link: if general { workshop::GENERAL } else { link }.into(),
                         screen_id: (*screen_id).into(),
                         lines,
                     });
+                }
+                // Keep general advice out of engine-specific cause lists.
+                if general {
+                    continue;
                 }
                 for item in screen
                     .children()
@@ -433,6 +477,7 @@ impl Sdd {
             SERVICES_SHA,
             WORKSHOP_SHA,
             RULES_SHA,
+            GENERAL_SHA,
         ]
         .contains(&hash.as_str())
         {
@@ -632,9 +677,34 @@ mod tests {
                 .flat_map(|s| &s.lines)
                 .filter(|l| l.logger)
                 .count(),
-            387
+            399
+        );
+        assert!(loaded.has_general_workshop());
+        let general = loaded.workshop(2008, "4.2 V8 SC".into(), "PCM".into(), "P0154-00".into());
+        assert_eq!(general.len(), 2);
+        assert_eq!(general[0].link, workshop::GENERAL);
+        assert_eq!(general[0].screen_id, "23528");
+        assert_eq!(general[1].link, "base");
+        assert!(
+            !loaded
+                .workshop(2008, "3.6 TDV8".into(), "PCM".into(), "P0154-00".into())
+                .iter()
+                .any(|s| s.screen_id == "23528")
+        );
+        assert!(
+            loaded
+                .workshop(2008, "3.6 TDV8".into(), "PCM".into(), "P0336-31".into())
+                .iter()
+                .all(|s| s.link == "fault type")
+        );
+        assert_eq!(
+            loaded.workshop(2010, "3.6 TDV8".into(), "GSM".into(), "U0001-88".into())[0].screen_id,
+            "52237"
         );
         service_rules::verify(&loaded);
+        loaded.workshop.retain(|s| s.link != workshop::GENERAL);
+        let prior = Sdd::from_bytes(&loaded.export_index()).unwrap();
+        assert!(prior.has_service_rules() && prior.has_workshop() && !prior.has_general_workshop());
         loaded.service_rules.clear();
         let older = Sdd::from_bytes(&loaded.export_index()).unwrap();
         assert!(older.has_workshop() && !older.has_service_rules());

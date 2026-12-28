@@ -1051,7 +1051,10 @@ struct WorkshopSheet: View {
   private func screen(_ page: WorkshopScreen) -> some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack {
-        Text(page.link == "fault type" ? "Fault type" : "Base code").font(.headline)
+        Text(page.link == "base" ? "Base code" : "Fault type").font(.headline)
+        if page.link == "general fault type" {
+          Text("No engine qualifier on this page").font(.callout).foregroundStyle(amber)
+        }
         Spacer()
         Text("SDD " + page.screenId).tagText()
       }

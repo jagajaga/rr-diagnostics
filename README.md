@@ -22,6 +22,8 @@ Search by module, code or prefix. The 2008 3.6 TDV8 selection returns 2,337 cand
 
 For an existing SDD installation, choose **Code index → Fault codes → Update library** and select the original installer again. The new **Workshop** tab searches English fault help by symptom words, module or code. You can use it without a recording. **Data logger only** narrows the search to checks that mention a logger. No command or signal availability is inferred.
 
+Some engine-specific definitions link to a general fault-type page. The sheet marks these pages **No engine qualifier on this page**. The fault still has to match the selected engine, module, code and suffix. [See the selection checks](TECHNICAL.md#linked-workshop-checks). Updating the library also makes these pages available to clients with library access after restart.
+
 From a recorded fault, open **Workshop checks…** in the matching SDD card. Automatic links require the module's own VIN and fault reply and an exact code including the suffix. When the evidence is insufficient, use the manual index and verify the vehicle and controller independently.
 
 Check the group, engine, module, suffix and full sequence, including warnings. The [linked DTC help screens](TECHNICAL.md#linked-workshop-checks) are reference material. Always verify applicability and safety requirements in the complete workshop manual. The app does not perform the listed actions.

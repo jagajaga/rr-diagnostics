@@ -4,6 +4,7 @@ use super::{Definition, Sdd, applicable, heater_alias};
 use roxmltree::Node;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub(super) const GENERAL: &str = "general fault type";
 
 #[derive(Clone, Debug, Serialize, Deserialize, uniffi::Record)]
 pub struct WorkshopLine {
@@ -63,6 +64,10 @@ impl Sdd {
 
 #[uniffi::export]
 impl Sdd {
+    pub fn has_general_workshop(&self) -> bool {
+        self.verified && self.workshop.iter().any(|s| s.link == GENERAL)
+    }
+
     pub fn has_workshop(&self) -> bool {
         self.verified && !self.workshop.is_empty()
     }
@@ -300,6 +305,56 @@ mod tests {
             db.search_workshop(2003, "3.6 TDV8".into(), "".into(), false)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn general_fault_type_requires_one_unconditional_offer_and_exact_name() {
+        let start = XML.find(r#"<helpScreenDataName id="F">"#).unwrap();
+        let end = XML.find(r#"<helpScreenDataName id="B">"#).unwrap();
+        let mut xml = XML.to_owned();
+        xml.replace_range(
+            start..end,
+            r#"<helpScreenDataName id="F" name="FLT_TYPE_22_DTC_P0001_PCM_HLP">
+          <helpScreenSelection helpScreenId="5">
+            <helpScreenQualifier model="L322" year="MY07"/>
+            <helpScreenQualifier model="L319" year="MY07"/>
+          </helpScreenSelection>
+        </helpScreenDataName>"#,
+        );
+        let xml = xml.replace("H_NOTE_1", "H_CAUSE_9");
+        let db = fixture(&xml);
+        let pages = lookup(&db, "P0001-22");
+        assert_eq!(pages.len(), 2);
+        assert!(db.has_general_workshop());
+        assert_eq!(pages[0].link, GENERAL);
+        assert_eq!(pages[0].engine, "V8DIESEL");
+        assert_eq!(db.entries[0].possible_causes, ["Synthetic cause"]);
+        assert!(
+            db.workshop(2008, "4.2 V8 SC".into(), "PCM".into(), "P0001-22".into())
+                .is_empty()
+        );
+        let generic = r#"model="L322" year="MY07"/>"#;
+        let other = r#"model="L319" year="MY07"/>"#;
+        let equipment =
+            r#"model="L322" year="MY07"><qual type="OPTION" value="x"/></helpScreenQualifier>"#;
+        let petrol =
+            r#"model="L322" year="MY07"><qual type="TYPE" value="V8SC"/></helpScreenQualifier>"#;
+        for mutation in [
+            xml.replace("TYPE_22_", "TYPE_21_"),
+            xml.replace("DTC_P0001", "DTC_P0002"),
+            xml.replace("_PCM_HLP", "_TCM_HLP"),
+            xml.replace(other, generic),
+            xml.replace(other, equipment),
+            xml.replace(generic, r#"model="L322" year="MY06"/>"#),
+            xml.replace(generic, petrol),
+        ] {
+            assert_ne!(mutation, xml);
+            let changed = fixture(&mutation);
+            assert!(!changed.has_general_workshop());
+            let pages = lookup(&changed, "P0001-22");
+            assert_eq!(pages.len(), 1);
+            assert_eq!(pages[0].link, "base");
+        }
     }
 
     #[test]

@@ -127,6 +127,14 @@ def check_workshop(enabled, session=False):
         'H_ACTION_289', 'H_ACTION_290', 'H_ACTION_5']
     def lookup(**changes):
         return json.loads(call('lookup_workshop', **dict(params, **changes)))
+    general = json.loads(call("coverage"))["general_workshop"]
+    petrol = lookup(engine="4.2 V8 SC",code="P0154-00")["screens"]
+    assert [s["screen_id"] for s in petrol if s["link"]=="general fault type"] == (["23528"] if general else [])
+    assert petrol[-1]["screen_id"] == "23363" and petrol[-1]["link"]=="base"
+    assert all(s["screen_id"]!="23528" for s in lookup(code="P0154-00")["screens"])
+    assert all(s["link"]=="fault type" for s in lookup(code="P0336-31")["screens"])
+    gear = lookup(year=2010,module="GSM",code="U0001-88")["screens"]
+    assert [s["screen_id"] for s in gear if s["link"]=="general fault type"] == (["52237"] if general else [])
     assert lookup(module='pcm',code='p132b-22') == result
     alternate = {s['screen_id'] for s in lookup(code='P132B-21')['screens']}
     assert '34772' in alternate and '34773' not in alternate

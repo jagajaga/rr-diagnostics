@@ -38,9 +38,14 @@ def file_screens(root, counts):
     words = keyed(root.iter("mnemonic"), "name")
     pages = keyed(root.iter("helpScreen"), "id")
     links = defaultdict(list)
+    # Count every same-year offer, including those with unknown conditions.
+    offers = defaultdict(list)
     for name in root.iter("helpScreenDataName"):
         for selection in name.findall("helpScreenSelection"):
             for qualifier in selection.findall("helpScreenQualifier"):
+                if qualifier.get("model") == "L322":
+                    offers[name.get("id"), qualifier.get("year")].append(
+                        (name.get("name"), qualifier, selection.get("helpScreenId")))
                 key = profile(qualifier)
                 if key:
                     links[name.attrib["id"], key].append(selection.attrib["helpScreenId"])
@@ -61,10 +66,21 @@ def file_screens(root, counts):
                 ids = links[selection.get(field), key]
                 if len(ids) != 1:
                     counts["ambiguous" if ids else "unmatched"] += 1
-                    continue
+                    if ids or not key[1] or kind != "fault type" or "-" not in code:
+                        continue
+                    choices = offers[selection.get(field), key[0]]
+                    if len(choices) != 1:
+                        continue
+                    name, row, page_id = choices[0]
+                    base, suffix = code.rsplit("-", 1)
+                    if len(row) or name != f"FLT_TYPE_{suffix}_DTC_{base}_{qualifier.attrib['module']}_HLP":
+                        continue
+                    ids = [page_id]
+                    kind = "general fault type"
                 page = pages.get(ids[0])
                 if page is None:
-                    counts["missing"] += 1
+                    if kind != "general fault type":
+                        counts["missing"] += 1
                     continue
                 lines = []
                 for item in page:
@@ -83,7 +99,8 @@ def file_screens(root, counts):
                     lines.append(dict(reference=ref, text=text,
                                       logger="datalogger" in folded or "data logger" in folded))
                 if not lines:
-                    counts["spacers" if len(page) else "empty"] += 1
+                    if kind != "general fault type":
+                        counts["spacers" if len(page) else "empty"] += 1
                     continue
                 # Preserve the order and all repetitions, including conditional branches.
                 yield dict(group=key[0], engine=key[1], module=qualifier.attrib["module"],
@@ -118,7 +135,10 @@ def check(records, exported):
             raise ValueError(f"Workshop screen {number} differs from the original XML")
     lines = sum(len(row["lines"]) for row in records)
     mentions = sum(line["logger"] for row in records for line in row["lines"])
-    if (len(records), lines, mentions) != (8450, 70671, 387):
+    general = [row for row in records if row["link"] == "general fault type"]
+    if (len(general), sum(len(row["lines"]) for row in general)) != (1440, 9602):
+        raise ValueError("Unexpected general fault-type coverage")
+    if (len(records), lines, mentions) != (9890, 80273, 399):
         raise ValueError("Unexpected SDD 169 screen or line counts")
     print(f"Matched {len(records)} screens, {lines} ordered lines and {mentions} logger references")
 

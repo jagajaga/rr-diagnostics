@@ -506,7 +506,7 @@ impl Diagnostics {
         .to_string())
     }
     #[tool(
-        description = "Read ordered SDD workshop references from the shared library for one exact year, engine, module and code. Include the fault suffix when present. No prefix or fallback. Verify manually against the actual vehicle. No commands or procedure execution.",
+        description = "Read ordered SDD workshop references from the shared library for one exact year, engine, module and code. Include the fault suffix when present. No prefix search. When link is general fault type, the engine condition belongs to the fault definition and the help page has no engine qualifier. Verify manually against the actual vehicle. No commands or procedure execution.",
         annotations(read_only_hint = true)
     )]
     fn lookup_workshop(&self, Parameters(p): Parameters<WorkshopQuery>) -> Result<String, String> {
@@ -717,6 +717,7 @@ impl Diagnostics {
             "pinpoint_library": self.sdd.as_ref().is_some_and(|db| db.has_guidance()),
             "measurement_library": self.sdd.as_ref().is_some_and(|db| db.has_measurements()),
             "workshop_library": self.sdd.as_ref().is_some_and(|db| db.has_workshop()),
+            "general_workshop": self.sdd.as_ref().is_some_and(|db| db.has_general_workshop()),
             "reference": "https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"
         })
         .to_string()
