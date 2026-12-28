@@ -170,6 +170,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Detailed two-bus scan | Survey routes with 19 03, indexed 19 04, rechecks and six fixed 22 identifiers after matching VIN and valid fault list | [Per-source coverage](#detailed-two-bus-scan), raw replies, part numbers and journal |
 | Record SDD measurement | One candidate route, VIN check and individual 22 reads for one to six identifiers | Up to 30 replies total and all eligible fields in the selected identifiers |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
+| Read OBD freeze frame | [Service 02](#obd-freeze-frames) on 0601 to 7DF. Frame 00 only. | 7E8 and 7E9, up to nine requests |
 | Scan OBD responses | Same channel and destination, 09 0A, 03, 07, 0A, 01 05, 01 0C, 01 0D | 7E8 and 7E9, flow control on 7E0 and 7E1 |
 
 The raw CAN implementation draws on a [bench MS trace](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/evidence/mongoose-probe-2026-09-06/listen_ms.txt), [CAN protocol audit](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/F2_CAN_PROTOCOL_AUDIT.md), [filter evidence](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0043-one-pass-filter-on-every-can-channel-before-it-listens.md) and [cross-model VIN search order](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/fixtures/knowledge/documented/car_number_addresses.json). In **Discover UDS responders**, for 29-bit normal fixed addressing the selected targets are 2A and 10 on HS and 52, 80 and D8 on MS, tester F1. For 11-bit identifiers the request addresses are 7B4, 756, 726 and 7E0 on HS and 726 on MS, replies at request plus eight. See [ISO-TP framing](https://docs.kernel.org/networking/iso15765-2.html). Each address must independently return a recognized VIN before a fault request. Different VINs or incompatible year and width stop discovery. The fault mask AF comes from a [Discovery 4 capture](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/fixtures/captured/l319_my10_fault_code_pass_and_clear_2026-12-03.json). This sequence has no L322 hardware validation. No clear operation is implemented. Modules that cannot answer VIN, use another protocol or have other addresses remain outside this scan.
@@ -211,6 +212,25 @@ With independently noted readings, [compare_clock](MCP.md#review-saved-evidence)
 ### Scan outcome preservation
 
 New nonempty UDS survey, discovery, manufacturer and OBD response logs can start with `# rr-scan-v1 ` and a JSON object. The writer projects completion, cancellation, cleanup, skipped route and missed response counts from the adapter journal. It excludes free text, USB descriptors and error details. The reader limits this header to 1 KiB and validates the field set and route syntax. Treat it as untrusted metadata. An absent header leaves the outcome unknown. A reached route cannot prove a request was sent. Keep the original journal separately for transport diagnosis. The header never authorizes a request.
+
+### OBD freeze frames
+
+**Experimental, isolated bench only.** [ISO 15031-5:2006 §7.2](https://share.qclt.com/%E6%B1%BD%E8%BD%A6%E8%AF%8A%E6%96%AD%E5%8D%8F%E8%AE%AE2/ISO-15031-5%5B1%5D.pdf#page=87) and [SAE J1979, May 2007, §7.2](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=76) describe the generic service. The [MongoosePro validation report](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/docs/VALIDATION.md#L694-L698) explicitly excludes Mode 02. No L322 or V168 adapter has been validated.
+
+The confirmed read uses the OBD scan's HS channel, two filters and 1.3 s receive windows. The adapter handles ISO-TP framing for the functional request to 7DF. The table shows hexadecimal service bytes. The third byte selects frame 00. Only one PID is requested per window.
+
+| Step | Request | Required evidence |
+| --- | --- | --- |
+| Discover | `02 00 00` | `42 00 00` plus a four-byte mask per responder. Bit 31 advertises PID 01. Require bit 30 for the trigger. |
+| Identify | `02 02 00` | `42 02 00` plus two code bytes from each source advertising PID 02. Zero means no saved frame at that source. Silence leaves the result unknown. |
+| Read | `02 pp 00` | In order, request supported PIDs 04 load, 05 coolant, 0B absolute manifold pressure, 0C RPM, 0D road speed and 10 mass airflow. Each responding source must have a nonzero trigger and advertise that PID. Use the same units as Mode 01. |
+| Recheck | `02 02 00` | When any source has saved readings, all original trigger replies must repeat, including zero replies. |
+
+Stop after a request on cancellation. Stop on missing transmit confirmation, extra or malformed packets, missing expected replies, a changed source or trigger, loss of power or a negative response. Incomplete results can be reviewed locally. Data from a missing responder cannot be reconstructed. A matching trigger cannot exclude a new fault with the same code. A shared MAP reading cannot identify an individual turbo fault.
+
+The [reader](src/capture/obd.rs) accepts single-PID responses in diagnostic logs. It groups by interface, response ID and frame number. It also recognizes imported 7E8–7EF and 18DAF1xx response candidates, with tester and FF excluded from the latter. The bench read uses 7E8 and 7E9 only. Imported values may have no trigger recheck. Those remain unlinked. A linked group requires a clean recording, distinct readings between matching nonzero trigger replies, monotonic receive times and consistency with any support mask. The app's own labelled scan additionally requires the supported subset in scan order. The reader limits input to 256 groups and 16 values per group. Receive times cannot timestamp the original fault. Raw CAN mode performs no diagnostic decoding.
+
+[Figure 3.1.5c of Fernando Bocanegra Gallardo’s report](https://lcsi.umh.es/docs/pfcs/PFC_TFG_Bocanegra_Fernando.pdf#page=23) shows different support masks for 7E8, 7EA and 7EB. The [software peer](src/wire/tests/freeze_tests.rs) uses its 7E8 mask in one test and checks that 0B is omitted. The trigger, measurements and USB envelopes in this test are synthetic. A second test runs separate responder masks and faults over a virtual Mac serial pair. Both need comparison against independently recorded adapter traffic and an authoritative diagnostic report on the target vehicle.
 
 ### OBD monitor
 

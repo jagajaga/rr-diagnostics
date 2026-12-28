@@ -124,6 +124,84 @@ extension Session {
   }
 }
 
+private struct StoredReadings: View {
+  let readings: [Reading]
+  var body: some View {
+    ForEach(readings.indices, id: \.self) { i in
+      HStack(alignment: .firstTextBaseline, spacing: 12) {
+        Text(readings[i].signal).fixedSize(horizontal: false, vertical: true)
+        Spacer()
+        Text(readings[i].value, format: .number.precision(.significantDigits(1...7)))
+          .font(.headline.monospacedDigit()).foregroundStyle(mint).fixedSize()
+      }
+    }
+  }
+}
+
+extension ObdFrame {
+  var title: String { String(format: "OBD freeze frame %02X", number) }
+  var stamp: String { source + String(format: " · Reply at %.6f s", time) }
+  var association: String {
+    if !issue.isEmpty { return issue }
+    if verified, code != nil { return "The trigger code matched before and after the readings." }
+    return "No confirmed link between these readings and a fault code."
+  }
+  var linkedCode: String? { verified ? code : nil }
+}
+
+extension Analysis {
+  var obdFrameLines: [String] {
+    guard !obdFrames.isEmpty else { return [] }
+    var lines = ["", "OBD Mode 02 · Stored conditions · Reply times in the log"]
+    for frame in obdFrames {
+      lines.append(frame.title + " · " + frame.stamp)
+      if let code = frame.linkedCode { lines.append("Trigger code · " + code) }
+      lines.append(frame.association)
+      lines += frame.readings.map { "Stored · \($0.signal) · \($0.value)" }
+    }
+    return lines
+  }
+}
+
+struct ObdRecords: View {
+  @ObservedObject var s: Session
+  let frames: [ObdFrame]
+  var showPackets = true
+  var body: some View {
+    ForEach(frames.indices, id: \.self) { i in
+      let frame = frames[i]
+      VStack(alignment: .leading, spacing: showPackets ? 10 : 6) {
+        HStack {
+          Text(frame.title).font(.headline)
+          Spacer()
+          if let code = frame.linkedCode { Text(code).tagText(amber) }
+        }
+        Text(frame.stamp).font(.callout.monospaced()).foregroundStyle(.secondary)
+        Text(frame.association)
+          .foregroundStyle(frame.linkedCode == nil ? amber : Color.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+        if !frame.readings.isEmpty {
+          Divider()
+          StoredReadings(readings: frame.readings)
+        }
+        if showPackets || frame.linkedCode != nil {
+          Divider()
+          HStack {
+            if showPackets { Button("Packets") { s.inspect(frame.source) } }
+            if let code = frame.linkedCode {
+              Button("Code index") {
+                s.query = code
+                s.libraryTab = .faults
+                s.page = .library
+              }
+            }
+          }
+        }
+      }.textSelection(.enabled).card()
+    }
+  }
+}
+
 struct SnapshotRecords: View {
   @ObservedObject var s: Session
   let source: String
@@ -153,14 +231,7 @@ struct SnapshotRecords: View {
           ).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
         } else {
           Text("SDD candidates · verify units and module").foregroundStyle(amber)
-          ForEach(readings.indices, id: \.self) { j in
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-              Text(readings[j].signal).fixedSize(horizontal: false, vertical: true)
-              Spacer()
-              Text(readings[j].value, format: .number.precision(.significantDigits(1...7)))
-                .font(.headline.monospacedDigit()).foregroundStyle(mint).fixedSize()
-            }
-          }
+          StoredReadings(readings: readings)
         }
         DisclosureGroup("Stored bytes · \(frame.data.count)") {
           Text(frame.hex).font(.callout.monospaced())

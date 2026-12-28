@@ -5,6 +5,7 @@ import SwiftUI
 struct SourceIndex {
   var groups = [String: [Int]]()
   var parts = [String: [ModulePart]]()
+  var obdFrames = [String: [ObdFrame]]()
   var packets = [String: Int]()
   var serialEvidence = [String: [String]]()
   var uds = [String: UdsSource]()
@@ -51,6 +52,7 @@ struct SourceIndex {
     for (i, f) in a.faults.enumerated() { groups[f.source, default: []].append(i) }
     for row in a.udsSources { uds[row.source] = row }
     parts = Dictionary(grouping: a.moduleParts, by: \.source)
+    obdFrames = Dictionary(grouping: a.obdFrames, by: \.source)
     for r in a.samples { signals[r.source, default: []].insert(r.signal) }
   }
   var ordered: [String] {
@@ -78,6 +80,7 @@ struct SourceIndex {
   func result(_ source: String) -> String {
     guard let n = packets[source] else { return "No data" }
     if let c = groups[source]?.count { return c == 1 ? "1 record" : "\(c) records" }
+    if obdFrames[source] != nil { return "OBD frame" }
     if let rows = parts[source] {
       return rows.contains(where: { $0.conflict }) ? "Conflict" : "Parts"
     }
@@ -241,6 +244,7 @@ extension Session {
     lines += a.partLines
     lines += a.coverageLines
     lines += snapshotLines(a.freezeFrames)
+    lines += a.obdFrameLines
     let missing = recordedRoutes.filter { index.uds[$0.source] == nil }
     if !missing.isEmpty {
       lines +=
@@ -408,7 +412,11 @@ struct SystemsView: View {
           statistic("Sources", s.counts.count)
           statistic("Fault records", a.faults.count)
           statistic("UDS fault replies", a.udsSources.reduce(0) { $0 + Int($1.faultReplyCount) })
-          statistic("Readings", a.samples.count)
+          if !a.obdFrames.isEmpty {
+            statistic("OBD frames", a.obdFrames.count)
+          } else {
+            statistic("Readings", a.samples.count)
+          }
         }
         HStack {
           TextField("Source, module or part number", text: $search).textFieldStyle(.roundedBorder)
@@ -621,6 +629,13 @@ struct SystemsView: View {
       }.card()
       if let parts = index.parts[id] { ModulePartCard(parts: parts) }
       SnapshotRecords(s: s, source: id)
+      if let frames = index.obdFrames[id] {
+        ObdRecords(s: s, frames: Array(frames.prefix(20)), showPackets: false)
+        if frames.count > 20 {
+          Text("Showing 20 of \(frames.count) OBD frames. Open Fault codes to see all frames.")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+      }
       if !faults.isEmpty {
         VStack(alignment: .leading, spacing: 10) {
           HStack {
@@ -792,10 +807,23 @@ struct FaultsView: View {
   @ObservedObject var s: Session
   @State private var search = ""
   @State private var selected: Int?
+  @State private var showObd = false
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       SessionBar(s: s)
-      if let a = s.capture, !a.faults.isEmpty {
+      if let a = s.capture, !a.faults.isEmpty && !a.obdFrames.isEmpty {
+        Picker("Fault evidence", selection: $showObd) {
+          Text("Fault records (\(a.faults.count))").tag(false)
+          Text("OBD freeze frames (\(a.obdFrames.count))").tag(true)
+        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+      }
+      if let a = s.capture, !a.obdFrames.isEmpty && (showObd || a.faults.isEmpty) {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 12) {
+            ObdRecords(s: s, frames: a.obdFrames)
+          }
+        }
+      } else if let a = s.capture, !a.faults.isEmpty {
         let ids = a.faults.indices.filter { i in
           let f = a.faults[i]
           return (s.focusFaultSource == nil || f.source == s.focusFaultSource)
@@ -845,6 +873,7 @@ struct FaultsView: View {
     }.onChange(of: s.captureRevision) { _, _ in
       search = ""
       selected = nil
+      showObd = false
     }
   }
   private func detail(_ f: Fault) -> some View {

@@ -15,6 +15,8 @@ use std::{
 };
 
 const LIMIT: usize = 8_388_608;
+// Header and up to nine Mode 02 response windows from two sources.
+const FREEZE_LIMIT: usize = 4096;
 // A whole recording can include 2,000,000 rows of at most 60 bytes
 // plus a single header, markers and footer. Only a typed review can use it.
 pub(crate) const TIMELINE_LIMIT: usize = 128 * 1024 * 1024;
@@ -106,6 +108,7 @@ pub struct RelayRequest {
     pub vin_search: bool,
     pub inspection: bool,
     pub media: bool,
+    pub freeze: bool,
     pub timeline: bool,
     pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
@@ -151,7 +154,7 @@ impl Peer {
                 }
             }
             let measurement = match self.header[0] {
-                b'C' | b'S' | b'B' | b'V' | b'I' | b'A' | b'T' => None,
+                b'C' | b'S' | b'B' | b'V' | b'I' | b'A' | b'F' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -173,6 +176,7 @@ impl Peer {
                 vin_search: self.header[0] == b'V',
                 inspection: self.header[0] == b'I',
                 media: self.header[0] == b'A',
+                freeze: self.header[0] == b'F',
                 timeline: self.header[0] == b'T',
                 shared: false,
             });
@@ -359,6 +363,13 @@ impl AppRelay {
             }
             _ => return false,
         };
+        if request.freeze
+            && (flags & 1 != 0
+                || bytes.len() > FREEZE_LIMIT
+                || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::freeze_log))
+        {
+            return false;
+        }
         if request.media
             && (flags & 1 != 0 || !std::str::from_utf8(&bytes).is_ok_and(crate::capture::media_log))
         {
@@ -431,6 +442,65 @@ pub use client::{AppClient, SessionView};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeze_requires_current_confirmation_and_a_complete_response_log() {
+        let dir = std::env::temp_dir().join(format!("rrf-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = || {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(b"F1234").unwrap();
+            (socket, relay.poll().unwrap())
+        };
+        let (mut declined, old) = open();
+        relay.dismiss(old.id);
+        assert_eq!(declined.read(&mut [0]).unwrap(), 0);
+        let (mut socket, req) = open();
+        assert!(
+            req.freeze
+                && !req.shared
+                && !req.timeline
+                && !req.survey
+                && !req.board
+                && !req.vin_search
+                && !req.inspection
+                && !req.media
+                && req.measurement.is_none()
+        );
+        let log = include_str!("../tests/fixtures/obd-freeze.log");
+        assert!(!relay.share(old.id, true, false, false, log.into()));
+        assert!(!relay.share(req.id, false, false, false, log.into()));
+        assert!(!relay.share(req.id, true, true, true, log.into()));
+        for invalid in [
+            include_str!("../tests/fixtures/inspection.log").to_owned(),
+            include_str!("../tests/timeline.csv").to_owned(),
+            log.replace("freeze", "scan"),
+            log.replace("7E8", "7EA"),
+            log.replacen("4202000234", "4202000235", 1),
+            log.replace(r#""incomplete":false"#, r#""incomplete":true"#),
+            format!("{log}(13) hs0 7E8#04410C0C80\n"),
+        ] {
+            assert!(!relay.share(req.id, true, false, false, invalid));
+        }
+        assert!(!relay.poll().unwrap().shared);
+        assert!(relay.share(req.id, true, false, true, log.into()));
+        assert!(!relay.share(req.id, true, false, true, log.into()));
+        let mut data = vec![0; log.len() + 5];
+        socket.read_exact(&mut data).unwrap();
+        assert_eq!(data[0], 2);
+        assert_eq!(&data[1..5], &(log.len() as u32).to_be_bytes());
+        assert_eq!(&data[5..], log.as_bytes());
+        relay.dismiss(req.id);
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn measurement_grants_require_matching_count() {
         let dir = std::env::temp_dir().join(format!("rr-group-{}", std::process::id()));
@@ -562,7 +632,7 @@ mod tests {
                 },
             })
         };
-        for &kind in b"CSVIAB" {
+        for &kind in b"CSVIAFB" {
             let (_socket, req) = open(kind);
             assert!(!req.timeline && !relay.share_timeline(req.id, true, review(req.id)));
             relay.dismiss(req.id);
@@ -625,6 +695,7 @@ mod tests {
             b"V1234",
             b"I1234",
             b"A1234",
+            b"F1234",
             b"T1234",
             b"M1234\x07\xd8\0\0\0\x01\x07",
             b"G1234\x02\x07\xd8\0\0\0\x01\x07\0\0\x01\x08",

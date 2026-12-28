@@ -5,6 +5,13 @@ mod sdd;
 pub use sdd::*;
 mod mongoose;
 mod wire;
+pub use wire::freeze::freeze_capture;
+
+#[uniffi::export]
+pub fn freeze_log(log: String) -> bool {
+    capture::freeze_log(&log)
+}
+
 pub use mongoose::{BoardCheck, BoardReport, collect_usb, mongoose_bench, review_board};
 pub use mongoose::{
     VehicleCapture, inspection_capture, jlr_capture, jlr_targets, media_capture, survey_capture,

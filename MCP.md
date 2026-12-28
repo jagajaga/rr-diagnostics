@@ -36,6 +36,14 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 **File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
 
+## Request an OBD freeze frame
+
+With **Ask in app** and the listener enabled, call `request_session` with `{"action":"freeze"}`. This asks for a fresh [frame 00 read](TECHNICAL.md#obd-freeze-frames) on an isolated bench. The client cannot choose an address, PID, frame number or transport. The operator compares the displayed code, selects Direct USB or USB serial, reviews the request list and decides whether to start. A previous capture cannot satisfy this request.
+
+Review the result in **Session**. **Share snapshot** requires a second approval. The relay and client independently check the log size (4,096 bytes maximum), header, response sources, support masks, ordered replies, trigger recheck and missing response counts. Stopped, incomplete or mixed captures are ineligible for this grant. A clean explicit no-frame response can be shared. Revoke in the Mac app or use `request_session` with `{"action":"release"}` when done.
+
+Once the matching session is ready, use `diagnose_session`. For an existing response recording use `analyze_capture` or request the current snapshot. The report includes `obd_frame_count` and the first 32 groups under `obd_frames`. Check `source`, `number`, `verified` and `issue` before using `code` and `readings`. Verified means matching trigger replies around stored values. It cannot establish physical compatibility, fault time, current status or the cause of the fault. Unlinked observations have no assigned code. The separate `freeze_frames` array contains UDS snapshots.
+
 ## Request a manufacturer measurement
 
 1. Enable the local SDD library for your client and select **Ask in app**. Restart the helper after changing settings. Enable **Allow until quit** in the Mac app. Select the same year and engine on the Mac.
@@ -209,7 +217,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, inspection, media, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, inspection, media, freeze, timeline, board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

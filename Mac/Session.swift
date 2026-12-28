@@ -9,7 +9,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, inspection, media, obd, scan, monitor, parking, heater
+  case bench, board, pin8, listen, timeline, identify, uds, survey, inspection, media, obd, scan, freeze, monitor, parking, heater
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -26,6 +26,7 @@ enum AdapterAction: String, CaseIterable {
     case .media: return "Scan media modules"
     case .obd: return "Read OBD identity"
     case .scan: return "Scan OBD responses"
+    case .freeze: return "Read OBD freeze frame"
     case .monitor: return "Record OBD telemetry"
     }
   }
@@ -42,7 +43,7 @@ enum AdapterAction: String, CaseIterable {
       ? "Media scan requires a 2010–12 L322. Earlier gateway addresses are unverified."
       : "Two-bus scan available for 2007–12 only."
   }
-  var usesSurveyControl: Bool { self == .identify || scansModules }
+  var usesSurveyControl: Bool { self == .identify || self == .freeze || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
   var usesDS2: Bool { self == .parking || self == .heater }
   var replacesSession: Bool { usesCAN || usesDS2 }
@@ -93,6 +94,9 @@ enum AdapterAction: String, CaseIterable {
     case .monitor:
       return
         "Check 01 00, then poll advertised 01 PIDs 0C, 05, 0D, 04, 0B and 10 on 7DF. Up to 36 reads. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
+    case .freeze:
+      return
+        "Check frame 00 support on 7DF (02 00 00). Read the trigger code (02 02 00) before and after supported readings (02 PIDs 04, 05, 0B, 0C, 0D, 10). Flow control on 7E0 and 7E1 for 7E8 and 7E9."
     case .scan:
       return
         "Request ECU names, stored, pending and permanent codes, coolant, RPM and speed. Send 09 0A, 03, 07, 0A, 01 05, 01 0C and 01 0D to 7DF. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
@@ -166,6 +170,7 @@ extension RelayRequest {
     if survey { return .survey }
     if inspection { return .inspection }
     if media { return .media }
+    if freeze { return .freeze }
     return nil
   }
 }
@@ -642,6 +647,7 @@ struct TimelineShare: Identifiable {
     let serial = action != .bench && transportSerial
     let header = action == .timeline
       ? String(timelineSeconds) + " seconds · "
+      : action == .freeze ? title + " · "
       : action.scansModules ? profile.engine + " · " : ""
     let warning = header + action.warning(route, serial: serial, year: profile.year)
       + (serialReview(action).map { "\n\n" + $0 } ?? "")
@@ -657,6 +663,10 @@ struct TimelineShare: Identifiable {
       m.db.recordMeasurements(
         year: m.year, engine: m.engine, keys: m.keys, serial: m.serial, confirmed: true,
         control: c)
+    },
+    runFreeze: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
+      serial, control in
+      freezeCapture(serial: serial, confirmed: true, control: control)
     },
     runIdentification: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
@@ -772,6 +782,7 @@ struct TimelineShare: Identifiable {
           return responses(result)
         }
         if let survey {
+          if action == .freeze { return responses(runFreeze(serial, survey)) }
           if action == .identify { return responses(runIdentification(serial, survey)) }
           let run = action == .inspection ? runInspection : action == .media ? runMedia : runSurvey
           return responses(run(year, engine, serial, survey))
@@ -819,10 +830,25 @@ struct TimelineShare: Identifiable {
           page = .reader
         } else if recording != nil {
           page = .signals
+        } else if action == .freeze {
+          page = result.obdFrames.isEmpty ? .systems : .faults
+          if result.obdFrames.isEmpty {
+            notice = "No OBD freeze frame decoded. Check the packets and adapter output."
+          }
         } else if action.scansModules || action == .uds || action == .scan || action.usesDS2 {
           page = .systems
         }
         if let requestID, request?.id == requestID {
+          if action == .freeze {
+            refreshRequest()
+            guard request?.id == requestID, request?.freeze == true, !stopping,
+              year == profile.year, engine == profile.engine, freezeLog(log: savedLog)
+            else {
+              if request?.id == requestID { decline(requestID) }
+              notice = "The OBD read or request changed or was incomplete. Results stay on this Mac."
+              return
+            }
+          }
           requestedCapture = captureRevision
           page = .reader
         }

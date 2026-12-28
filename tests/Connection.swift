@@ -76,7 +76,8 @@ func testConnection() throws {
 
 @MainActor func testRelay(
   boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
-  mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false
+  mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
+  freezeOnly: Bool = false
 ) throws {
   typealias Object = [String: Any]
   let fm = FileManager.default
@@ -162,6 +163,7 @@ func testConnection() throws {
     precondition(r.board == (action == "board") && !s.busy && !s.adapterActive)
     precondition(r.vinSearch == (action == "identify") && r.inspection == (action == "inspection"))
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
+    precondition(r.freeze == (action == "freeze"))
     return r.id
   }
   _ = rpc(
@@ -184,6 +186,96 @@ func testConnection() throws {
     let until = Date().addingTimeInterval(5)
     while s.busy && until > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     precondition(!s.busy)
+  }
+  if freezeOnly {
+    let action = AdapterAction.freeze
+    let blocked: @Sendable (Bool, SurveyControl) -> VehicleCapture = { _, _ in
+      fatalError("Unauthorized freeze frame request")
+    }
+    let log = try String(contentsOfFile: "tests/fixtures/obd-freeze.log", encoding: .utf8)
+    let frames = log.split(separator: "\n").dropFirst().joined(separator: "\n") + "\n"
+    let note = "9 received frames\n" + String(repeating: "7E9 no decoded reply\n", count: 9)
+    let read: @Sendable (Bool, SurveyControl) -> VehicleCapture = { serial, _ in
+      precondition(serial)
+      return VehicleCapture(note: note, log: frames)
+    }
+    let profile = s.profile
+    let other = s.options.first { $0.year != profile.year }!
+    precondition(action.usesSurveyControl && !action.scansModules)
+    precondition(freezeCapture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
+    precondition(freezeLog(log: log) && !freezeLog(log: survey))
+    s.adopt(analyze(log: log), rawMode: false, synthetic: true, sourceText: log)
+    let original = s.captureRevision
+    _ = call("request_session", ["action": "freeze", "pid": 12], reject: true)
+    let wrong = ask("inspection")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: wrong, runFreeze: blocked)
+    precondition(!s.busy && !s.canShare)
+    s.decline(wrong)
+    waitFor("closed")
+
+    let id = ask("freeze")
+    let review = ConnectionApproval(
+      id: id, code: s.request!.code, revision: original, scan: action, profile: s.title,
+      serial: true, detail: action.warning(.hs29, serial: true))
+    precondition(review.currentScan(in: s, serial: true) == action)
+    precondition(review.currentScan(in: s, serial: false) == nil)
+    s.choose(other)
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.choose(profile)
+    precondition(!s.canShare && s.requestedCapture == nil)
+    s.share(id, revision: original)
+    waitFor("waiting")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runFreeze: read)
+    precondition(s.activeSurvey != nil && s.surveyAction == action && s.runningRequest(id))
+    s.stopSurvey()
+    precondition(s.stopping)
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.scanOutcome?.operatorStop == true)
+    precondition(s.activeSurvey == nil && !s.adapterActive)
+    let bad = ask("freeze")
+    precondition(review.currentScan(in: s, serial: true) == nil)
+    s.runAdapter(action, route: .hs11, serial: true, requestID: bad, runFreeze: blocked)
+    precondition(!s.busy && s.unsavedLog != nil)
+    s.discardCapture()
+    s.runAdapter(action, route: .hs11, serial: true, requestID: id, runFreeze: blocked)
+    precondition(!s.busy)
+    s.runAdapter(action, route: .hs11, serial: true, requestID: bad, runFreeze: { _, _ in
+      VehicleCapture(note: note + "Cleanup uncertain", log: frames)
+    })
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.capture?.scanOutcome?.cleanupUncertain == true)
+    s.discardCapture()
+    let fresh = ask("freeze")
+    s.runAdapter(action, route: .hs11, serial: true, requestID: fresh, runFreeze: read)
+    finish()
+    waitFor("waiting")
+    precondition(s.canShare && s.captureRevision != original && s.page == .reader)
+    precondition(s.capture?.obdFrames.first?.linkedCode == "P0234" && s.activeSurvey == nil)
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    let share = ConnectionApproval(
+      id: fresh, code: s.request!.code, revision: s.captureRevision, scan: nil, profile: s.title,
+      serial: true, detail: "Share snapshot")
+    precondition(share.currentShare(in: s, serial: true))
+    precondition(!share.currentShare(in: s, serial: false))
+    s.choose(other)
+    precondition(!share.currentShare(in: s, serial: true))
+    s.choose(profile)
+    s.share(fresh, revision: original)
+    waitFor("waiting")
+    s.example = true
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    let reply = call("diagnose_session")
+    precondition((reply["app_session"] as? Object)?["action"] as? String == "freeze")
+    precondition((reply["obd_frames"] as? [Object])?.first?["code"] as? String == "P0234")
+    precondition(reply["fault_count"] as? Int == 0)
+    s.discardCapture()
+    waitFor("closed")
+    precondition(!share.currentShare(in: s, serial: true))
+    print("OBD · Mac read approval, stop, cleanup failure, second approval and revocation passed")
+    return
   }
   if timelineOnly {
     for client in Client.allCases {

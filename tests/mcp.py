@@ -679,7 +679,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer, _ = listener.accept()
         peer.settimeout(3)
         expected = {"board": b"B", "current": b"C", "survey": b"S", "identify": b"V",
-                    "inspection": b"I", "media": b"A", "timeline": b"T"}[action]
+                    "inspection": b"I", "media": b"A", "freeze": b"F", "timeline": b"T"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         assert wait_board("waiting") == request
         return peer
@@ -695,6 +695,77 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         initialize_board()
         rejected("request_session", action="board")
         wait_board("idle")
+
+    # OBD freeze start
+    frozen_path = Path("tests/fixtures/obd-freeze.log")
+    frozen = frozen_path.read_bytes()
+    partial_freeze = b"\n".join(frozen.splitlines()[:-1])
+
+    def check_frozen(report):
+        assert report["scan_outcome"]["operation"] == "freeze"
+        assert report["obd_frame_count"] == 1 and not report["obd_last_reported_counts"]
+        assert report["freeze_frame_count"] == report["fault_count"] == 0
+        assert not report["channels_count_min_max"] and not report["uds_sources"]
+        frame, = report["obd_frames"]
+        assert frame["verified"] and not frame["issue"]
+        assert (frame["source"], frame["number"], frame["code"]) == ("hs0 7E8", 0, "P0234")
+        values = {row["signal"]: row["value"] for row in frame["readings"]}
+        assert len(values) == 6 and values["RPM"] == 1800 and values["MAP kPa"] == 165
+
+    with subprocess.Popen([helper, "--capture", str(frozen_path)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        initialize_board()
+        rejected("request_session", action="freeze")
+        check_frozen(json.loads(call("diagnose_session")))
+        check_frozen(json.loads(call("analyze_capture", log=frozen.decode())))
+        partial = json.loads(call("analyze_capture", log=partial_freeze.decode()))
+        unlinked, = partial["obd_frames"]
+        assert not unlinked["verified"] and unlinked["code"] is None and unlinked["issue"]
+        assert len(unlinked["readings"]) == 6 and not partial["channels_count_min_max"]
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "freeze" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+        for extra in [dict(pid=12), dict(address=0x7DF), dict(raw=True), dict(confirmed=True),
+                      dict(command="clear"), dict(frame=1), dict(serial=True)]:
+            rejected("request_session", action="freeze", **extra)
+        wait_board("idle")
+        with ask_board("freeze"):
+            assert "No operator-selected log" in call("diagnose_session")
+        wait_board("closed")
+        for flags in [2, 0]:
+            with ask_board("freeze") as peer:
+                rejected("request_session", action="current")
+                rejected("inspect_packets", offset=0)
+                reply_board(peer, frozen, flags)
+                state = wait_board("ready", capture=True)
+                assert state["action"] == "freeze" and state["synthetic"] == bool(flags & 2)
+                report = json.loads(call("diagnose_session"))
+                assert report["app_session"] == state and not report["raw_can"]
+                check_frozen(report)
+                rejected("request_session", action="freeze")
+                if flags == 2:
+                    release_board()
+                    assert peer.recv(1) == b""
+            wait_board("idle" if flags == 2 else "closed")
+            assert "No operator-selected log" in call("diagnose_session")
+        for flags, body in [
+            (1, frozen), (3, frozen), (0, b"\xff"), (2, partial_freeze),
+            (0, fixture.read_bytes()), (0, Path("tests/timeline.csv").read_bytes()),
+            (0, frozen.replace(b"freeze", b"scan")), (2, frozen.replace(b"hs0", b"ms0")),
+            (0, frozen.replace(b"4202000234", b"4202000235", 1)),
+            (0, frozen.replace(b'"incomplete":false', b'"incomplete":true')),
+            (0, frozen + b"(13) hs0 7E8#04410C0C80\n"),
+        ]:
+            with ask_board("freeze") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        with ask_board("freeze") as peer:
+            peer.sendall(bytes([0]) + (4097).to_bytes(4, "big"))
+            wait_board("closed")
+    print("OBD freeze frame isolation, trigger recheck, fresh approval and release passed")
+    # OBD freeze end
 
     detailed = Path('tests/fixtures/inspection.log').read_bytes()
     with launch_board_helper() as proc:
@@ -1001,7 +1072,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             pass  # Mac declined.
         wait_board("closed")
 
-        for action in ["current", "survey", "identify", "inspection", "media", "timeline"]:
+        for action in ["current", "survey", "identify", "inspection", "media", "freeze", "timeline"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

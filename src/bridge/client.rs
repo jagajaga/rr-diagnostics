@@ -46,6 +46,8 @@ fn receive(
         header[0] == BOARD_REPLY && size == BOARD_BYTES
     } else if kind == b'T' {
         header[0] == 1 && (1..=TIMELINE_LIMIT).contains(&size)
+    } else if kind == b'F' {
+        matches!(header[0], 0 | 2) && (1..=FREEZE_LIMIT).contains(&size)
     } else if matches!(kind, b'I' | b'A' | b'M' | b'G') {
         matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
     } else if kind == b'V' {
@@ -86,6 +88,9 @@ fn receive(
             && crate::capture::measurement_dids(&log) != Some(expected)
         {
             return Err(io::Error::other("Unexpected measurement plan"));
+        }
+        if kind == b'F' && !crate::capture::freeze_log(&log) {
+            return Err(io::Error::other("Expected complete OBD freeze frame scan"));
         }
         if kind == b'A' && !crate::capture::media_log(&log) {
             return Err(io::Error::other("Expected media scan log"));
@@ -254,6 +259,7 @@ impl AppClient {
             "survey" => b'S',
             "inspection" => b'I',
             "media" => b'A',
+            "freeze" => b'F',
             "timeline" => b'T',
             "board" => b'B',
             "release" => {
@@ -262,7 +268,7 @@ impl AppClient {
             }
             _ => {
                 return Err(
-                    "Expected current, identify, survey, inspection, media, timeline, board or release"
+                    "Expected current, identify, survey, inspection, media, freeze, timeline, board or release"
                         .into(),
                 );
             }
@@ -285,6 +291,35 @@ impl AppClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeze_receive_rechecks_scope_encoding_and_framing() {
+        let read = |flags, bytes: &[u8]| {
+            let (mut writer, reader) = UnixStream::pair().unwrap();
+            writer.write_all(&[flags]).unwrap();
+            writer
+                .write_all(&(bytes.len() as u32).to_be_bytes())
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+            receive(reader, b'F', Instant::now() + REQUEST, None)
+        };
+        let log = include_bytes!("../../tests/fixtures/obd-freeze.log");
+        for flags in [0, 2] {
+            let Outcome::Ready(Payload::Capture(a, received), _) = read(flags, log).unwrap() else {
+                panic!("Missing Mode 02 response");
+            };
+            assert_eq!(received, flags);
+            assert_eq!(a.obd_frames[0].code.as_deref(), Some("P0234"));
+            assert!(a.samples.is_empty() && a.faults.is_empty());
+        }
+        for flags in [1, 3, 4] {
+            assert!(read(flags, log).is_err());
+        }
+        assert!(read(0, b"\xff").is_err());
+        assert!(read(0, &[]).is_err());
+        assert!(read(0, &log[..log.len() - 10]).is_err());
+        assert!(read(0, include_bytes!("../../tests/fixtures/media.log")).is_err());
+    }
 
     #[test]
     fn measurement_replies_check_the_ordered_plan() {

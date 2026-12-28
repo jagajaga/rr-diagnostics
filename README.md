@@ -54,6 +54,12 @@ In **Telemetry**, use **Together** to see related channels against elapsed time.
 
 Save the response log and report. Reopen a complete log through **Session → Open responses** with the same library to recover its channels. Inspect partial results in **Code index → Measurements**. An [MCP request](MCP.md#request-a-manufacturer-measurement) needs separate approval to record and to share.
 
+## Review saved engine conditions
+
+Open an OBD Mode 02 response recording in **Session → Open responses**. In **Fault codes**, select **OBD freeze frames** if the recording also contains a fault list. **Systems** groups the saved readings by response source. The report keeps them separate from live values and UDS snapshots. You can try the [synthetic recording](tests/fixtures/obd-freeze.log) without a vehicle or an SDD import.
+
+On an isolated test bench, **USB devices → Read OBD freeze frame** checks what each responder supports and reads frame 00. The app rechecks the trigger code before linking it to the saved readings. An [AI client can request this read](MCP.md#request-an-obd-freeze-frame). Starting the read and sharing its result require separate approvals. The [driver](TECHNICAL.md#obd-freeze-frames) has been tested with software peers only.
+
 ## Diagnostic screens
 
 - **Systems** shows recorded sources and their replies. Search [ECU part numbers](docs/module-parts.md) and inspect packets, measurements and faults. Expand an identifier to see raw bytes. For one recognized VIN, review candidate routes without matching UDS replies separately. A list of addresses cannot establish fitted equipment.

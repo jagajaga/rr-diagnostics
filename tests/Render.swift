@@ -34,6 +34,9 @@ import SwiftUI
       try testRelay(boardOnly: true)
       return
     }
+    try testObdFrame()
+    try testRelay(freezeOnly: true)
+    if CommandLine.arguments.contains("--obd-freeze") { return }
     let archiveLog = try String(contentsOfFile: "tests/fixtures/archive.log", encoding: .utf8)
     try testArchive(archiveLog)
     let partLog = try String(contentsOfFile: "tests/fixtures/parts.log", encoding: .utf8)
@@ -404,7 +407,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false,
-            media: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =
@@ -803,4 +806,36 @@ import SwiftUI
   precondition(!mismatch.verified && mismatch.unlisted.count == 1 && mismatch.missing.count == 1)
   precondition(s.diagnosticReport.contains("Unlisted · " + mismatch.unlisted[0]))
   print("UDS · archive, missing and unlisted snapshots, reports and approval isolation verified")
+}
+
+@MainActor private func testObdFrame() throws {
+  let s = Session(loadLibrary: false)
+  let log = try String(contentsOfFile: "tests/fixtures/obd-freeze.log", encoding: .utf8)
+  let analysis = inspectLog(log: log, raw: false)
+  s.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+  precondition(analysis.obdFrames.count == 1 && analysis.scanOutcome?.operation == "freeze")
+  precondition(analysis.samples.isEmpty && analysis.freezeFrames.isEmpty && analysis.faults.isEmpty)
+  let frame = analysis.obdFrames[0]
+  precondition(frame.linkedCode == "P0234" && frame.readings.count == 6)
+  precondition(s.sourceIndex.obdFrames[frame.source]?.count == 1 && s.sourceIndex.signals.isEmpty)
+  let report = s.diagnosticReport
+  precondition(report.contains(frame.title) && report.contains(frame.stamp))
+  precondition(report.contains("Trigger code · P0234") && report.contains(frame.association))
+  precondition(report.contains("Stored · RPM · 1800") && report.contains("Stored · MAP kPa · 165"))
+  let action = AdapterAction.freeze
+  precondition(action.replacesSession && !action.selectable && action.operation(.ms29) == "freeze")
+  let review = s.adapterReview(action, route: .ms29)
+  precondition(review.warning.contains("7DF") && review.warning.contains("02 02 00"))
+  precondition(review.warning.contains("HS · 11-bit") && review.warning.contains("6 and 14"))
+  s.transportSerial.toggle()
+  precondition(review != s.adapterReview(action, route: .ms29))
+  let partial = log.split(separator: "\n").dropLast().joined(separator: "\n")
+  s.adopt(analyze(log: partial), rawMode: false, synthetic: true, sourceText: partial)
+  precondition(!s.diagnosticReport.contains("Trigger code · P0234"))
+  precondition(s.capture?.obdFrames.allSatisfy { $0.linkedCode == nil } == true)
+  let live = "(1.000) hs0 7E8#04410C1C20\n"
+  s.adopt(analyze(log: live), rawMode: false, synthetic: true, sourceText: live)
+  precondition(s.sourceIndex.obdFrames.isEmpty && !s.diagnosticReport.contains("OBD freeze frame"))
+  precondition(s.capture?.samples.first?.value == 1800)
+  print("OBD · stored conditions, report isolation and adapter review verified")
 }

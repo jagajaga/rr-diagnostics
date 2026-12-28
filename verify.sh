@@ -22,6 +22,8 @@ RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CODEX_VIEW=1 RR_BOARD_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_ARCHIVE_FIXTURE="$PWD/tests/fixtures/archive.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_PARTS_FIXTURE="$PWD/tests/fixtures/parts.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_OBD_FREEZE_FIXTURE="$PWD/tests/fixtures/obd-freeze.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_FREEZE_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_SNAPSHOT_FIXTURE="$PWD/tests/fixtures/snapshot.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package

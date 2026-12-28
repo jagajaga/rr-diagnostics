@@ -1405,3 +1405,206 @@ fn media_only_counts_exact_local_sources() {
     let bad = analyze(log.replace("ms0 778", "ms0 7E8"));
     assert!(bad.scan_outcome.is_none() && bad.damaged > 0);
 }
+
+#[test]
+fn obd_freeze_frames_keep_stored_values_out_of_live_data_and_uds() {
+    let log = include_str!("fixtures/obd-freeze.log");
+    let a = analyze(log.into());
+    assert_eq!(a.scan_outcome.as_ref().unwrap().operation, "freeze");
+    assert_eq!((a.damaged, a.skipped), (0, 0));
+    assert!(a.samples.is_empty() && a.faults.is_empty());
+    assert!(a.uds_sources.is_empty() && a.freeze_frames.is_empty());
+    assert_eq!(a.obd_frames.len(), 1);
+    let frame = &a.obd_frames[0];
+    assert!(frame.verified && frame.issue.is_empty());
+    assert_eq!(frame.code.as_deref(), Some("P0234"));
+    assert_eq!(
+        (&*frame.source, frame.number, frame.time),
+        ("hs0 7E8", 0, 2.4)
+    );
+    assert_eq!(frame.readings.len(), 6);
+    for (r, (name, value)) in frame.readings.iter().zip([
+        ("Engine load %", 80.),
+        ("Coolant °C", 80.),
+        ("MAP kPa", 165.),
+        ("RPM", 1800.),
+        ("Speed km/h", 72.),
+        ("MAF g/s", 50.),
+    ]) {
+        assert_eq!((&*r.signal, r.value), (name, value));
+        assert_eq!(r.source, frame.source);
+        assert!(r.time > frame.time);
+    }
+    for line in log.lines().skip(1) {
+        let reply = analyze(line.into());
+        assert_eq!(reply.skipped, 0);
+        assert!(reply.packets[0].description.is_some());
+        assert!(reply.obd_frames.iter().all(|f| f.code.is_none()));
+    }
+    assert!(inspect_log(log.into(), true).obd_frames.is_empty());
+}
+
+#[test]
+fn obd_freeze_frame_identity_uses_bus_id_and_frame_number() {
+    let log = "(1) hs0 7E8#054202000130
+(1) ms0 7E8#054202000401
+(1) hs0 7E9#054202000000
+(1) hs0 7E8#054202010107
+(1) hs0 18DAF110#054202000112
+(2) hs0 7E8#05420C002080
+(2) ms0 7E8#0442050050
+(2) hs0 7E8#04420B0178
+(2) hs0 18DAF110#0542420030D4
+(3) hs0 7E8#054202000130
+(3) ms0 7E8#054202000401
+(3) hs0 7E9#054202000000
+(3) hs0 7E8#054202010107
+(3) hs0 18DAF110#054202000112
+(4) hs0 7E8#04410C0C80";
+    let a = analyze(log.into());
+    assert_eq!(a.samples.len(), 1);
+    assert_eq!(a.samples[0].value, 800.);
+    assert_eq!(a.obd_frames.len(), 5);
+    for (source, number, code, value) in [
+        ("hs0 7E8", 0, "P0130", 2080.),
+        ("ms0 7E8", 0, "P0401", 40.),
+        ("hs0 7E8", 1, "P0107", 120.),
+        ("hs0 18DAF110", 0, "P0112", 12.5),
+    ] {
+        let f = a
+            .obd_frames
+            .iter()
+            .find(|f| f.source == source && f.number == number)
+            .unwrap();
+        assert_eq!(f.code.as_deref(), Some(code));
+        assert_eq!(f.readings.len(), 1);
+        assert_eq!(f.readings[0].value, value);
+        assert!(f.verified);
+    }
+    let empty = a.obd_frames.iter().find(|f| f.source == "hs0 7E9").unwrap();
+    assert!(empty.code.is_none() && empty.readings.is_empty() && !empty.verified);
+    assert!(empty.issue.contains("no stored frame"));
+}
+
+#[test]
+fn obd_freeze_frame_invalid_sequences_never_assign_a_trigger() {
+    let begin = "(1) hs0 7E8#054202000130";
+    let rpm = "(2) hs0 7E8#05420C002080";
+    let end = "(3) hs0 7E8#054202000130";
+    let good = format!("{begin}\n{rpm}\n{end}");
+    assert!(analyze(good.clone()).obd_frames[0].verified);
+    for log in [
+        format!("{begin}\n{rpm}"),
+        format!("{rpm}\n{end}"),
+        format!("{begin}\n{rpm}\n{rpm}\n{end}"),
+        format!("{good}\n{end}"),
+        format!("{good}\n{rpm}"),
+        format!("{begin}\n{rpm}\n(3) hs0 7E8#037F0231\n{end}"),
+        format!("(0) hs0 7E8#0742000040000000\n{good}"),
+        format!("(0) hs0 7E8#0742000000100000\n{good}"),
+        format!("{good}\nbroken"),
+        format!("{good}\n(4) hs0 7E8#06420C00208000"),
+        good.replace("(2)", "(0)"),
+        good.replace("0130", "0000"),
+        good.replacen("0130", "0131", 1),
+        good.replacen("7E8", "7E9", 1),
+        good.replacen("hs0", "ms0", 1),
+        good.replace("420C00", "420C01"),
+        annotate_scan(
+            good.clone(),
+            "Incomplete session. 3 received frames".into(),
+            "freeze".into(),
+            2008,
+        ),
+        annotate_scan(
+            good.clone(),
+            "Cleanup uncertain. 3 received frames".into(),
+            "freeze".into(),
+            2008,
+        ),
+    ] {
+        let a = analyze(log.clone());
+        assert!(a.obd_frames.iter().any(|f| !f.readings.is_empty()));
+        assert!(
+            a.obd_frames
+                .iter()
+                .all(|f| !f.verified && f.code.is_none() && !f.issue.is_empty()),
+            "{log}"
+        );
+    }
+    for id in ["7DF", "7E0", "000007E8", "18DA10F1", "18DAF1F1"] {
+        assert!(analyze(good.replace("7E8", id)).obd_frames.is_empty());
+    }
+    let excess = analyze(
+        (0..257)
+            .map(|i| format!("(1) bus{i} 7E8#054202000130\n"))
+            .collect(),
+    );
+    assert!(excess.truncated && excess.obd_frames.len() == 256);
+    let repeated = analyze(format!("{begin}\n{}{end}", format!("{rpm}\n").repeat(17)));
+    assert!(repeated.truncated && repeated.obd_frames[0].readings.len() == 16);
+}
+
+#[test]
+fn obd_freeze_scan_tag_never_substitutes_for_the_advertised_sequence() {
+    let log = include_str!("fixtures/obd-freeze.log");
+    let remove = |needle: &str| {
+        log.lines()
+            .filter(|line| !line.contains(needle))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let less = remove("#044204");
+    for invalid in [
+        less.clone(),
+        remove("#074200"),
+        log.replace("hs0", "ms0"),
+        log.replace("7E8", "7EA"),
+        ["00", "02", "04", "05", "0B", "0C", "0D", "10"]
+            .into_iter()
+            .fold(log.to_string(), |s, id| {
+                s.replace(&format!("42{id}00"), &format!("42{id}01"))
+            }),
+        log.replace("420400CC", "420500CC")
+            .replace("42050078", "42040078"),
+    ] {
+        let a = analyze(invalid);
+        assert!(a.scan_outcome.is_some() && !a.obd_frames.is_empty());
+        assert!(a.obd_frames.iter().all(|f| f.code.is_none() && !f.verified));
+    }
+    // A reduced support mask should reduce the expected reply list.
+    let subset = analyze(less.replace("58390000", "48390000"));
+    assert!(subset.obd_frames[0].verified);
+    let untagged = analyze(less.split_once('\n').unwrap().1.into());
+    assert!(untagged.obd_frames[0].verified);
+}
+
+#[test]
+fn obd_freeze_grant_requires_clean_exact_read_and_window_counts() {
+    let log = include_str!("fixtures/obd-freeze.log");
+    assert!(freeze_log(log.into()));
+    let body = log.split_once('\n').unwrap().1;
+    let empty = log
+        .lines()
+        .next()
+        .unwrap()
+        .replace("secondary\":9", "secondary\":2")
+        + "\n(1.0) hs0 7E8#0742000058390000\n(2.0) hs0 7E8#054202000000\n";
+    assert!(freeze_log(empty.clone()));
+    for wrong in [
+        log.replace("secondary\":9", "secondary\":8"),
+        log.replace("primary\":0", "primary\":1"),
+        log.replace("freeze", "scan"),
+        log.replace("uncertain\":false", "uncertain\":true"),
+        log.replace("hs0", "can0"),
+        body.into(),
+        format!("{log}(15.0) hs0 7E8#04410C00FE\n"),
+        format!("{log}\n"),
+        format!("{empty}(3.0) hs0 7E8#04420B0010\n"),
+        log.replace("12.200", "1.200"),
+        log.replace("04420B00A5", "04420500A5"),
+        log.replace("58390000", "58380000"),
+    ] {
+        assert!(!freeze_log(wrong.clone()), "{wrong}");
+    }
+}

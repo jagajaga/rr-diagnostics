@@ -1,5 +1,6 @@
 //! MongoosePro JLR application framing. Evidence and limits in TECHNICAL.md.
 //! Only private, fixed read sequences can reach the USB OUT endpoint.
+pub(crate) mod freeze;
 mod jlr;
 mod measurement;
 mod monitor;
@@ -60,6 +61,7 @@ pub(crate) enum Mode {
     Survey(u16, String, std::sync::Arc<SurveyControl>),
     Obd,
     Scan,
+    Freeze(std::sync::Arc<SurveyControl>),
     Monitor(std::sync::Arc<MonitorControl>),
     Measurement(
         std::sync::Arc<crate::Sdd>,
@@ -95,6 +97,7 @@ struct Link<'a, T: Pipe> {
     opened: bool,
     filters: Vec<u32>,
     tx_done: bool,
+    freeze: Option<freeze::Window>,
     journal: String,
     extended: bool,
     discovering: bool,
@@ -136,6 +139,9 @@ impl<T: Pipe> Link<'_, T> {
         }
         if word(b, 0) != 0 || Some(word(b, 2)) != self.channel {
             return Ok(());
+        }
+        if let Some(window) = self.freeze.as_mut() {
+            window.check(b, self.seq, self.tx_done)?;
         }
         match word(b, 4) {
             10 if b.len() >= 20
@@ -326,7 +332,10 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Identify | Mode::CheckPin8 => unreachable!(),
             Mode::Parking(reference) => self.parking(reference)?,
             Mode::Heater(reference, control) => self.heater(reference, &control)?,
-            Mode::Obd | Mode::Scan | Mode::Monitor(_) => {
+            Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Monitor(_) => {
+                if matches!(mode, Mode::Freeze(_)) {
+                    self.freeze = Some(freeze::Window::Idle);
+                }
                 self.channel = Some(ISO);
                 self.command(ISO, 6, &[0, 0, 0, 0, 0x20, 0xa1, 7, 0])?;
                 self.command(ISO, 0x12, &[1, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0])?;
@@ -336,7 +345,7 @@ impl<T: Pipe> Link<'_, T> {
                         2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 7, 0xe8, 0, 0, 0, 7, 0xe0, 0,
                     ],
                 )?;
-                if matches!(mode, Mode::Scan | Mode::Monitor(_)) {
+                if matches!(mode, Mode::Scan | Mode::Freeze(_) | Mode::Monitor(_)) {
                     self.add_filter(
                         ISO,
                         &[
@@ -345,6 +354,8 @@ impl<T: Pipe> Link<'_, T> {
                     )?;
                     if let Mode::Monitor(control) = mode {
                         self.record_obd(&control)?;
+                    } else if let Mode::Freeze(control) = mode {
+                        self.read_freeze(&control)?;
                     } else {
                         for service in
                             [&[9, 10][..], &[3], &[7], &[10], &[1, 5], &[1, 12], &[1, 13]]
@@ -403,8 +414,17 @@ impl<T: Pipe> Link<'_, T> {
         self.tx_done = false;
         let begin = self.log.len();
         write!(self.journal, "\n7DF {service:02X?}").unwrap();
+        if let Some(window) = self.freeze.as_mut() {
+            *window = freeze::Window::Receiving(0);
+        }
         self.command(ISO, 8, &data)?;
         self.collect(1300)?;
+        if let Some(window) = self.freeze.as_mut() {
+            *window = freeze::Window::Idle;
+            if !self.rx.is_empty() {
+                return Err("Partial adapter packet at the end of the freeze frame window".into());
+            }
+        }
         if !self.tx_done {
             return Err("Transmit completion unconfirmed. Further requests stopped.".into());
         }
@@ -485,6 +505,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         opened: false,
         filters: vec![],
         tx_done: false,
+        freeze: None,
         journal: String::new(),
         extended: false,
         discovering: false,
@@ -534,6 +555,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    mod freeze_tests;
     mod heater_tests;
     mod inspection_tests;
     mod measurement_tests;

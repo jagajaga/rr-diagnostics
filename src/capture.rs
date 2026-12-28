@@ -15,8 +15,10 @@ pub(crate) mod parts;
 pub use parts::ModulePart;
 pub(crate) mod archive;
 pub use archive::SnapshotCoverage;
+mod obd;
 mod uds;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
+pub use obd::ObdFrame;
 use std::collections::{BTreeSet, HashMap};
 pub use uds::{FreezeFrame, UdsSource};
 
@@ -34,6 +36,7 @@ pub struct Analysis {
     pub snapshot_coverage: Vec<SnapshotCoverage>,
     pub module_parts: Vec<ModulePart>,
     pub freeze_frames: Vec<FreezeFrame>,
+    pub obd_frames: Vec<ObdFrame>,
     pub heater_faults: Vec<HeaterFault>,
     pub heater_traces: Vec<HeaterTrace>,
     pub calendar_steps: Vec<CalendarStep>,
@@ -143,6 +146,7 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
         [0x41, 0, a, b, c, d] => Some(format!(
             "OBD PID 01–20 support mask {a:02X}{b:02X}{c:02X}{d:02X}"
         )),
+        [0x42, ..] => obd::describe(data, source),
         [0x41, data @ ..] => {
             let (signal, value) = pid(data)?;
             out.samples.push(Reading {
@@ -409,6 +413,7 @@ impl ScanOutcome {
                 | "identify"
                 | "uds"
                 | "obd"
+                | "freeze"
                 | "scan"
                 | "monitor"
                 | "measurement"
@@ -822,6 +827,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
             out.vin_search = Some(evidence);
         }
         parts::mark_conflicts(&mut out);
+        obd::summarize(&mut out);
         out.uds_sources = uds::summarize(&out);
         archive::summarize(&mut out);
     } else {
@@ -935,4 +941,61 @@ pub fn correlations(logs: [String; 4]) -> Result<serde_json::Value, String> {
     Ok(
         serde_json::json!({"groups_compared":compared,"candidates":hits,"limit":100,"warning":"Correlation only. Check independently with negative controls and changed event order. Never infer a write or replay from a correlation."}),
     )
+}
+
+// Dedicated MCP grants carry only a complete, explicitly approved frame-zero
+// scan. Parse every line, including anything the ordinary log viewer skips.
+pub(crate) fn freeze_log(log: &str) -> bool {
+    if log.len() > 4096 || !log.starts_with(SCAN_HEADER) {
+        return false;
+    }
+    let a = analyze(log.into());
+    let Some(meta) = a.scan_outcome.as_ref() else {
+        return false;
+    };
+    if meta.operation != "freeze"
+        || meta.incomplete
+        || meta.cleanup_uncertain
+        || a.skipped != 0
+        || a.truncated
+        || a.damaged != 0
+        || !(2..=18).contains(&a.packets.len())
+        || a.obd_frames.is_empty()
+        || log.lines().count() != a.packets.len() + 1
+    {
+        return false;
+    }
+    let mut last = 0.;
+    for line in log.lines().skip(1) {
+        let Some((t, src, b)) = parse(line) else {
+            return false;
+        };
+        if t < last
+            || !matches!(src.as_str(), "hs0 7E8" | "hs0 7E9")
+            || !matches!(b.as_slice(), [4..=7, 0x42, _, 0, ..])
+        {
+            return false;
+        }
+        last = t;
+    }
+    let mut packets = a.packets.iter().peekable();
+    let mut missed = [0u8; 2];
+    let result = crate::wire::freeze::plan(|pid| {
+        let mut replies = std::collections::BTreeMap::new();
+        while let Some(p) = packets.next_if(|p| p.bytes.starts_with(&[0x42, pid, 0])) {
+            if replies
+                .insert(p.source.clone(), p.bytes[3..].to_vec())
+                .is_some()
+            {
+                return Err("Repeated frame reply".into());
+            }
+        }
+        for (miss, source) in missed.iter_mut().zip(["hs0 7E8", "hs0 7E9"]) {
+            *miss += u8::from(!replies.contains_key(source));
+        }
+        Ok(replies)
+    });
+    result.is_ok()
+        && packets.next().is_none()
+        && missed == [meta.missing_primary, meta.missing_secondary]
 }

@@ -238,6 +238,9 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
  "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100});
     let recording = json!({
         "vin_search":a.vin_search,
+        "obd_frame_count":a.obd_frames.len(),
+        "obd_frames":a.obd_frames.iter().take(32).collect::<Vec<_>>(),
+        "obd_frame_limits":"Service 02 saved conditions. First 32 groups by source and frame number. Verified means matching trigger replies around distinct recorded values only. Timestamps are reception times. No live values, physical validation, current fault status or vehicle identity implied. Check issue before using any group.",
         "snapshot_coverage_total":a.snapshot_coverage.len(),
         "snapshot_coverage":a.snapshot_coverage.iter().take(20).collect::<Vec<_>>(),
         "snapshot_coverage_limits":"First 20 sources, up to 32 missing and 32 unlisted keys each. Verified means matching fault and index rechecks in a single recording. Other reads may cover only one fault. No proof of hardware identity, record layout or vehicle health.",

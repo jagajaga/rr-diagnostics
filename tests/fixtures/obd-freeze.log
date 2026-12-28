@@ -1,0 +1,10 @@
+# rr-scan-v1 {"operation":"freeze","incomplete":false,"operator_stop":false,"cleanup_uncertain":false,"routes_not_reached":[],"survey_fault_reads_skipped":[],"discovery_fault_reads_skipped":0,"unanswered_windows":0,"missing_primary":0,"missing_secondary":9}
+(1.000) hs0 7E8#0742000058390000
+(2.400) hs0 7E8#0542020002340000
+(3.800) hs0 7E8#04420400CC000000
+(5.200) hs0 7E8#0442050078000000
+(6.600) hs0 7E8#04420B00A5000000
+(8.000) hs0 7E8#05420C001C200000
+(9.400) hs0 7E8#04420D0048000000
+(10.800) hs0 7E8#0542100013880000
+(12.200) hs0 7E8#0542020002340000

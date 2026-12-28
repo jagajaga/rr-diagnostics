@@ -143,7 +143,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false,
-            media: false, timeline: false,
+            media: false, freeze: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
@@ -240,6 +240,20 @@ import SwiftUI
       else { exit(1) }
       print("UDS · packaged synthetic module parts and report verified")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_OBD_FREEZE_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = inspectLog(log: log, raw: false)
+      session.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+      guard analysis.scanOutcome?.operation == "freeze", analysis.obdFrames.count == 1,
+        let frame = analysis.obdFrames.first, frame.source == "hs0 7E8", frame.number == 0,
+        frame.linkedCode == "P0234", frame.readings.count == 6,
+        analysis.samples.isEmpty, analysis.freezeFrames.isEmpty, analysis.faults.isEmpty,
+        session.diagnosticReport.contains("Trigger code · P0234"),
+        session.diagnosticReport.contains("Stored · RPM · 1800")
+      else { exit(1) }
+      session.page = .faults
+      print("OBD · packaged synthetic freeze frame and report verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_SNAPSHOT_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = inspectLog(log: log, raw: false)
@@ -303,12 +317,13 @@ import SwiftUI
         try? FileManager.default.removeItem(at: requestHome)
       }
     }
+    let freeze = ProcessInfo.processInfo.environment["RR_FREEZE_REQUEST"] == "1"
     let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
     let inspection = ProcessInfo.processInfo.environment["RR_INSPECTION_REQUEST"] == "1"
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || media || timeline || timelineIdle {
+    if ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || media || freeze || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -317,8 +332,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !media && !timeline, vinSearch: search,
-        inspection: inspection, media: media, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: !search && !inspection && !media && !freeze && !timeline, vinSearch: search,
+        inspection: inspection, media: media, freeze: freeze, timeline: timeline, measurement: nil, shared: false)
       if timelineIdle { session.request = nil }
       if timeline {
         session.timelineSeconds = 180
@@ -332,7 +347,9 @@ import SwiftUI
         }
       }
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
+      if freeze, session.request?.scanAction != .freeze { exit(1) }
       print(timelineIdle ? "Dual CAN · local client prompt"
+                   : freeze ? "OBD · pending freeze frame request without a capture grant"
                    : timeline ? "Dual CAN · recording request without a capture grant"
                    : media ? "Media scan · pending review without a capture grant"
                    : inspection ? "Detailed scan · pending review without a capture grant"

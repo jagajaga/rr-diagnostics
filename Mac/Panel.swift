@@ -302,6 +302,12 @@ struct Desk: View {
             if s.counts.isEmpty {
               Text("No valid packets. Check the input mode and file format.").foregroundStyle(amber)
             }
+            if !a.obdFrames.isEmpty {
+              let frames = a.obdFrames.filter {
+                filter.isEmpty || $0.source.localizedCaseInsensitiveContains(filter)
+              }
+              ObdRecords(s: s, frames: frames)
+            }
             if !a.faults.isEmpty {
               Text("Fault records").font(.headline).padding(.top, 8)
               ForEach(a.faults.indices, id: \.self) { i in
@@ -634,7 +640,7 @@ struct Desk: View {
         if s.activeHeater != nil {
           Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopHeater() }.disabled(
             s.stopping)
-        } else if s.activeSurvey != nil && s.surveyAction != action {
+        } else if s.activeSurvey != nil && (s.surveyAction != action || action == .freeze) {
           HStack {
             Text(s.surveyAction.label)
             Spacer()

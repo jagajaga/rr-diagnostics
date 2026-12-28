@@ -200,6 +200,13 @@ struct ConnectionApproval: Identifiable {
     else { return nil }
     return scan
   }
+
+  @MainActor func currentShare(in session: Session, serial selectedSerial: Bool) -> Bool {
+    guard scan == nil, let r = session.request, !r.shared, r.id == id, r.code == code,
+      session.canShare, profile == session.title, revision == session.captureRevision,
+      serial == selectedSerial else { return false }
+    return true
+  }
 }
 
 private struct BoardRequest: View {
@@ -338,7 +345,7 @@ private struct AppRequests: View {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
             Text(s.raw ? "Raw CAN" : "Responses").tagText()
             Spacer()
-            Button("Inspect") { s.page = .reader }
+            Button("Inspect") { s.page = r.freeze ? .faults : .reader }
             Button("Share snapshot…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
@@ -381,8 +388,12 @@ private struct AppRequests: View {
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
-            let count = r.vinSearch ? vinSearchRoutes().count : (r.scanAction?.routes(year: s.profile.year).count ?? 0)
-            Text("Scanning · \(s.surveyStep) of \(count)")
+            if r.freeze {
+              Text("Reading OBD freeze frame 00…")
+            } else {
+              let count = r.vinSearch ? vinSearchRoutes().count : (r.scanAction?.routes(year: s.profile.year).count ?? 0)
+              Text("Scanning · \(s.surveyStep) of \(count)")
+            }
             Spacer()
             Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }.disabled(
               s.stopping)
@@ -399,7 +410,7 @@ private struct AppRequests: View {
               Text("USB serial").tag(true)
             }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218)
             Spacer()
-            Button(r.vinSearch ? "Review VIN search…" : "Review scan…") {
+            Button(r.vinSearch ? "Review VIN search…" : r.freeze ? "Review read…" : "Review scan…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: action, profile: s.title,
                 serial: serial,
@@ -407,7 +418,7 @@ private struct AppRequests: View {
                   + action.warning(.hs29, serial: serial, year: s.profile.year))
             }.disabled(s.busy)
           }
-          if action == .inspection || action == .media {
+          if action == .inspection || action == .media || action == .freeze {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text("Isolated test buses only. Compare the code. Results need a second approval.")
@@ -435,11 +446,12 @@ private struct AppRequests: View {
           (a.scan == .identify ? "Find VIN on test buses · "
             : a.scan == .inspection ? "Detailed scan · "
             : a.scan == .media ? "Media scan · "
+            : a.scan == .freeze ? "Read OBD freeze frame · "
             : a.scan != nil ? "Start test scan · " : "Share snapshot · ")
             + a.code + "?"),
         message: Text(a.detail),
         primaryButton: .default(
-          Text(a.scan == .identify ? "Find VIN" : a.scan != nil ? "Start scan" : "Share")
+          Text(a.scan == .identify ? "Find VIN" : a.scan == .freeze ? "Read" : a.scan != nil ? "Start scan" : "Share")
         ) {
           if a.scan != nil {
             guard let action = a.currentScan(in: s, serial: serial) else {
@@ -448,6 +460,10 @@ private struct AppRequests: View {
             }
             s.runAdapter(action, route: .hs29, serial: a.serial, requestID: a.id)
           } else {
+            guard a.currentShare(in: s, serial: serial) else {
+              s.notice = "The setup or request changed. Review the snapshot again."
+              return
+            }
             s.share(a.id, revision: a.revision)
           }
         }, secondaryButton: .cancel())
