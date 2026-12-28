@@ -471,3 +471,31 @@ with tempfile.TemporaryDirectory() as folder:
         for invalid in [original+'bad line\n', original.replace('18DAF110#10','18DAF118#10',1).replace('18DAF110#214C','18DAF118#214C').replace('18DAF110#2241','18DAF118#2241'), original.replace('220500C8','220400C8')]:
             assert 'sdd_candidates' not in stored_summary(invalid)
     print('UDS stored snapshot, raw bytes and data sharing checked. Library supplied',bool(index))
+
+# Module identification start
+with subprocess.Popen([helper, '--capture', 'tests/fixtures/parts.log'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc('initialize',dict(protocolVersion='2025-11-25',capabilities={},clientInfo=dict(name='rr-check',version='1')))
+    rpc('notifications/initialized',{},True)
+    base = Path("tests/fixtures/parts.log").read_text()
+    result = json.loads(call("diagnose_session"))
+    assert [r["identifier"] for r in result["module_parts"]] == ["F111","F113","F188","F124"]
+    assert result["module_parts"][2]["value"] == "TEST-300-AC"
+    assert result["conflicting_part_replies"] == 0 and result["module_part_count"] == 4
+    def changes(log):
+        return json.loads(call("compare_scans",before=base,after=log))["module_parts"]
+    assert changes(base)["counts"] == {"same_bytes":4}
+    assert changes(base.replace("#2243","#2258"))["counts"] == {"different_bytes":1,"same_bytes":3}
+    assert changes("\n".join(base.splitlines()[:-3]))["counts"]["missing_reply"] == 1
+    conflicting = base + "(0.15) hs0 18DAF110#0662F111414231\n"
+    check = changes(conflicting)
+    assert check["counts"]["conflict"] == 1 and check["rows"][0]["after_hex"] is None
+    assert not changes(base.replace("21542D31","22542D31"))["available"]
+    assert not changes("\n".join(base.splitlines()[3:]))["available"]
+    rejected("compare_scans",before=base,after=base.replace("2241313233343536","2241313233343537"))
+    rejected("diagnose_session",write=True)
+    rejected("coverage",usb=True)
+    for key in ["coverage", "diagnose_session"]:
+        assert not rpc("tools/call",dict(name=key))["result"].get("isError")
+        assert json.loads(call(key))
+    print("MCP module parts, identity gates, conflicting and missing replies passed")
+# Module identification end

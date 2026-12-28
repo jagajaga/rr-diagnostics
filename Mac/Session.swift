@@ -172,7 +172,7 @@ struct MeasurementReview {
   @Published var notice = ""
   @Published var focusFaultSource: String?
   @Published var focusSnapshotCode: String?
-  @Published var activeSnapshot: SurveyControl?
+  @Published var activeRead: SurveyControl?
   @Published var focusSystem: String?
   @Published var focusMeasurement: String?
   @Published var activeTimeline: TimelineControl?
@@ -657,7 +657,7 @@ struct MeasurementReview {
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
-        + a.calendarLines
+        + a.calendarLines + a.partLines
         + a.events.filter { $0.contains("Marker ") || $0.contains("Clip end") }
         + a.markers.flatMap { m in m.differences.map { "Marker \(m.number) · " + $0 } }
         + a.udsSources.map { $0.source + "  " + $0.evidence }
@@ -743,58 +743,73 @@ extension Session {
 }
 
 extension Session {
-  func reviewSnapshot(_ fault: Fault) -> SnapshotApproval? {
-    guard fault.service == 0x59, !busy, !adapterActive, !example, captureURL != nil,
-      unsavedLog == nil, let originalLog, cleanSnapshotSource(fault.source),
-      capture?.faults.contains(fault) == true
+  func reviewRead(_ target: ModuleRead) -> ReadApproval? {
+    guard !busy, !adapterActive, !example, captureURL != nil, unsavedLog == nil,
+      let originalLog, cleanUDSSource(target.source)
     else { return nil }
-    let details = snapshotReview(log: originalLog, source: fault.source, code: fault.code)
+    let details: String
+    switch target {
+    case .parts(let source):
+      guard page == .systems, focusSystem == source,
+        sourceIndex.parts[source]?.contains(where: { $0.conflict }) != true
+      else { return nil }
+      details = moduleReview(log: originalLog, source: source)
+    case .snapshot(let fault):
+      guard page == .faults, fault.service == 0x59, capture?.faults.contains(fault) == true
+      else { return nil }
+      details = snapshotReview(log: originalLog, source: fault.source, code: fault.code)
+    }
     guard !details.isEmpty else { return nil }
-    return SnapshotApproval(
-      fault: fault, revision: captureRevision, year: profile.year, engine: profile.engine,
+    return ReadApproval(
+      target: target, revision: captureRevision, year: profile.year, engine: profile.engine,
       serial: transportSerial, details: details)
   }
 
-  func stopSnapshot() {
-    activeSnapshot?.stop()
+  func stopRead() {
+    activeRead?.stop()
     stopping = true
   }
 
-  func stillCurrent(_ approved: SnapshotApproval) -> Bool {
-    page == .faults && approved.revision == captureRevision
-      && approved.year == profile.year && approved.engine == profile.engine
-      && approved.serial == transportSerial
-      && reviewSnapshot(approved.fault)?.details == approved.details
+  func stillCurrent(_ approved: ReadApproval) -> Bool {
+    approved.revision == captureRevision && approved.year == profile.year
+      && approved.engine == profile.engine && approved.serial == transportSerial
+      && reviewRead(approved.target)?.details == approved.details
   }
 
-  func readSnapshot(_ approved: SnapshotApproval) {
+  func readModule(_ approved: ReadApproval) {
     guard stillCurrent(approved), let originalLog else {
-      notice = "The fault or session changed. Review the snapshot request again."
+      notice = "The target or session changed. Review the request again."
       return
     }
     let control = SurveyControl()
-    let source = approved.fault.source
-    let code = approved.fault.code
-    activeSnapshot = control
+    let source = approved.target.source
+    let label = approved.target.label
+    activeRead = control
     stopping = false
     busy = true
     adapterActive = true
-    usb = "Reading stored conditions · \(code)…"
+    usb = label + " · reading " + source + "…"
     Task {
       defer {
-        activeSnapshot = nil
+        activeRead = nil
         adapterActive = false
         busy = false
         stopping = false
       }
       let (report, log) = await Task.detached {
         let header = [
-          "Stored conditions · \(source) · \(code)", Date().ISO8601Format(),
-          usbDescriptors(id: "18E1:0104"),
+          label + " · " + source, Date().ISO8601Format(), usbDescriptors(id: "18E1:0104"),
         ]
-        let result = snapshotCapture(
-          log: originalLog, source: source, code: code, serial: approved.serial, confirmed: true,
-          control: control)
+        let result: VehicleCapture
+        switch approved.target {
+        case .parts:
+          result = moduleCapture(
+            log: originalLog, source: source, serial: approved.serial, confirmed: true, control: control)
+        case .snapshot(let fault):
+          result = snapshotCapture(
+            log: originalLog, source: source, code: fault.code, serial: approved.serial,
+            confirmed: true, control: control)
+        }
         return ((header + [result.note]).joined(separator: "\n"), result.log)
       }.value
       usb = report
@@ -805,17 +820,24 @@ extension Session {
       let result = await Task.detached { inspectLog(log: log, raw: false) }.value
       adopt(result, rawMode: false, log: log)
       sessionJournal = report
-      if result.faults.contains(where: {
-        $0.service == 0x59 && $0.source == source && $0.code == code
-      }) {
-        focusFaultSource = source
-        focusSnapshotCode = code
-        page = .faults
-      } else {
-        page = .systems
-      }
-      if result.freezeFrames.isEmpty {
-        notice = "No stored conditions decoded. See the session report for the ECU response."
+      page = .systems
+      switch approved.target {
+      case .parts:
+        focusSystem = source
+        if result.moduleParts.isEmpty {
+          notice = "No part numbers decoded. Check the session report for the ECU response."
+        }
+      case .snapshot(let fault):
+        if result.faults.contains(where: {
+          $0.service == 0x59 && $0.source == source && $0.code == fault.code
+        }) {
+          focusFaultSource = source
+          focusSnapshotCode = fault.code
+          page = .faults
+        }
+        if result.freezeFrames.isEmpty {
+          notice = "No stored conditions decoded. See the session report for the ECU response."
+        }
       }
     }
   }

@@ -3,6 +3,12 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    let partLog = try String(contentsOfFile: "tests/fixtures/parts.log", encoding: .utf8)
+    try testParts(partLog)
+    if CommandLine.arguments.contains("--parts") {
+      try testSnapshots()
+      return
+    }
     let clockClip = try String(contentsOfFile: "tests/fixtures/clockstep.csv", encoding: .utf8)
     testClockStep(clockClip)
     if CommandLine.arguments.contains("--clockstep") { return }
@@ -221,7 +227,7 @@ import SwiftUI
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
           .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
           .systems, .adapter, .adapter, .reader, .signals, .configuration, .configuration, .faults,
-          .reader,
+          .reader, .systems,
         ])
         .enumerated()
       {
@@ -303,6 +309,9 @@ import SwiftUI
         if idx >= 21 {
           s.discardCapture()
           s.vin = ""
+        }
+        if idx == 35 {
+          s.adopt(analyze(log: partLog), rawMode: false, synthetic: true, sourceText: partLog)
         }
         if idx == 34 {
           s.adopt(
@@ -444,7 +453,7 @@ import SwiftUI
   let fault = analysis.faults.first!
   s.page = .faults
   s.adopt(analysis, rawMode: false, url: url, sourceText: survey)
-  guard let approved = s.reviewSnapshot(fault) else { preconditionFailure("Missing review") }
+  guard let approved = s.reviewRead(.snapshot(fault)) else { preconditionFailure("Missing review") }
   precondition(s.stillCurrent(approved) && approved.warning.contains("Direct USB"))
   precondition(
     snapshotCapture(
@@ -492,12 +501,73 @@ import SwiftUI
   precondition(s.capture?.faults.isEmpty == true && s.diagnosticReport.contains(frame.hex))
   let unknown = log.split(separator: "\n").dropFirst(3).joined(separator: "\n")
   s.adopt(analyze(log: unknown), rawMode: false, synthetic: true, sourceText: unknown)
-  precondition(!s.cleanSnapshotSource(frame.source) && s.storedReadings(frame).isEmpty)
+  precondition(!s.cleanUDSSource(frame.source) && s.storedReadings(frame).isEmpty)
   s.adopt(stored, rawMode: false, synthetic: true, sourceText: log)
   s.choose(s.options.first { $0.year == 2010 }!)
-  precondition(!s.cleanSnapshotSource(frame.source) && s.storedReadings(frame).isEmpty)
-  s.activeSnapshot = SurveyControl()
-  s.stopSnapshot()
+  precondition(!s.cleanUDSSource(frame.source) && s.storedReadings(frame).isEmpty)
+  s.activeRead = SurveyControl()
+  s.stopRead()
   precondition(s.stopping && s.activeSurvey == nil)
   print("UDS · snapshot review, stored readings, report and source isolation verified")
+}
+
+@MainActor private func testParts(_ log: String) throws {
+  let s = Session(loadLibrary: false)
+  let a = analyze(log: log)
+  let source = "hs0 18DAF110"
+  let target = ModuleRead.parts(source)
+  let url = URL(fileURLWithPath: "tests/survey.log")
+  let survey = try String(contentsOf: url, encoding: .utf8)
+  let input = analyze(log: survey)
+  s.adopt(input, rawMode: false, url: url, sourceText: survey)
+  s.focusSystem = source
+  guard let approved = s.reviewRead(target) else { preconditionFailure("Missing parts review") }
+  precondition(s.stillCurrent(approved) && approved.warning.contains("Direct USB"))
+  precondition(
+    moduleCapture(
+      log: survey, source: source, serial: false, confirmed: false, control: SurveyControl()
+    ).log.isEmpty)
+  s.focusSystem = "hs0 18DAF12B"
+  precondition(!s.stillCurrent(approved))
+  s.focusSystem = source
+  s.page = .faults
+  precondition(!s.stillCurrent(approved))
+  s.page = .systems
+  s.transportSerial = true
+  precondition(!s.stillCurrent(approved))
+  s.transportSerial = false
+  s.raw = true
+  precondition(!s.stillCurrent(approved))
+  s.raw = false
+  s.example = true
+  precondition(!s.stillCurrent(approved))
+  s.example = false
+  s.unsavedLog = survey
+  precondition(!s.stillCurrent(approved))
+  s.unsavedLog = nil
+  s.sessionJournal = "Incomplete session"
+  precondition(!s.stillCurrent(approved))
+  s.sessionJournal = ""
+  s.captureURL = nil
+  precondition(!s.stillCurrent(approved))
+  s.adopt(input, rawMode: false, url: url, sourceText: survey)
+  s.focusSystem = source
+  precondition(!s.stillCurrent(approved))
+  s.choose(s.options.first { $0.year == 2010 }!)
+  s.focusSystem = source
+  precondition(s.reviewRead(target) == nil)
+
+  s.adopt(a, rawMode: false, synthetic: true, sourceText: log)
+  precondition(s.sourceIndex.parts[source]?.count == 4 && s.sourceIndex.result(source) == "Parts")
+  precondition(s.sourceIndex.parts["hs0 18DAF12B"] == nil)
+  let report = s.diagnosticReport
+  for part in a.moduleParts {
+    precondition(!part.conflict && report.contains(part.value!))
+    precondition(report.contains(part.identifier) && report.contains(part.hex))
+  }
+  let conflicting = log + "\n(0.150) hs0 18DAF110#0662F111414231"
+  s.adopt(analyze(log: conflicting), rawMode: false, synthetic: true)
+  precondition(s.sourceIndex.result(source) == "Conflict")
+  precondition(s.diagnosticReport.contains("Conflicting responses"))
+  print("UDS · parts, conflicts, report and approval isolation verified")
 }

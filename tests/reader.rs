@@ -942,3 +942,83 @@ fn timeline_calendar_step_rejects_bad_evidence() {
     let gap = inspect_log(csv.replace("0,14,14000", "0,18,14000"), true);
     assert!(gap.sequence_gaps > 0 && gap.calendar_steps.is_empty());
 }
+
+#[test]
+fn module_parts_separate_text_from_binary_and_preserve_padding() {
+    let log = include_str!("fixtures/parts.log");
+    let a = analyze(log.into());
+    assert_eq!((a.module_parts.len(), a.skipped, a.damaged), (4, 0, 0));
+    assert_eq!(a.module_parts[0].value.as_deref(), Some("TEST-100-AA"));
+    assert_eq!(a.module_parts[1].role, "Assembly");
+    assert_eq!(a.module_parts[2].identifier, "F188");
+    assert_eq!(a.module_parts[3].role, "Calibration");
+    assert!(a.samples.is_empty() && a.faults.is_empty());
+    assert!(inspect_log(log.into(), true).module_parts.is_empty());
+    let bytes=analyze("(0) ms0 72F#0762F19141313200\n(1) ms0 72F#0762F112413132FF\n(2) ms0 72F#0762F108410A3231\n(3) ms0 72F#0762F1200000FFFF\n(4) ms0 72F#0762F18941313220\n(5) ms0 72F#0362F111".into());
+    assert_eq!(bytes.module_parts.len(), 4);
+    assert_eq!(bytes.module_parts[0].hex, "41313200");
+    assert_eq!(bytes.module_parts[1].value.as_deref(), Some("A12"));
+    assert_eq!(bytes.module_parts[2].value, None);
+    assert_eq!(bytes.module_parts[3].value, None);
+    assert_eq!(bytes.skipped, 2);
+    assert!(!bytes.uds_sources[0].vin_reply && bytes.uds_sources[0].module_candidate.is_none());
+}
+
+#[test]
+fn module_parts_conflicts_are_per_source_and_identifier() {
+    let base = include_str!("fixtures/parts.log");
+    let clean = analyze(base.into());
+    let plus = format!("{base}(0.15) ms0 18DAF110#0662F111414231\n");
+    let extra = analyze(plus.clone());
+    assert!(!extra.module_parts.iter().any(|p| p.conflict));
+    let comparison = compare_module_parts(&clean, &extra);
+    assert_eq!(comparison["counts"]["unverified_source"], 1);
+    let conflict = format!("{plus}(0.16) hs0 18DAF110#0662F111414231\n");
+    let b = analyze(conflict.clone());
+    assert_eq!(summary(&b)["conflicting_part_replies"], 2);
+    assert!(b.module_parts[0].conflict && b.module_parts[5].conflict);
+    assert!(!b.module_parts[4].conflict && !b.module_parts[1].conflict);
+    assert_eq!(compare_module_parts(&clean, &b)["counts"]["conflict"], 1);
+    assert!(module_review(conflict, "hs0 18DAF110".into()).is_empty());
+    let broken = analyze(base.replace("21542D31", "22542D31"));
+    assert!(broken.damaged > 0);
+    assert_eq!(compare_module_parts(&clean, &broken)["available"], false);
+}
+
+#[test]
+fn module_parts_approval_needs_one_local_vin_and_a_known_route() {
+    let log = include_str!("survey.log");
+    let src = "hs0 18DAF110";
+    for key in ["F111", "F191", "F112", "F113", "F188", "F124", "123456"] {
+        assert!(module_review(log.into(), src.into()).contains(key));
+    }
+    for source in [
+        "hs0 18DAF118",
+        "ms0 18DAF110",
+        "hs0 7E8",
+        "hs0 18DAF1FF",
+        "",
+    ] {
+        assert!(module_review(log.into(), source.into()).is_empty());
+    }
+    for bad in [
+        format!("{log}{log}"),
+        log.replace("2241313233343536", "2241313233343549"),
+        log.replacen("2241313233343536", "2241313233343537", 1),
+        log.replace("18DAF110", "18DAF111"),
+        annotate_scan(
+            log.into(),
+            "Incomplete session · 13 received frames".into(),
+            "parts".into(),
+            2008,
+        ),
+    ] {
+        assert!(module_review(bad, src.into()).is_empty());
+    }
+    let control = std::sync::Arc::new(SurveyControl::new());
+    let attempt =
+        |confirmed| module_capture(log.into(), src.into(), false, confirmed, control.clone());
+    assert!(attempt(false).note.contains("confirmation"));
+    control.stop();
+    assert!(attempt(true).note.contains("Stopped by operator"));
+}

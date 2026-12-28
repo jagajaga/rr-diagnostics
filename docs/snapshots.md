@@ -9,8 +9,8 @@ The timestamp records receipt of the final packet. It cannot date the original f
 **No physical adapter, ECU or L322 has been validated.** The app requires a saved scan and operator confirmation. Hardware work must first establish the adapter revision, electrical behavior, route, ECU variant and permission to issue these requests.
 
 1. Save the original response log. Choose the matching vehicle profile and one UDS fault from the saved scan. Review its source, code and status.
-2. Select the transport and **Review snapshot read…** in the fault detail. Check the selected module, bus, addresses, VIN suffix and planned requests. Approval applies to that session, profile, transport and fault only. The new recording replaces the view.
-3. The app reads the VIN and faults again, then asks for the snapshot index. It can read up to four explicitly listed records for the selected fault. **Snapshot · Stop** cancels between requests. A pending transfer can take several seconds to finish.
+2. Select the transport and **Review read…** in the fault detail. Check the selected module, bus, addresses, VIN suffix and planned requests. Approval applies to that session, profile, transport and fault only. The new recording replaces the view.
+3. The app reads the VIN and faults again, then asks for the snapshot index. It can read up to four explicitly listed records for the selected fault. **Read · Stop** cancels between requests. A pending transfer can take several seconds to finish.
 4. Save the new log and review the session journal, including any rejection or incomplete cleanup. If there are no received frames the original session stays open. Logs may contain VINs.
 
 ## Protocol and checks

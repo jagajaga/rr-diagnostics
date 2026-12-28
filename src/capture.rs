@@ -11,6 +11,8 @@ mod ibus;
 mod paired;
 pub(crate) mod timeline;
 pub use timeline::EventMarker;
+pub(crate) mod parts;
+pub use parts::ModulePart;
 mod uds;
 use ecu_diagnostics::dtc::{DTC, DTCFormatType, DtcStatusByte};
 use std::collections::{BTreeSet, HashMap};
@@ -18,6 +20,7 @@ pub use uds::{FreezeFrame, UdsSource};
 
 #[derive(uniffi::Record, Default, Debug)]
 pub struct Analysis {
+    pub module_parts: Vec<ModulePart>,
     pub freeze_frames: Vec<FreezeFrame>,
     pub heater_faults: Vec<HeaterFault>,
     pub heater_traces: Vec<HeaterTrace>,
@@ -166,6 +169,9 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
+        [0x62, 0xf1, low, bytes @ ..] if parts::role(0xf100 | u16::from(*low)).is_some() => {
+            parts::decode(out, source, time, 0xf100 | u16::from(*low), bytes)
+        }
         [0x62, hi, lo, data @ ..]
             if !data.is_empty()
                 && [*hi, *lo] != [0xf1, 0x90]
@@ -368,10 +374,13 @@ impl ScanOutcome {
             return false;
         }
         let survey = self.operation == "survey";
-        let uds = matches!(self.operation.as_str(), "uds" | "measurement" | "snapshot");
+        let uds = matches!(
+            self.operation.as_str(),
+            "uds" | "measurement" | "snapshot" | "parts"
+        );
         if !matches!(
             self.operation.as_str(),
-            "survey" | "uds" | "obd" | "scan" | "monitor" | "measurement" | "snapshot"
+            "survey" | "uds" | "obd" | "scan" | "monitor" | "measurement" | "snapshot" | "parts"
         ) || (!self.incomplete && !self.routes_not_reached.is_empty())
             || (self.operation != "uds" && self.discovery_fault_reads_skipped != 0)
             || (!survey && !uds && self.unanswered_windows != 0)
@@ -646,6 +655,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     out.damaged += pending.len() as u32;
     out.responders = sources.into_iter().collect();
     if !raw {
+        parts::mark_conflicts(&mut out);
         out.uds_sources = uds::summarize(&out);
     } else {
         time_evidence::detect(&mut out);

@@ -4,6 +4,7 @@ import SwiftUI
 // a candidate, even if an address and a VIN response coincide.
 struct SourceIndex {
   var groups = [String: [Int]]()
+  var parts = [String: [ModulePart]]()
   var packets = [String: Int]()
   var serialEvidence = [String: [String]]()
   var uds = [String: UdsSource]()
@@ -46,6 +47,7 @@ struct SourceIndex {
     }
     for (i, f) in a.faults.enumerated() { groups[f.source, default: []].append(i) }
     for row in a.udsSources { uds[row.source] = row }
+    parts = Dictionary(grouping: a.moduleParts, by: \.source)
     for r in a.samples { signals[r.source, default: []].insert(r.signal) }
   }
   var ordered: [String] {
@@ -73,6 +75,9 @@ struct SourceIndex {
   func result(_ source: String) -> String {
     guard let n = packets[source] else { return "No data" }
     if let c = groups[source]?.count { return c == 1 ? "1 record" : "\(c) records" }
+    if let rows = parts[source] {
+      return rows.contains(where: { $0.conflict }) ? "Conflict" : "Parts"
+    }
     if let u = uds[source] {
       if u.lastNegative != nil { return "Negative" }
       if u.lastRecordCount == 0 { return "0 in reply" }
@@ -144,6 +149,19 @@ extension CalendarStep {
 }
 
 extension Analysis {
+  var partLines: [String] {
+    guard !moduleParts.isEmpty else { return [] }
+    var lines = ["", "ECU part candidates · compatibility unverified"]
+    for part in moduleParts {
+      let stamp = String(format: "%.6f s", part.time)
+      let value = part.value ?? "Undecoded"
+      let warning = part.conflict ? " · Conflicting responses" : ""
+      lines.append(
+        "\(stamp)  \(part.source)  \(part.identifier)  \(part.role)  \(value)\(warning)  \(part.hex)")
+    }
+    return lines
+  }
+
   var calendarLines: [String] {
     var lines = events.filter { $0.hasPrefix("Calendar candidate") }
     for step in calendarSteps {
@@ -203,6 +221,7 @@ extension Session {
         if !f.statusFlags.isEmpty { lines.append(f.statusFlags.joined(separator: ", ")) }
       }
     }
+    lines += a.partLines
     lines += snapshotLines(a.freezeFrames)
     if let p = index.identity {
       let missing = surveyRoutes(year: p.year).filter { index.uds[$0.source] == nil }
@@ -313,6 +332,47 @@ private struct EmptyCapture: View {
   }
 }
 
+private struct ModulePartCard: View {
+  let parts: [ModulePart]
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("ECU part numbers").font(.headline)
+        Spacer()
+        Text("Candidates").tagText()
+      }
+      ForEach(parts.prefix(20).indices, id: \.self) { i in
+        let part = parts[i]
+        DisclosureGroup {
+          Text(String(format: "%.6f s", part.time) + " · " + part.hex)
+            .font(.callout.monospaced()).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        } label: {
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(part.identifier).font(.callout.monospaced()).foregroundStyle(.secondary)
+            Text(part.role).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text(part.value ?? "Undecoded").font(.body.monospaced())
+              .foregroundStyle(part.conflict || part.value == nil ? amber : mint)
+              .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+          }
+        }
+      }
+      if parts.contains(where: { $0.conflict }) {
+        Text("Conflicting responses. Check the original bytes and source.")
+          .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      }
+      if parts.count > 20 {
+        Text("Showing 20 of \(parts.count) replies. The report includes all bytes.")
+          .foregroundStyle(.secondary)
+      }
+      Text("Part numbers alone cannot confirm compatibility.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }.card()
+  }
+}
+
 struct SystemsView: View {
   @ObservedObject var s: Session
   let openAdapter: () -> Void
@@ -332,7 +392,7 @@ struct SystemsView: View {
           statistic("Readings", a.samples.count)
         }
         HStack {
-          TextField("Source, module or system", text: $search).textFieldStyle(.roundedBorder)
+          TextField("Source, module or part number", text: $search).textFieldStyle(.roundedBorder)
           if !routes.isEmpty {
             Picker("Routes", selection: $missing) {
               Text("Recorded").tag(false)
@@ -365,6 +425,9 @@ struct SystemsView: View {
         } else {
           let ids = index.ordered.filter {
             matches([$0, index.title($0), index.uds[$0]?.moduleCandidate ?? ""])
+              || index.parts[$0]?.contains(where: { part in
+                matches([part.identifier, part.role, part.value ?? ""])
+              }) == true
           }
           let current = ids.first(where: { $0 == s.focusSystem }) ?? ids.first
           if let current {
@@ -380,6 +443,7 @@ struct SystemsView: View {
                       } ?? (row == nil ? "Source" : "UDS"),
                       badge: index.result(source), selected: current == source,
                       warning: index.groups[source] != nil || row?.lastNegative != nil
+                        || index.parts[source]?.contains(where: { $0.conflict }) == true
                     ) { s.focusSystem = source }
                   }
                 }
@@ -524,6 +588,7 @@ struct SystemsView: View {
           if s.sdd?.hasMeasurements() == true { Button("SDD fields") { s.showFields(id) } }
         }
       }.card()
+      if let parts = index.parts[id] { ModulePartCard(parts: parts) }
       SnapshotRecords(s: s, source: id)
       if !faults.isEmpty {
         VStack(alignment: .leading, spacing: 10) {
@@ -548,6 +613,9 @@ struct SystemsView: View {
       Text(
         "Results apply to this recording only. An empty reply covers its request filter. No reply leaves the result unknown."
       ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      if index.parts[id]?.contains(where: { $0.conflict }) != true {
+        ModuleReadRequest(s: s, target: .parts(id))
+      }
     }
   }
 }
@@ -646,7 +714,7 @@ struct FaultsView: View {
       }.textSelection(.enabled).card()
       if f.service == 0x59 {
         SnapshotRecords(s: s, source: f.source, code: f.code)
-        SnapshotRequest(s: s, fault: f)
+        ModuleReadRequest(s: s, target: .snapshot(f))
       }
       references(f)
     }

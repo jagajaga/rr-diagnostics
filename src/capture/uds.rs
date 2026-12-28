@@ -38,6 +38,9 @@ pub(super) fn summarize(a: &Analysis) -> Vec<UdsSource> {
                 row.last_record_count = Some((rest.len() / 4) as u32);
                 row.status_availability = Some(*availability);
             }
+            [0x62, 0xf1, low, ..] if super::parts::role(0xf100 | u16::from(*low)).is_some() => {
+                sources.entry(&p.source).or_insert_with(entry);
+            }
             [0x59, 3 | 4, ..] => {
                 sources.entry(&p.source).or_insert_with(entry);
             }

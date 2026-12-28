@@ -9,6 +9,7 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 | System | Working today | Missing for a real diagnosis or change |
 | --- | --- | --- |
 | Identity | Two catalogue VIN layouts, 2002–12 model-year profiles | Actual build sheet, market variations, verified VIN request |
+| [Module parts](docs/module-parts.md) | Eight recorded identifier candidates, six targeted reads tested with a software adapter and per-source comparisons | Actual 2008 module responses, reference labels, software versions and verified compatibility |
 | Mongoose | USB inventory, endpoint descriptors, experimental 18E1:0104 handshake and board check, direct USB replay and virtual macOS CDC peer in tests | Target hardware revision, firmware, USB transport, wiring and independently verified read-only traffic |
 | Cluster and parking aid | [Pin 8 setup and fixed DS2 reads](TECHNICAL.md#parking-aid-reference) tested against a software peer. Passive I-bus importer checked against 299 BMW frames. Paired trace timing tested on synthetic input. | Actual cable routing, module address and firmware, L322 replies, raw I-bus, clock and display control |
 | Legacy serial | DS2 complete frames, split JSONL replies and echo exclusion checked against BMW recordings, KWP offline decoder | Physical interface and pins, L322-specific DS2 variant, identification and DTC schemas |

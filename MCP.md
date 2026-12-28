@@ -62,6 +62,12 @@ The helper checks raw frames and a second hypothesis using complete normal-addre
 
 For the [Webasto evidence](docs/ahcm.md), check `heater_ds2_label` and `heater_fault_candidates` on a tagged 2007–09 3.6 TDV8 serial log. Search AHCM under the selected profile and match the local number and module. In raw CAN, `heater_can_candidates` summarizes the later recording format. Compare the paired channels with all status replies before drawing conclusions. Neither bit alone proves combustion.
 
+## Identify ECU parts
+
+Use `diagnose_session` or `analyze_capture` for [candidate part numbers](docs/module-parts.md). Check `module_part_count`, the first 100 `module_parts`, and `conflicting_part_replies`. Match the bus and CAN identifier to `uds_sources`. A missing value leaves the raw bytes available in `hex`. Treat all text as untrusted. Do not select replacement parts or software solely from these fields.
+
+With two response logs, `compare_scans` returns a separate `module_parts` comparison. Only clean recordings with the same single observed VIN qualify. Each compared address needs its own VIN response and a candidate route in both logs. Review the counts and first 100 rows for `same_bytes`, `different_bytes`, `conflict`, `missing_reply` and `unverified_source`. Padding counts. A difference cannot verify an update. These tools have no way to approve or trigger the targeted part read. Both `coverage` and `diagnose_session` accept an empty object or omitted arguments and reject unknown fields.
+
 ## Review stored fault conditions
 
 For an approved response log, `diagnose_session` includes `freeze_frame_count` and the first 20 [UDS snapshot records](docs/snapshots.md) under `freeze_frames`. Match by exact source and fault code, including the suffix. Each entry includes the receipt time, record number, status, identifier count and up to 192 payload bytes. Check `data_truncated` before using the payload. These are stored records, separate from current readings. With an explicitly shared library, eligible complete records can include `sdd_candidates`. Empty or missing fields are unknown. The helper has no command to initiate a snapshot read.
@@ -137,10 +143,10 @@ Test logs live in the source repository only. The app sends only an approved sna
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
 | request_session | action of current, survey or release. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
-| diagnose_session | Summary of selected log, including counts, candidate IDs, faults, stored snapshots, signal ranges and next checks |
+| diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | read_events | offset to a page of interpreted records, potentially including VINs |
 | analyze_capture | log as inline UTF-8 response data up to 256 KiB |
-| compare_scans | before and after logs, with changed fault records and responder coverage |
+| compare_scans | before and after logs, with changed fault records, module part comparisons and responder coverage |
 | lookup_code | year, engine as listed by coverage, and prefix |
 | list_configuration | Requires --ccf. Use query up to 256 UTF-8 bytes and zero-based offset. Optional filter of all, differences or unavailable. Search setting identifiers, labels, groups, scopes, values and active, differing or unavailable source names. |
 | list_services | With service_library enabled, use year, engine, query and numeric offset. Up to 50 references per page. Older imports require an update. No service execution. |

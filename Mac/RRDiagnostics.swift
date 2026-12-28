@@ -161,6 +161,20 @@ import SwiftUI
       session.page = .signals
       print("SDD · packaged synthetic recording reopened")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_PARTS_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = inspectLog(log: log, raw: false)
+      session.adopt(analysis, rawMode: false, synthetic: true, sourceText: log)
+      session.page = .systems
+      guard analysis.moduleParts.count == 4, let part = analysis.moduleParts.first,
+        part.identifier == "F111", part.value == "TEST-100-AA",
+        session.sourceIndex.parts[part.source]?.count == 4,
+        session.diagnosticReport.contains(part.hex),
+        session.diagnosticReport.contains("TEST-400-AD"),
+        analysis.samples.isEmpty, analysis.faults.isEmpty
+      else { exit(1) }
+      print("UDS · packaged synthetic module parts and report verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_SNAPSHOT_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = inspectLog(log: log, raw: false)

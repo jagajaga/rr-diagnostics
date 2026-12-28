@@ -70,6 +70,7 @@ impl Target {
 }
 #[derive(Default)]
 pub(super) struct Inbox {
+    pub(super) last_negative: Option<u8>,
     pub(super) timestamp: u32,
     pub(super) rx: Option<u32>,
     pub(super) frames: VecDeque<Vec<u8>>,
@@ -78,6 +79,7 @@ pub(super) struct Inbox {
 pub(super) enum Read {
     Vin,
     Faults,
+    Part(u16),
     Measurement(u16, u16),
     SnapshotIndex,
     Snapshot([u8; 3], u8),
@@ -85,7 +87,9 @@ pub(super) enum Read {
 impl Read {
     fn request(self) -> [u8; 8] {
         match self {
-            Self::Measurement(id, _) => [3, 0x22, (id >> 8) as u8, id as u8, 0, 0, 0, 0],
+            Self::Part(id) | Self::Measurement(id, _) => {
+                [3, 0x22, (id >> 8) as u8, id as u8, 0, 0, 0, 0]
+            }
             Self::SnapshotIndex => [2, 0x19, 3, 0, 0, 0, 0, 0],
             Self::Snapshot([a, b, c], record) => [6, 0x19, 4, a, b, c, record, 0],
             Self::Vin => [3, 0x22, 0xf1, 0x90, 0, 0, 0, 0],
@@ -94,6 +98,9 @@ impl Read {
     }
     fn expected(self, data: &[u8], size: usize) -> bool {
         match self {
+            Self::Part(id) => {
+                (4..=67).contains(&size) && data.starts_with(&[0x62, (id >> 8) as u8, id as u8])
+            }
             Self::Measurement(id, len) => {
                 size == usize::from(len) + 3 && data.starts_with(&[0x62, (id >> 8) as u8, id as u8])
             }
@@ -204,6 +211,7 @@ impl<T: Pipe> Link<'_, T> {
         target: Target,
         read: Read,
     ) -> Result<Option<Vec<u8>>, String> {
+        self.inbox.last_negative = None;
         self.inbox.frames.clear();
         self.tx(bus, target, Some(read))?;
         let mut deadline = Instant::now() + Duration::from_millis(1100);
@@ -238,6 +246,7 @@ impl<T: Pipe> Link<'_, T> {
                             }
                             continue;
                         }
+                        self.inbox.last_negative = Some(*nrc);
                         return Ok(None);
                     }
                     if !read.expected(bytes, bytes.len()) {

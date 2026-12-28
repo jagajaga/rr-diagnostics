@@ -1,7 +1,25 @@
 import SwiftUI
 
-struct SnapshotApproval {
-  let fault: Fault
+enum ModuleRead {
+  case parts(String)
+  case snapshot(Fault)
+
+  var source: String {
+    switch self {
+    case .parts(let id): return id
+    case .snapshot(let fault): return fault.source
+    }
+  }
+  var label: String {
+    switch self {
+    case .parts: return "Part numbers"
+    case .snapshot(let fault): return "Stored conditions · " + fault.code
+    }
+  }
+}
+
+struct ReadApproval {
+  let target: ModuleRead
   let revision: UUID
   let year: UInt16
   let engine: String
@@ -23,7 +41,7 @@ extension FreezeFrame {
 
 extension Session {
   // A stored fault record is independent of the current telemetry stream.
-  func cleanSnapshotSource(_ source: String) -> Bool {
+  func cleanUDSSource(_ source: String) -> Bool {
     guard !raw, let capture, vehicleMatches, capture.vins.count == 1,
       sourceIndex.uds[source]?.vinReply == true,
       sourceIndex.uds[source]?.moduleCandidate != nil, sourceIndex.warnings.isEmpty,
@@ -35,7 +53,7 @@ extension Session {
   }
 
   func storedReadings(_ frame: FreezeFrame) -> [Reading] {
-    guard let sdd, cleanSnapshotSource(frame.source), let vin = capture?.vins.first
+    guard let sdd, cleanUDSSource(frame.source), let vin = capture?.vins.first
     else { return [] }
     return sdd.freezeValues(vin: vin, frame: frame)
   }
@@ -107,34 +125,35 @@ struct SnapshotRecords: View {
   }
 }
 
-struct SnapshotRequest: View {
+struct ModuleReadRequest: View {
   @ObservedObject var s: Session
-  let fault: Fault
-  @State private var review: SnapshotApproval?
+  let target: ModuleRead
+  @State private var review: ReadApproval?
   @State private var confirm = false
 
   var body: some View {
-    if !s.example && s.cleanSnapshotSource(fault.source) {
+    if !s.example && s.cleanUDSSource(target.source) {
       VStack(alignment: .leading, spacing: 10) {
-        Text("Read stored conditions").font(.headline)
-        if s.unsavedLog != nil {
+        Text(target.label).font(.headline)
+        if s.unsavedLog != nil || s.captureURL == nil {
           Text("Save the current log first.").foregroundStyle(.secondary)
         } else {
           Picker("Transport", selection: $s.transportSerial) {
             Text("Direct USB").tag(false)
             Text("USB serial").tag(true)
           }.labelsHidden().pickerStyle(.segmented).fixedSize()
-          Button("Review snapshot read…") {
-            guard let checked = s.reviewSnapshot(fault) else {
-              s.notice = "No eligible snapshot request. Check the VIN, source and fault response."
+          Button("Review read…") {
+            if case .parts(let source) = target { s.focusSystem = source }
+            guard let checked = s.reviewRead(target) else {
+              s.notice = "No eligible request. Check the VIN, source and recorded responses."
               return
             }
             review = checked
             confirm = true
-          }.alert("Read \(fault.code) on the test bus?", isPresented: $confirm, presenting: review) {
+          }.alert("Read from the test bus?", isPresented: $confirm, presenting: review) {
             checked in
             Button("Cancel", role: .cancel) {}
-            Button("Read snapshot") { s.readSnapshot(checked) }
+            Button("Read") { s.readModule(checked) }
           } message: { checked in
             Text(checked.warning)
           }

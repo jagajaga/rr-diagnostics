@@ -177,6 +177,10 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     if !a.heater_traces.is_empty() {
         next.insert("Confirm heater and model year independently. Compare fan and both disputed bits against a known reference including shutdown. Do not equate missing data with heater off.".into());
     }
+    let conflicts = a.module_parts.iter().filter(|p| p.conflict).count();
+    if conflicts > 0 {
+        next.insert("Conflicting module part bytes. Resolve the vehicle, address and data identifier before matching a procedure.".into());
+    }
     let stored = a
         .freeze_frames
         .iter()
@@ -202,6 +206,10 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
  "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"sequence_gaps":a.sequence_gaps,"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
  "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100});
     let recording = json!({
+        "module_part_count":a.module_parts.len(),
+        "conflicting_part_replies":conflicts,
+        "module_parts":a.module_parts.iter().take(100).collect::<Vec<_>>(),
+        "module_part_limits":"First 100 untrusted response candidates. Hex retains padding. Check UDS source and VIN. Missing or conflicting values cannot establish a fitted part. No firmware compatibility or update status inferred.",
     "calendar_steps":a.calendar_steps,"step_limits":"Up to 20 changes between stable calendar runs. Approximate shift excludes elapsed host time. A marker within two seconds is a timing comparison only. No cause, dashboard association or command inferred.",
     "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."}});
     if let (Some(fields), serde_json::Value::Object(extra)) = (report.as_object_mut(), recording) {
@@ -294,4 +302,67 @@ pub fn preview_field(field: Field, packets: Vec<crate::Packet>) -> Vec<crate::Re
             value,
         })
         .collect()
+}
+
+/// Only compare part bytes at the same address with independent VIN evidence
+/// from that address in both recordings. Missing replies carry no part value.
+pub fn compare_module_parts(before: &Analysis, after: &Analysis) -> serde_json::Value {
+    use serde_json::json;
+    let eligible = |a: &Analysis| {
+        a.vins.len() == 1
+            && !a.truncated
+            && a.damaged == 0
+            && a.skipped == 0
+            && a.sequence_gaps == 0
+            && !a
+                .scan_outcome
+                .as_ref()
+                .is_some_and(|s| s.incomplete || s.cleanup_uncertain)
+    };
+    if !eligible(before) || !eligible(after) || before.vins != after.vins {
+        return json!({"available":false,"reason":"Need two clean scans with the same single observed VIN."});
+    }
+    fn keyed(a: &Analysis) -> BTreeMap<(&str, &str), &crate::ModulePart> {
+        a.module_parts
+            .iter()
+            .map(|p| ((p.source.as_str(), p.identifier.as_str()), p))
+            .collect()
+    }
+    let a = keyed(before);
+    let b = keyed(after);
+    let keys = a.keys().chain(b.keys()).copied().collect::<BTreeSet<_>>();
+    let routes = |a: &Analysis| {
+        a.uds_sources
+            .iter()
+            .filter(|s| s.vin_reply && s.module_candidate.is_some())
+            .map(|s| s.source.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    let first = routes(before);
+    let second = routes(after);
+    let mut counts = BTreeMap::<&str, usize>::new();
+    let mut rows = vec![];
+    for &(source, id) in &keys {
+        let left = a.get(&(source, id));
+        let right = b.get(&(source, id));
+        let state = if left.is_some_and(|p| p.conflict) || right.is_some_and(|p| p.conflict) {
+            "conflict"
+        } else if !first.contains(source) || !second.contains(source) {
+            "unverified_source"
+        } else {
+            match (left, right) {
+                (Some(x), Some(y)) if x.hex == y.hex => "same_bytes",
+                (Some(_), Some(_)) => "different_bytes",
+                _ => "missing_reply",
+            }
+        };
+        *counts.entry(state).or_default() += 1;
+        if rows.len() < 100 {
+            rows.push(json!({"source":source,"identifier":id,"state":state,
+                "before_hex":left.filter(|p|!p.conflict).map(|p|&p.hex),
+                "after_hex":right.filter(|p|!p.conflict).map(|p|&p.hex)}));
+        }
+    }
+    json!({"available":true,"total":keys.len(),"counts":counts,"rows":rows,"limit":100,
+           "limits":"Only same_bytes and different_bytes compare matched sources. Differences include padding. No software ordering, replacement, programming success or compatibility inferred."})
 }

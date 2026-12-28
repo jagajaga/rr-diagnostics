@@ -14,6 +14,7 @@ macro_rules! params {
  struct $name{$($f:$t),*}
  }
 }
+params!(NoArguments {});
 params!(DisplayObservation {
     seconds: f64,
     label: String
@@ -503,7 +504,7 @@ impl Diagnostics {
         description = "Start here. Coverage, supported profiles, limits and app_session state. No direct ECU access or writes.",
         annotations(read_only_hint = true)
     )]
-    fn coverage(&self) -> String {
+    fn coverage(&self, Parameters(_): Parameters<NoArguments>) -> String {
         let view = self.snapshot();
         json!({"usb_identification":self.usb,"app_session":view.status,"scope":SCOPE,"profiles":profiles(),"operator_capture":view.capture.is_some(),"configuration_summary":self.configuration.is_some(),"raw_can":view.raw,"sdd169":self.sdd.is_some(),"service_library":self.sdd.as_ref().is_some_and(|db|db.has_services()),"pinpoint_library":self.sdd.as_ref().is_some_and(|db|db.has_guidance()),"measurement_library":self.sdd.as_ref().is_some_and(|db|db.has_measurements()),"reference":"https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md"}).to_string()
     }
@@ -543,10 +544,10 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Summarize the operator-selected capture. Includes candidate responders, faults, signal statistics, missing evidence and next checks. No full-car health verdict.",
+        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, signal statistics, missing evidence and next checks. No full-car health verdict.",
         annotations(read_only_hint = true)
     )]
-    fn diagnose_session(&self) -> String {
+    fn diagnose_session(&self, Parameters(_): Parameters<NoArguments>) -> String {
         let view = self.snapshot();
         view.capture.as_ref().map(|a|{
             let mut result=self.report(a);
@@ -581,7 +582,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Compare fault records from two response-only logs. Differences are observations only. Check both scans covered the same systems.",
+        description = "Compare fault records and module part bytes from two response-only logs. Parts require matching VIN evidence at the same source. Differences are observations only. Check both scans covered the same systems.",
         annotations(read_only_hint = true)
     )]
     fn compare_scans(&self, Parameters(p): Parameters<Pair>) -> Result<String, String> {
@@ -601,7 +602,7 @@ impl Diagnostics {
         };
         let x = faults(&a);
         let y = faults(&b);
-        Ok(json!({"only_before":x.difference(&y).take(100).collect::<Vec<_>>(),"only_after":y.difference(&x).take(100).collect::<Vec<_>>(),"same_responders":a.responders==b.responders,"same_vin_observed":!a.vins.is_empty()&&a.vins==b.vins,"incomplete":a.skipped+a.damaged+b.skipped+b.damaged>0||a.truncated||b.truncated,"warning":"Absence does not prove a repair. Status is decimal. Each list capped at 100."}).to_string())
+        Ok(json!({"module_parts":compare_module_parts(&a,&b),"only_before":x.difference(&y).take(100).collect::<Vec<_>>(),"only_after":y.difference(&x).take(100).collect::<Vec<_>>(),"same_responders":a.responders==b.responders,"same_vin_observed":!a.vins.is_empty()&&a.vins==b.vins,"incomplete":a.skipped+a.damaged+b.skipped+b.damaged>0||a.truncated||b.truncated,"warning":"Absence does not prove a repair. Status is decimal. Each list capped at 100."}).to_string())
     }
 
     #[tool(

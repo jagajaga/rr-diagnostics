@@ -44,7 +44,7 @@ Save the response log and report. Reopen a complete log through **Session → Op
 
 ## Diagnostic screens
 
-- **Systems** shows recorded sources and their replies. Select a source to inspect packets, measurements and faults. For one recognized VIN, review candidate routes without matching UDS replies separately. A list of addresses cannot establish fitted equipment.
+- **Systems** shows recorded sources and their replies. Search [ECU part numbers](docs/module-parts.md) and inspect packets, measurements and faults. Expand an identifier to see raw bytes. For one recognized VIN, review candidate routes without matching UDS replies separately. A list of addresses cannot establish fitted equipment.
 - **Fault codes** filters records by source, code or system. Review the timestamp, subtype and UDS status flags supported by that reply. [Stored snapshots](docs/snapshots.md) show captured fault conditions separately from live readings. A saved matching scan can be used to review a single-fault bench read. A matching VIN and unambiguous year allow automatic cross-references for a candidate module. **Code index** and **Test references** provide manual lookup.
 - **Telemetry** groups OBD and manufacturer measurements by source and signal. Each plot shows up to 3,000 recent points in capture order. Export a full channel with timestamps to CSV. Inspect the matching SDD fields in **Code index**.
 - **Configuration** opens a saved [SDD configuration summary](docs/configuration.md) and compares the active settings with other sources. Filter differences and unavailable values separately. The app keeps this file local unless you explicitly share it.
