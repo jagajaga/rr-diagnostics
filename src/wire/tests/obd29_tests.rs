@@ -28,6 +28,29 @@ impl Peer {
             frames.push(b);
         };
         match self.case {
+            case if case.starts_with("ready ") => {
+                readiness_replies(case, pid, append);
+                match (case, n) {
+                    ("ready missing", 4) => {
+                        frames.pop();
+                    }
+                    ("ready duplicate", 4) => frames[1][31] = frames[0][31],
+                    ("ready short 01", 4) | ("ready short 41", 7) => frames[0][32] = 5,
+                    ("ready long 30", 5) => frames[0][32] = 4,
+                    ("ready short 31", 6) | ("ready short 4d", 8) | ("ready short 4e", 9) => {
+                        frames[0][32] = 3
+                    }
+                    ("ready unadvertised", 5) => frames[0][31] = 0x18,
+                    ("ready pending", 6) => frames[0][32..36].copy_from_slice(&[3, 0x7f, 1, 0x78]),
+                    ("ready wrong pid", 7) => frames[0][34] = 1,
+                    ("ready reversed", 8) => frames[0][20..24].fill(0),
+                    ("ready changed 40", 10)
+                    | ("ready changed 20", 11)
+                    | ("ready changed 00", 12) => frames[0][35] ^= 1,
+                    _ => {}
+                }
+                return frames;
+            }
             case if case.starts_with("scale ") => {
                 // Source 10 uses the J1979 B60/B61 examples. In mixed mode
                 // 18 reports zero selectors, 19 has selectors without the
@@ -1376,4 +1399,232 @@ fn scale29_maximum_snapshot_response_count() {
         "{tagged}{}\n",
         tagged.lines().last().unwrap()
     )));
+}
+
+const READINESS_PLAN: [u8; 12] = [
+    0, 0x20, 0x40, 1, 0x30, 0x31, 0x41, 0x4d, 0x4e, 0x40, 0x20, 0,
+];
+
+fn readiness_replies(case: &str, pid: u8, mut append: impl FnMut(u32, &[u8])) {
+    let data: &[u8] = match (pid, case) {
+        (0, "ready since clear") => &[6, 0x41, 0, 0x80, 0, 0, 0],
+        (0, "ready counters only") => &[6, 0x41, 0, 0, 0, 0, 1],
+        (0x40, "ready counters only") => &[6, 0x41, pid, 0, 0x0c, 0, 0],
+        (0x20, "ready distance") => &[6, 0x41, pid, 0, 0, 0x80, 0],
+        (0 | 0x20, "ready cycle") => &[6, 0x41, pid, 0, 0, 0, 1],
+        (0x40, "ready cycle") => &[6, 0x41, pid, 0x80, 0, 0, 0],
+        // Also advertise MAP, MAF, both scale selectors and range 60.
+        // None of those should be requested during a readiness check.
+        (0, _) => &[6, 0x41, 0, 0x80, 0x21, 0, 1],
+        (0x20, _) => &[6, 0x41, pid, 0, 1, 0x80, 1],
+        (0x40, _) => &[6, 0x41, pid, 0x80, 0x0f, 0, 1],
+        (1, _) => &[6, 0x41, 1, 0x82, 0x0f, 0xc9, 0x40],
+        (0x30, _) => &[3, 0x41, pid, 9],
+        (0x31, _) => &[4, 0x41, pid, 1, 2],
+        (0x41, _) => &[6, 0x41, pid, 0, 0x0f, 0x81, 0x80],
+        (0x4d, _) => &[4, 0x41, pid, 0, 11],
+        (0x4e, _) => &[4, 0x41, pid, 2, 1],
+        _ => panic!("unexpected readiness PID {pid:02X}"),
+    };
+    if case == "ready maximum" {
+        for src in 0x10..=0x17 {
+            append(src, data);
+        }
+        return;
+    }
+    // A second source supports only PID 01 and arrives in reverse order.
+    let mixed = !matches!(
+        case,
+        "ready since clear" | "ready cycle" | "ready distance" | "ready counters only"
+    );
+    if mixed && pid == 1 {
+        append(0x18, &[6, 0x41, 1, 0, 7, 1, 0]);
+    }
+    append(0x10, data);
+    if mixed && pid == 0 {
+        append(0x18, &[6, 0x41, 0, 0x80, 0, 0, 0]);
+    }
+}
+
+fn readiness_run(case: &'static str) -> (String, String, Vec<u8>) {
+    let mut peer = Peer {
+        case,
+        ..Default::default()
+    };
+    let control = Arc::new(SurveyControl::default());
+    let (note, log) = exchange(&mut peer, Mode::Readiness29(control.clone()));
+    assert_eq!(
+        control.progress() as usize,
+        peer.sent.len(),
+        "{case} {note}"
+    );
+    assert!(peer.fake.ops.ends_with(&[14, 7, 5]), "{case} {note}");
+    (note, log, peer.sent)
+}
+
+fn readiness_tag(note: String, log: String) -> String {
+    crate::annotate_scan(log, note, "readiness29".into(), 2008)
+}
+
+fn readiness_pair((note, log, sent): (String, String, Vec<u8>)) -> String {
+    assert_eq!(sent, READINESS_PLAN, "{note}");
+    assert!(!note.contains("ncomplete"), "{note}");
+    let tagged = readiness_tag(note, log);
+    assert!(crate::readiness29_log(tagged.clone()));
+    let a = crate::analyze(tagged.clone());
+    assert_eq!(a.readiness.len(), 2);
+    let primary = a
+        .readiness
+        .iter()
+        .find(|r| r.source.ends_with("18DAF110"))
+        .unwrap();
+    let other = a
+        .readiness
+        .iter()
+        .find(|r| r.source.ends_with("18DAF118"))
+        .unwrap();
+    assert_eq!((primary.mil, primary.dtc_count), (Some(true), Some(2)));
+    assert_eq!((other.mil, other.dtc_count), (Some(false), Some(0)));
+    assert_eq!(
+        (primary.warm_ups, primary.distance_km),
+        (Some(9), Some(258))
+    );
+    assert_eq!(
+        (primary.mil_minutes, primary.clear_minutes),
+        (Some(11), Some(513))
+    );
+    assert_eq!((other.warm_ups, other.distance_km), (None, None));
+    assert_eq!((other.mil_minutes, other.clear_minutes), (None, None));
+    assert!(other.this_cycle.is_empty());
+    tagged
+}
+
+#[test]
+#[ignore = "Runs 12 real-time response windows on a virtual serial port"]
+fn readiness29_serial_stream() {
+    readiness_pair(serial_exchange(
+        "ready mixed",
+        Mode::Readiness29(Default::default()),
+    ));
+}
+
+#[test]
+fn readiness29_obeys_the_supported_subset_and_source_limit() {
+    for (case, expected, rows) in [
+        ("ready since clear", &[0, 1, 0][..], 1),
+        ("ready cycle", &[0, 0x20, 0x40, 0x41, 0x40, 0x20, 0], 1),
+        ("ready distance", &[0, 0x20, 1, 0x31, 0x20, 0], 1),
+        ("ready maximum", &READINESS_PLAN, 8),
+    ] {
+        let (note, log, sent) = readiness_run(case);
+        assert_eq!(sent, expected, "{case} {note}");
+        let tagged = readiness_tag(note, log);
+        assert_eq!(tagged.lines().count(), 1 + expected.len() * rows);
+        assert!(crate::readiness29_log(tagged.clone()), "{case}");
+        let a = crate::analyze(tagged);
+        assert_eq!(a.readiness.len(), rows);
+        if case == "ready cycle" {
+            let r = &a.readiness[0];
+            assert_eq!((r.mil, r.dtc_count), (None, None));
+            assert!(r.since_clear.is_empty());
+        }
+    }
+}
+
+#[test]
+fn readiness29_stops_at_the_first_invalid_window() {
+    for (case, count) in [
+        ("none", 1),
+        ("nine", 1),
+        ("ready counters only", 3), // No 01 or 41 support, despite the advertised counters.
+        ("ready missing", 4),
+        ("ready duplicate", 4),
+        ("ready short 01", 4),
+        ("ready unadvertised", 5),
+        ("ready long 30", 5),
+        ("ready pending", 6),
+        ("ready short 31", 6),
+        ("ready wrong pid", 7),
+        ("ready short 41", 7),
+        ("ready reversed", 8),
+        ("ready short 4d", 8),
+        ("ready short 4e", 9),
+        ("ready changed 40", 10),
+        ("ready changed 20", 11),
+        ("ready changed 00", 12),
+    ] {
+        let (note, log, sent) = readiness_run(case);
+        assert_eq!(sent, &READINESS_PLAN[..count], "{case} {note}");
+        assert!(note.contains("Incomplete session"), "{case} {note}");
+        assert!(!crate::readiness29_log(readiness_tag(note, log)), "{case}");
+    }
+}
+
+#[test]
+fn readiness29_replay_requires_its_own_complete_read() {
+    let tagged = readiness_pair(readiness_run("ready mixed"));
+    assert!(!emissions_log(tagged.replace("readiness29", "obd29")));
+    assert!(!crate::readiness29_log(
+        FIXTURE.replace("obd29", "readiness29")
+    ));
+    for (from, to) in [
+        ("readiness29", "obd29"),
+        ("hs0", "ms0"),
+        ("18DAF110#034130", "18DAF118#034130"),
+        ("06410182", "05410182"),
+        ("06414100", "06410100"),
+        ("04414D00", "04414E00"),
+        ("064140800F", "064140800E"),
+    ] {
+        assert!(tagged.contains(from), "{from}");
+        assert!(
+            !crate::readiness29_log(tagged.replacen(from, to, 1)),
+            "{from}"
+        );
+    }
+    let rows = tagged.split_inclusive('\n').collect::<Vec<_>>();
+    for i in 0..rows.len() {
+        let mut bad = rows.clone();
+        bad.remove(i);
+        assert!(!crate::readiness29_log(bad.concat()), "missing {i}");
+        let mut bad = rows.clone();
+        bad.insert(i, rows[i]);
+        assert!(!crate::readiness29_log(bad.concat()), "duplicate {i}");
+    }
+}
+
+#[test]
+fn readiness29_confirmation_stop_and_cleanup() {
+    let stopped = Arc::new(SurveyControl::default());
+    stopped.stop();
+    for serial in [false, true] {
+        let denied = crate::mongoose::readiness29_capture(serial, false, Default::default());
+        assert!(denied.log.is_empty() && denied.note.contains("confirmation"));
+        let cancelled = crate::mongoose::readiness29_capture(serial, true, stopped.clone());
+        assert!(cancelled.log.is_empty() && cancelled.note.contains("Stopped by operator"));
+    }
+    for (op, prior, expected) in [(13, 0, 0), (12, 4, 4), (8, 8, 9), (8, 11, 12), (5, 12, 12)] {
+        let control = Arc::new(SurveyControl::default());
+        let mut peer = Peer {
+            case: "ready mixed",
+            stop: Some((control.clone(), op, prior)),
+            ..Default::default()
+        };
+        let (note, log) = exchange(&mut peer, Mode::Readiness29(control));
+        assert!(note.contains("Stopped by operator"), "{op} {prior} {note}");
+        assert_eq!(peer.sent, &READINESS_PLAN[..expected]);
+        assert!(peer.fake.ops.ends_with(&[14, 7, 5]));
+        assert!(!crate::readiness29_log(readiness_tag(note, log)));
+    }
+    for op in [14, 7, 5] {
+        let mut peer = Peer {
+            case: "ready mixed",
+            ..Default::default()
+        };
+        peer.fake.fail_at = op;
+        let (note, log) = exchange(&mut peer, Mode::Readiness29(Default::default()));
+        assert!(note.contains("Cleanup incomplete"), "{note}");
+        assert!(peer.fake.ops.ends_with(&[14, 7, 5]));
+        assert!(!crate::readiness29_log(readiness_tag(note, log)));
+    }
 }

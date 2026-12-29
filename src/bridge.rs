@@ -24,6 +24,8 @@ fn module_action(kind: u8) -> Option<&'static str> {
         .map(|(_, action)| *action)
 }
 const DS2_LIMIT: usize = 65_536;
+// Lowercase q is distinct from the uppercase Q used by module archives.
+const READINESS29: u8 = b'q';
 const OBD29_LIMIT: usize = 16_384;
 const CAL29_LIMIT: usize = 32_768;
 const VIN29_LIMIT: usize = 4096;
@@ -138,6 +140,7 @@ pub struct RelayRequest {
     pub freeze: bool,
     pub calibration: bool,
     pub obd29: bool,
+    pub readiness29: bool,
     pub fault29: bool,
     pub cal29: bool,
     pub vin29: bool,
@@ -196,7 +199,7 @@ impl Peer {
             let measurement = match self.header[0] {
                 _ if ds2.is_some() || module.is_some() => None,
                 b'C' | b'S' | BOARD_REQUEST | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E'
-                | b'J' | b'L' | b'O' | b'Z' | b'P' | b'X' | b'T' => None,
+                | READINESS29 | b'J' | b'L' | b'O' | b'Z' | b'P' | b'X' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -222,6 +225,7 @@ impl Peer {
                 freeze: self.header[0] == b'F',
                 calibration: self.header[0] == b'K',
                 obd29: self.header[0] == b'E',
+                readiness29: self.header[0] == READINESS29,
                 fault29: self.header[0] == b'J',
                 cal29: self.header[0] == b'L',
                 vin29: self.header[0] == b'O',
@@ -481,6 +485,14 @@ impl AppRelay {
         {
             return false;
         }
+        if request.readiness29
+            && (!matches!(flags, 0 | 2)
+                || !(1..=OBD29_LIMIT).contains(&bytes.len())
+                || !std::str::from_utf8(&bytes)
+                    .is_ok_and(|log| crate::readiness29_log(log.to_owned())))
+        {
+            return false;
+        }
         if request.telemetry29
             && (!matches!(flags, 0 | 2)
                 || !(1..=OBD29_LIMIT).contains(&bytes.len())
@@ -702,6 +714,16 @@ mod tests {
     }
 
     #[test]
+    fn readiness29_grant_requires_approval_and_complete_rechecked_read() {
+        check_emission_grant(
+            "readiness29",
+            b"q1234",
+            include_str!("../tests/fixtures/readiness29.log"),
+            OBD29_LIMIT,
+        );
+    }
+
+    #[test]
     fn freeze29_grant_requires_approval_and_complete_rechecked_read() {
         check_emission_grant(
             "freeze29",
@@ -765,6 +787,7 @@ mod tests {
             let req = relay.poll().unwrap();
             assert!(
                 req.obd29 == (name == "obd29")
+                    && req.readiness29 == (name == "readiness29")
                     && req.telemetry29 == (name == "telemetry29")
                     && req.fault29 == (name == "fault29")
                     && req.freeze29 == (name == "freeze29")
@@ -781,6 +804,7 @@ mod tests {
                     && !req.vin_search
                     && !req.media
                     && req.ds2.is_empty()
+                    && req.module_read.is_empty()
                     && req.measurement.is_none()
                     && !req.shared
             );
@@ -795,6 +819,15 @@ mod tests {
                     false,
                     synthetic,
                     include_str!("../tests/fixtures/telemetry29.log").into()
+                ));
+            }
+            if name != "readiness29" {
+                assert!(!relay.share(
+                    req.id,
+                    true,
+                    false,
+                    synthetic,
+                    include_str!("../tests/fixtures/readiness29.log").into()
                 ));
             }
             let cross_grant = if name == "obd29" {

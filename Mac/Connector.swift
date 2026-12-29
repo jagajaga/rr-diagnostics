@@ -203,7 +203,7 @@ struct ConnectionApproval: Identifiable {
     case .address: return "Address scan"
     case .inspection: return "Detailed scan"
     case .media: return "Media scan"
-    case .freeze, .calibration, .vin29, .obd29, .fault29, .cal29, .freeze29, .monitor, .telemetry29, .heater, .parking, .body: return scan.label
+    case .freeze, .calibration, .vin29, .obd29, .readiness29, .fault29, .cal29, .freeze29, .monitor, .telemetry29, .heater, .parking, .body: return scan.label
     default: return "Start test scan"
     }
   }
@@ -525,6 +525,8 @@ private struct AppRequests: View {
               Text("Reading 29-bit calibration IDs…")
             } else if r.fault29 {
               Text("Reading 29-bit OBD faults…")
+            } else if r.readiness29 {
+              Text("Reading 29-bit OBD readiness…")
             } else if r.obd29 {
               Text("Reading 29-bit emissions…")
             } else if r.calibration {

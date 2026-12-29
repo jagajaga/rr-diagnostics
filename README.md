@@ -72,6 +72,8 @@ Save the response log and report. Reopen a complete log through **Session → Op
 
 **Telemetry → OBD 29-bit** [records repeated readings](docs/obd29.md#record-repeated-readings) on an isolated bench. Review the fixed request before running it. Compare signals over time, export CSV and save the original responses. [MCP recording](MCP.md#request-29-bit-obd-telemetry) has its own approval. Software tests use synthetic responses. The address width and supported signals on the target 2008 TDV8 remain unverified.
 
+**USB devices → Read 29-bit OBD readiness** checks the [lamp request, monitor completion and counters](docs/obd29.md#read-emissions-readiness) for each responding address on an isolated bench. It preserves any reported distance and run time since codes were cleared. No clearing or drive instructions are involved.
+
 **USB devices → Read 29-bit OBD faults** runs a [separate emissions fault read](docs/fault29.md) on an isolated bench. Review stored, pending and permanent counts by reply address in **Fault codes**. Unavailable categories stay separate from explicit zeroes.
 
 ## Check ride height and factory records

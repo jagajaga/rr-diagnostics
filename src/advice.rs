@@ -170,6 +170,22 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
                 next.insert("Keep unpaired calibration identifiers and verification numbers separate. One identifier may have several verification numbers.".into());
             }
         }
+    } else if a
+        .scan_outcome
+        .as_ref()
+        .is_some_and(|s| s.operation == "readiness29")
+    {
+        if a.readiness.is_empty() {
+            next.insert("No complete readiness result. Review advertised support and the closing mask checks before interpreting status.".into());
+        } else {
+            next.insert("Compare readiness since clear with the current cycle for each source. An incomplete monitor has no test verdict here. Readiness does not retrieve the codes.".into());
+            if a.readiness
+                .iter()
+                .any(|r| r.mil == Some(true) || r.dtc_count.is_some_and(|n| n > 0))
+            {
+                next.insert("At least one source reports a lamp request or a nonzero code count. Preserve the readings and obtain separate fault and freeze frame results for the same source.".into());
+            }
+        }
     } else if let Some(memory) = &a.body_memory {
         if memory.module == "HVAC" {
             next.insert("The candidate HVAC code mask cannot represent 130 of 390 MY07 HVAC codes in SDD 169. Preserve the raw bytes and verify the code against an independent report.".into());
@@ -306,6 +322,16 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     "timeline":timeline,"calendar_steps":a.calendar_steps,"step_limits":"Up to 20 changes between stable calendar runs. Approximate shift excludes elapsed host time. A marker within two seconds is a timing comparison only. No cause, dashboard association or command inferred.",
     "configuration_broadcasts":a.configuration_broadcasts,"broadcast_limits":"Raw CAN hypotheses only. Profile from repeated VIN fragments, no authentication. Slots start at 1. Consecutive numbered runs do not establish atomicity. Gaps are unknown. No setting, ownership or write inferred.",
     "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."}});
+    if !a.readiness.is_empty()
+        && a.scan_outcome
+            .as_ref()
+            .is_some_and(|s| s.operation == "readiness29")
+    {
+        report["readiness29"] = json!({
+            "sources": a.readiness,
+            "limits": "Mode 01 status only. Keep sources separate. Null or absent readings are unknown. Monitor completion cannot prove a pass. Counts are separate from fault_count. No ECU identity, physical validation or inspection verdict."
+        });
+    }
     if a.exchange_count > 0 {
         report["observed_exchanges"] = json!({
             "count": a.exchange_count,

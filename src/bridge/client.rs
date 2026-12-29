@@ -83,7 +83,7 @@ fn receive(
         matches!(header[0], 0 | 2) && (1..=CAL29_LIMIT).contains(&size)
     } else if kind == b'J' {
         matches!(header[0], 0 | 2) && (1..=FAULT29_LIMIT).contains(&size)
-    } else if matches!(kind, b'E' | b'X') {
+    } else if matches!(kind, b'E' | b'X' | READINESS29) {
         matches!(header[0], 0 | 2) && (1..=OBD29_LIMIT).contains(&size)
     } else if kind == b'P' {
         matches!(header[0], 0 | 2) && (1..=TELEMETRY_LIMIT).contains(&size)
@@ -146,6 +146,9 @@ fn receive(
         if kind == b'K' && !crate::capture::calibration_log(&log) {
             return Err(io::Error::other("Expected a complete OBD calibration read"));
         }
+        if kind == READINESS29 && !crate::readiness29_log(log.clone()) {
+            return Err(io::Error::other("Expected complete 29-bit readiness read"));
+        }
         if kind == b'O' && !crate::vin29_log(log.clone()) {
             return Err(io::Error::other("Expected complete 29-bit OBD VIN read"));
         }
@@ -199,6 +202,9 @@ fn receive(
             && !plan.matches(lines.unwrap_or_default(), &data)
         {
             return Err(io::Error::other("Unexpected measurement result"));
+        }
+        if kind == READINESS29 && data.readiness.is_empty() {
+            return Err(io::Error::other("Missing 29-bit readiness results"));
         }
         if kind == b'L' && data.calibrations.is_empty() {
             return Err(io::Error::other("Missing 29-bit calibration inventory"));
@@ -399,6 +405,7 @@ impl AppClient {
             "freeze29" => b'Z',
             "calibration" => b'K',
             "obd29" => b'E',
+            "readiness29" => READINESS29,
             "fault29" => b'J',
             "cal29" => b'L',
             "telemetry" => b'P',
@@ -414,7 +421,7 @@ impl AppClient {
                 .iter().chain(MODULE_ACTIONS.iter())
                 .find(|(_, name)| *name == other)
                 .map(|(kind, _)| *kind)
-                .ok_or("Expected current, identify, vin29, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, fault29, cal29, telemetry, telemetry29, timeline, heater, parking, body, board or release")?,
+                .ok_or("Expected current, identify, vin29, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, readiness29, fault29, cal29, telemetry, telemetry29, timeline, heater, parking, body, board or release")?,
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"
@@ -694,6 +701,46 @@ mod tests {
         writer.shutdown(Shutdown::Write).unwrap();
         let Err(error) = receive(reader, b'X', Instant::now() + REQUEST, None) else {
             panic!("oversized grant")
+        };
+        assert_eq!(error.kind(), ErrorKind::Other);
+    }
+
+    #[test]
+    fn readiness29_receive_checks_size_flags_scope_and_evidence() {
+        let log = include_bytes!("../../tests/fixtures/readiness29.log");
+        for flags in [0, 2] {
+            for kind in [b'q', b'C'] {
+                let Outcome::Ready(Payload::Capture(a, received, None, None), _) =
+                    read_recording(kind, flags, log).unwrap()
+                else {
+                    panic!("Missing readiness evidence");
+                };
+                assert_eq!(received, flags);
+                assert_eq!(a.readiness.len(), 2);
+                assert!(a.vins.is_empty() && a.faults.is_empty());
+            }
+            for kind in [b'Q', b'E', b'X', b'J', b'L', b'O', b'P', b'Z', b'S'] {
+                assert!(read_recording(kind, flags, log).is_err());
+            }
+        }
+        for flags in [1, 3, 4, 255] {
+            assert!(read_recording(b'q', flags, log).is_err());
+        }
+        for invalid in [
+            &b"\xff"[..],
+            &[],
+            &log[..log.len() - 1],
+            include_bytes!("../../tests/fixtures/obd29.log"),
+            include_bytes!("../../tests/fixtures/telemetry29.log"),
+            include_bytes!("../../tests/fixtures/fault29.log"),
+        ] {
+            assert!(read_recording(b'q', 0, invalid).is_err());
+        }
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        writer.write_all(&[0, 0, 0, 0x40, 1]).unwrap();
+        writer.shutdown(Shutdown::Write).unwrap();
+        let Err(error) = receive(reader, b'q', Instant::now() + REQUEST, None) else {
+            panic!("Oversized readiness grant")
         };
         assert_eq!(error.kind(), ErrorKind::Other);
     }

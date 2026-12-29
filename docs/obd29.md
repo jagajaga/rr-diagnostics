@@ -63,6 +63,27 @@ The recorder discovers the same masks and keeps the same per-source checks as th
 
 The [synthetic recording](../tests/fixtures/telemetry29.log) contains 18 MAP and 18 RPM observations from one invented test source. The [virtual peer](../src/wire/tests/obd29_tests.rs) also covers eight sources, mixed support, changed masks, partial replies, timeouts, stop and failed cleanup. These tests establish software behavior only.
 
+## Read emissions readiness
+
+On an isolated test bench, choose **USB devices → Read 29-bit OBD readiness** and review the plan. An [AI request](../MCP.md#request-29-bit-readiness) requires separate approval. This operation uses the same raw HS-CAN transport as the single emissions read. No physical adapter or L322 has been validated.
+
+The app asks for Mode 01 support masks 00, 20 and 40, following continuation bits only. At least one address must advertise PID 01 or 41. The app requests each advertised item in the table once, then repeats the masks in reverse. That makes at most 12 functional requests to 18DB33F1 with 1.3 seconds per window plus adapter overhead. Responses must come from the expected set of up to eight 18DAF1xx addresses. A missing, extra or malformed reply, a changed mask or an incomplete session prevents a verified report. Save the original responses.
+
+| PID in hex | Per-source observation |
+| --- | --- |
+| 01 | Malfunction indicator lamp (MIL) request, reported emissions code count, monitor support and completion since clear |
+| 30 | Warm-up cycles since clear |
+| 31 | Distance since clear in km |
+| 41 | Monitor enable and completion flags in the current monitoring cycle |
+| 4D | Engine run time with the lamp commanded on, in minutes |
+| 4E | Engine run time since clear, in minutes |
+
+Open **Systems** to compare addresses. A lamp request is what the controller reports. Check the visible lamp independently. A count does not identify a fault. Save [fault records](fault29.md) separately. A short elapsed time cannot establish why the counters were reset. A battery disconnect can also affect them. Missing values stay unknown, and counters at the reporting limit may understate the actual totals.
+
+The decoder uses PID 01 byte B bit 3 to select the monitor layout separately for each source. A compression layout can include boost pressure and particulate filter monitors. These flags cannot establish a failed turbo or filter. The app shows only supported monitors. It withholds cycle details without PID 01 or when PID 41 has a different layout or reserved bits set. A monitor can be disabled for the rest of a cycle and still report completion. Completion alone gives no pass or fail verdict.
+
+See SAE J1979 (May 2007) [B2](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=114), [B36–37](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=131), [B46](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=135) and [B58–59](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=142). The [decoder tests](../src/capture/readiness.rs) use the PID 01 fields from tables 133–134 and the bit definitions in B2. The [two-source session](../tests/fixtures/readiness29.log) is synthetic.
+
 ## Approve a new MCP read
 
 With [app requests enabled](../MCP.md), a client can call `request_session` with `{"action":"obd29"}`. Review the request locally, then approve sharing separately after the read. **Stop** allows a request already in progress to finish and prevents the next broadcast. A stop during cleanup also invalidates the result.

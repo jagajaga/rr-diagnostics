@@ -91,6 +91,20 @@ Use `request_session` with `{"action":"fault29"}` for the [isolated bench fault 
 
 Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac presents a fixed plan of up to 22 requests, rechecks support and any [pressure and airflow scales](docs/obd29-mcp.md#pressure-and-airflow-scales), then separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). For repeated readings use [29-bit OBD telemetry](#request-29-bit-obd-telemetry).
 
+## Request 29-bit readiness
+
+On an isolated test bus, call `request_session` with `{"action":"readiness29"}`. Compare the displayed code on the Mac and select the transport there. The operator approves the read and then separately decides whether to share the result. Wait for the matching code and action with `coverage.app_session.state` set to `ready`. Call `diagnose_session`, then release access with `request_session` and `{"action":"release"}`.
+
+The fixed Mode 01 plan checks support through range 40 where advertised. It reads supported PIDs 01, 30, 31, 41, 4D and 4E and checks the masks again in reverse order. At most 12 requests go to 18DB33F1. The client cannot supply an address, PID, command, file or approval. No VIN, fault memory or clear request is sent.
+
+Read `readiness29.sources` one address at a time. Review each row's `notes` before using its values.
+
+- `mil` is the reported warning lamp request. `dtc_count` is the reported count from PID 01. The list of actual codes requires a separate [fault read](#request-29-bit-emissions-faults). In the [synthetic example](tests/fixtures/readiness29.log), hs0 18DAF110 reports two codes and hs0 18DAF118 reports zero. The top-level `fault_count` remains zero because this operation collects no individual codes.
+- `since_clear` and `this_cycle` describe separate monitoring periods. `family` describes the monitor layout. A completed monitor alone cannot establish a pass or identify the engine.
+- `warm_ups`, `distance_km` and `clear_minutes` refer to the period since codes were cleared. `mil_minutes` is reported engine run time with the lamp commanded on. A null value means unknown. Keep the sources separate and retain the original log.
+
+The [relay](src/bridge.rs) uses lowercase `q` followed by the four-byte review code. Uppercase `Q` belongs to module archives. Both endpoints require a complete tagged response log of 1–16,384 UTF-8 bytes with flags 0 or 2 (synthetic). Raw CAN, changed support masks, partial logs and other fresh grants cannot satisfy this request. A separately approved current response log, `--capture` or `analyze_capture` can expose the same evidence from a complete recording. A recording alone cannot establish origin, freshness or hardware compatibility.
+
 ## Request 29-bit OBD telemetry
 
 On an isolated test bus, enable **Ask in app** and the listener. Call `request_session` with `{"action":"telemetry29"}`. Compare the review code on the Mac and select the transport there. Only the operator can approve the fixed plan. No SDD library is required. The helper accepts no PID, address, duration, transport or approval arguments.
@@ -403,7 +417,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, [vin29](#request-a-29-bit-obd-vin), survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), [telemetry](#request-obd-telemetry), [telemetry29](#request-29-bit-obd-telemetry), timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, [vin29](#request-a-29-bit-obd-vin), survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [readiness29](#request-29-bit-readiness), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), [telemetry](#request-obd-telemetry), [telemetry29](#request-29-bit-obd-telemetry), timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges, [observed raw exchanges](#compare-recorded-diagnostic-exchanges) and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

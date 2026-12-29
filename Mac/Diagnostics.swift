@@ -322,6 +322,91 @@ struct BodyEvidence: View {
   }
 }
 
+extension ReadinessSource {
+  static let incomplete = "Readiness unavailable. Check the original replies and adapter output."
+  static let scope = "Completion alone cannot prove a pass. Read fault codes separately. ECU identity is unverified."
+  var lamp: String { mil.map { $0 ? "MIL on" : "MIL off" } ?? "MIL unknown" }
+  var countLabel: String { dtcCount.map { "DTC count \($0)" } ?? "DTC count unknown" }
+  var layout: String { family == "Unknown" ? "Unknown layout" : "\(family) layout" }
+
+  var counters: [String] {
+    var values: [String] = []
+    if let warmUps { values.append("\(warmUps) warm-ups") }
+    if let distanceKm { values.append("\(distanceKm) km") }
+    if let clearMinutes { values.append("\(clearMinutes) min") }
+    var lines: [String] = []
+    if !values.isEmpty { lines.append("Since clear · " + values.joined(separator: " · ")) }
+    if let milMinutes { lines.append("Run time with MIL on · \(milMinutes) min") }
+    return lines
+  }
+
+  var reportLines: [String] {
+    var lines = [[source, layout, lamp, countLabel].joined(separator: " · ")]
+    lines += counters
+    lines += sinceClear.map { "Since clear · " + $0 }
+    lines += thisCycle.map { "This drive cycle · " + $0 }
+    return lines + notes
+  }
+}
+
+struct ReadinessEvidence: View {
+  let analysis: Analysis
+  var filter: String = ""
+
+  private func tests(_ title: String, _ lines: [String]) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(title).font(.callout.bold()).foregroundStyle(.secondary)
+      if lines.isEmpty {
+        Text("No monitor details").foregroundStyle(.secondary)
+      } else {
+        ForEach(lines.indices, id: \.self) { i in
+          Text(verbatim: lines[i]).foregroundStyle(lines[i].hasSuffix(" · incomplete") ? amber : Color.primary)
+        }
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  var body: some View {
+    let rows = analysis.readiness.filter { filter.isEmpty || $0.source.localizedCaseInsensitiveContains(filter) }
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Emissions readiness").font(.headline)
+        Spacer()
+        Text("29-bit · MODE 01").tagText()
+      }
+      Text(ReadinessSource.scope).font(.callout).foregroundStyle(.secondary)
+      if analysis.readiness.isEmpty {
+        Text(ReadinessSource.incomplete).foregroundStyle(amber)
+      } else if rows.isEmpty {
+        Text("No readiness sources match this filter.").foregroundStyle(.secondary)
+      } else {
+        ForEach(rows, id: \.source) { row in
+          Divider()
+          HStack(spacing: 12) {
+            Text(row.source).font(.body.monospaced().bold()).foregroundStyle(mint)
+            Text(row.layout).foregroundStyle(.secondary)
+            Spacer()
+            Text(row.lamp).tagText(row.mil == false ? mint : amber)
+            Text(row.countLabel).monospacedDigit()
+          }
+          if !row.sinceClear.isEmpty || !row.thisCycle.isEmpty {
+            HStack(alignment: .top, spacing: 20) {
+              tests("Since clear", row.sinceClear)
+              tests("This drive cycle", row.thisCycle)
+            }
+          }
+          if !row.counters.isEmpty {
+            Text(row.counters.joined(separator: "\n")).lineSpacing(4).monospacedDigit()
+          }
+          if !row.notes.isEmpty {
+            Text(row.notes.joined(separator: "\n")).foregroundStyle(amber).font(.callout)
+          }
+        }
+      }
+    }.fixedSize(horizontal: false, vertical: true).textSelection(.enabled).card()
+  }
+}
+
 extension CalibrationSource {
   // A responder may return several CVNs for one ID. Never zip unequal or unconfirmed lists.
   var calibrationPairs: [(id: String, cvn: String)] {
@@ -420,6 +505,16 @@ extension Analysis {
     return "Address scan · \(answered.count) of \(addressResults.count) returned fault lists · \(unconfirmed) without a matching VIN"
   }
 
+  var isReadinessRead: Bool { scanOutcome?.operation == "readiness29" }
+
+  var readinessLines: [String] {
+    guard isReadinessRead else { return [] }
+    var lines = ["", "Emissions readiness · Mode 01 · 29-bit", ReadinessSource.scope]
+    if readiness.isEmpty { lines.append(ReadinessSource.incomplete) }
+    for source in readiness { lines += source.reportLines }
+    return lines
+  }
+
   var isCalibrationRead: Bool {
     scanOutcome?.operation == "calibration" || scanOutcome?.operation == "cal29"
   }
@@ -496,7 +591,7 @@ extension Session {
       "RR Diagnostics   /   L322", "Recorded session · " + fileName, "Selected profile · " + title,
       "Input · " + (raw ? "Raw CAN" : "Responses"),
       "VINs · " + (a.vins.isEmpty ? "Unknown" : a.vins.joined(separator: ", ")),
-      "Packets \(a.packets.count) · Sources \(counts.count)" + (a.bodyMemory == nil ? " · Fault records \(a.faults.count)" : ""),
+      "Packets \(a.packets.count) · Sources \(counts.count)" + (a.bodyMemory == nil && !a.isReadinessRead ? " · Fault records \(a.faults.count)" : ""),
       "Counts reflect only recorded traffic. Missing replies cannot establish vehicle health or fitted equipment.",
     ]
     if a.scanOutcome?.operation == "vin29" {
@@ -545,6 +640,7 @@ extension Session {
         if !f.statusFlags.isEmpty { lines.append(f.statusFlags.joined(separator: ", ")) }
       }
     }
+    lines += a.readinessLines
     lines += a.calibrationLines
     lines += a.partLines
     lines += a.coverageLines
@@ -728,7 +824,9 @@ struct SystemsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       SessionBar(s: s)
-      if let memory = s.capture?.bodyMemory {
+      if let a = s.capture, a.isReadinessRead {
+        ScrollView { ReadinessEvidence(analysis: a) }
+      } else if let memory = s.capture?.bodyMemory {
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
             BodyEvidence(s: s, memory: memory)
@@ -1215,7 +1313,9 @@ struct FaultsView: View {
           Text("OBD freeze frames (\(a.obdFrames.count))").tag(true)
         }.labelsHidden().pickerStyle(.segmented).fixedSize()
       }
-      if let memory = s.capture?.bodyMemory {
+      if let a = s.capture, a.isReadinessRead {
+        ScrollView { ReadinessEvidence(analysis: a) }
+      } else if let memory = s.capture?.bodyMemory {
         ScrollView { BodyEvidence(s: s, memory: memory) }
       } else if let a = s.capture, !a.obdFrames.isEmpty && (showObd || a.faults.isEmpty) {
         ScrollView {

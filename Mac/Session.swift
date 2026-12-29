@@ -25,7 +25,7 @@ enum MonitorMode: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
+  case bench, board, pin8, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -45,6 +45,7 @@ enum AdapterAction: String, CaseIterable {
     case .media: return "Scan media modules"
     case .obd: return "Read OBD identity"
     case .obd29: return "Read 29-bit emissions"
+    case .readiness29: return "Read 29-bit OBD readiness"
     case .fault29: return "Read 29-bit OBD faults"
     case .freeze29: return "Read 29-bit freeze frame"
     case .cal29: return "Read 29-bit calibration IDs"
@@ -70,7 +71,7 @@ enum AdapterAction: String, CaseIterable {
   }
   var recordsObd: Bool { self == .monitor || self == .telemetry29 }
   var identifiesVehicle: Bool { self == .identify || self == .vin29 }
-  var usesExtendedObd: Bool { self == .vin29 || self == .telemetry29 || self == .obd29 || self == .fault29 || self == .cal29 || self == .freeze29 }
+  var usesExtendedObd: Bool { self == .vin29 || self == .telemetry29 || self == .obd29 || self == .readiness29 || self == .fault29 || self == .cal29 || self == .freeze29 }
   var readsObd: Bool { self == .freeze || self == .calibration || (usesExtendedObd && !recordsObd) }
   var usesSurveyControl: Bool { self == .identify || readsObd || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
@@ -137,6 +138,9 @@ enum AdapterAction: String, CaseIterable {
     case .uds:
       return
         "Read VIN (22 F1 90) at fixed JLR addresses. Request faults (19 02 AF) only after an L322 VIN matches the address width. Includes ISO-TP flow control."
+    case .readiness29:
+      return
+        "Send up to 12 Mode 01 requests to 18DB33F1. Check support masks 00, 20 and 40, read advertised PIDs 01, 30, 31, 41, 4D and 4E for emissions readiness, lamp status and counters, then recheck masks in reverse. Up to eight 18DAF1xx responders. No VIN query, clearing or writes."
     case .telemetry29, .obd29:
       let plan = self == .telemetry29
         ? "Poll supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 23, 42 and 59 in complete rounds. Up to 36 requests including scale checks, plus up to six mask reads. Allow 1.3 s per window and 60 s for polling. Setup and cleanup add time."
@@ -229,7 +233,7 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || telemetry29 || address || calibration || obd29 || fault29 || cal29 || vin29 || freeze29 || !ds2.isEmpty }
+  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || telemetry29 || address || calibration || obd29 || readiness29 || fault29 || cal29 || vin29 || freeze29 || !ds2.isEmpty }
   var scanAction: AdapterAction? {
     if !ds2.isEmpty {
       guard let action = AdapterAction(rawValue: ds2), action.usesDS2 else { return nil }
@@ -244,6 +248,7 @@ extension RelayRequest {
     if freeze { return .freeze }
     if calibration { return .calibration }
     if obd29 { return .obd29 }
+    if readiness29 { return .readiness29 }
     if fault29 { return .fault29 }
     if freeze29 { return .freeze29 }
     if cal29 { return .cal29 }
@@ -1019,6 +1024,10 @@ struct TimelineShare: Identifiable {
       serial, control in
       emissionsCapture(serial: serial, confirmed: true, control: control)
     },
+    runReadiness29: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
+      serial, control in
+      readiness29Capture(serial: serial, confirmed: true, control: control)
+    },
     runFault29: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
       fault29Capture(serial: serial, confirmed: true, control: control)
@@ -1151,6 +1160,7 @@ struct TimelineShare: Identifiable {
           if action == .freeze { return responses(runFreeze(serial, survey)) }
           if action == .calibration { return responses(runCalibration(serial, survey)) }
           if action == .obd29 { return responses(runEmissions(serial, survey)) }
+          if action == .readiness29 { return responses(runReadiness29(serial, survey)) }
           if action == .fault29 { return responses(runFault29(serial, survey)) }
           if action == .freeze29 { return responses(runFreeze29(serial, survey)) }
           if action == .cal29 { return responses(runCal29(serial, survey)) }
@@ -1232,6 +1242,9 @@ struct TimelineShare: Identifiable {
           page = .faults
         } else if action == .obd29 {
           page = result.samples.isEmpty ? .reader : .signals
+        } else if action == .readiness29 {
+          page = .reader
+          if result.readiness.isEmpty { notice = ReadinessSource.incomplete }
         } else if action == .calibration || action == .cal29 {
           page = .reader
           if result.calibrations.isEmpty {
@@ -1302,6 +1315,9 @@ struct TimelineShare: Identifiable {
               valid = serial == transportSerial && fault29Log(log: savedLog)
             } else if action == .obd29 {
               valid = serial == transportSerial && emissionsLog(log: savedLog)
+            } else if action == .readiness29 {
+              valid = serial == transportSerial && !result.readiness.isEmpty
+                && readiness29Log(log: savedLog)
             } else if action == .calibration {
               valid = serial == transportSerial && !result.calibrations.isEmpty
                 && calibrationLog(log: savedLog)
@@ -1416,13 +1432,14 @@ struct TimelineShare: Identifiable {
   }
   var fileName: String { example ? "Synthetic example" : input }
   func exportTrace(_ a: Analysis) {
+    let readings = a.calendarLines + a.readinessLines + a.calibrationLines
     save(
       ([
         "RR DIAGNOSTICS / \(fileName) · \(raw ? "Raw CAN":"Diagnostic responses")",
         "Verify addressing and DTC format before interpreting.", "VINs \(a.vins)",
         "Malformed \(a.damaged) · unsupported \(a.skipped) · sequence gaps \(a.sequenceGaps)",
       ]
-        + a.calendarLines + a.calibrationLines + a.partLines + a.coverageLines + (a.bodyMemory?.reportLines ?? [])
+        + readings + a.partLines + a.coverageLines + (a.bodyMemory?.reportLines ?? [])
         + a.events.filter { $0.contains("Marker ") || $0.contains("Clip end") }
         + a.markers.flatMap { m in m.differences.map { "Marker \(m.number) · " + $0 } }
         + a.udsSources.map { $0.source + "  " + $0.evidence }

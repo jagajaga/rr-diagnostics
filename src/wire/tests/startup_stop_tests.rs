@@ -47,6 +47,7 @@ enum Operation {
     Monitor,
     Telemetry29,
     Obd29,
+    Readiness29,
     Vin29,
     Cal29,
     Freeze29,
@@ -60,6 +61,7 @@ fn interrupt(op: Operation, echo: bool, cold: bool, stop_at: usize, fail_close: 
         Operation::Survey => Mode::Survey(2008, "3.6 TDV8".into(), survey.clone()),
         Operation::Telemetry29 => Mode::Telemetry29(monitor.clone()),
         Operation::Monitor => Mode::Monitor(monitor.clone()),
+        Operation::Readiness29 => Mode::Readiness29(survey.clone()),
         Operation::Obd29 => Mode::Obd29(survey.clone()),
         Operation::Vin29 => Mode::Vin29(survey.clone()),
         Operation::Cal29 => Mode::Cal29(survey.clone()),
@@ -116,6 +118,7 @@ fn cold_stop_at_every_startup_reply() {
         Operation::Monitor,
         Operation::Telemetry29,
         Operation::Obd29,
+        Operation::Readiness29,
         Operation::Vin29,
         Operation::Cal29,
         Operation::Freeze29,
@@ -132,6 +135,7 @@ fn serial_stop_without_echo_on_cold_and_running_boards() {
     for cold in [true, false] {
         let count = if cold { 6 } else { 4 };
         for stop_at in 0..=count {
+            interrupt(Operation::Readiness29, false, cold, stop_at, false);
             interrupt(Operation::Telemetry29, false, cold, stop_at, false);
             interrupt(Operation::Monitor, false, cold, stop_at, false);
         }

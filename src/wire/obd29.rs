@@ -10,6 +10,14 @@ use std::time::{Duration, Instant};
 const PIDS: [u8; 12] = [
     0x04, 0x05, 0x0b, 0x0c, 0x0d, 0x0f, 0x10, 0x1c, 0x21, 0x23, 0x42, 0x59,
 ];
+const READINESS: [u8; 6] = [1, 0x30, 0x31, 0x41, 0x4d, 0x4e];
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Plan {
+    #[default]
+    Snapshot,
+    Stream,
+    Readiness,
+}
 const BASES: [u8; 3] = [0, 0x20, 0x40];
 // J1979 (May 2007) Tables B60 and B61. Selectors are per responding ECU.
 const SCALE_PIDS: [(u8, u8); 2] = [(0x4f, 0x0b), (0x50, 0x10)];
@@ -17,6 +25,7 @@ const MAX_SOURCES: usize = 8;
 const RECORDING_BUDGET: Duration = Duration::from_secs(60);
 pub(super) enum Job<'a> {
     Snapshot(&'a SurveyControl),
+    Readiness(&'a SurveyControl),
     Stream(&'a MonitorControl, Instant),
 }
 
@@ -27,7 +36,7 @@ impl<'a> Job<'a> {
 
     fn check(&self) -> Result<(), String> {
         match self {
-            Self::Snapshot(c) => c.check(),
+            Self::Snapshot(c) | Self::Readiness(c) => c.check(),
             Self::Stream(c, deadline) => {
                 c.check()?;
                 if Instant::now() >= *deadline {
@@ -87,7 +96,8 @@ pub(super) struct Guard {
     pid: Option<u8>,
     last_time: Option<u32>,
     first_time: Option<u32>,
-    stream: bool,
+    plan: Plan,
+    readiness: BTreeMap<u8, crate::capture::readiness::Raw>,
     // A separate immutable support bitmap per range and responder.
     masks: [Sources; BASES.len()],
     seen: Sources,
@@ -99,10 +109,20 @@ impl Guard {
     // The recorder omits the compliance category and distance counter.
     fn remaining(&self) -> Result<Vec<u8>, String> {
         let active = |pid: &u8| self.expected(*pid).next().is_some();
+        if self.plan == Plan::Readiness {
+            if !active(&1) && !active(&0x41) {
+                return Err("No advertised readiness PID 01 or 41".into());
+            }
+            return Ok(READINESS
+                .into_iter()
+                .chain(BASES.into_iter().rev())
+                .filter(active)
+                .collect());
+        }
         let data: Vec<_> = PIDS
             .into_iter()
             .filter(active)
-            .filter(|pid| !self.stream || !matches!(pid, 0x1c | 0x21))
+            .filter(|pid| self.plan != Plan::Stream || !matches!(pid, 0x1c | 0x21))
             .collect();
         // A functional query reaches all advertisers of that selector. Do
         // not initiate one unless a single ECU supports both relevant PIDs.
@@ -114,7 +134,7 @@ impl Guard {
             })
             .map(|(selector, _)| selector)
             .collect();
-        let rounds = if self.stream {
+        let rounds = if self.plan == Plan::Stream {
             (MAX_READS - 2 * scales.len())
                 .checked_div(data.len())
                 .ok_or("No supported 29-bit telemetry PIDs")?
@@ -185,7 +205,9 @@ impl Guard {
             return Err("Repeated or reversed 29-bit OBD adapter time".into());
         }
         let first = *self.first_time.get_or_insert(time);
-        if self.stream && Duration::from_micros((time - first).into()) >= RECORDING_BUDGET {
+        if self.plan == Plan::Stream
+            && Duration::from_micros((time - first).into()) >= RECORDING_BUDGET
+        {
             return Err("29-bit telemetry adapter time exceeded the recording limit".into());
         }
         self.last_time = Some(time);
@@ -195,9 +217,9 @@ impl Guard {
             ));
         }
         let length = match pid {
-            0 | 0x20 | 0x40 | 0x4f | 0x50 => 6,
-            0x0c | 0x10 | 0x21 | 0x23 | 0x42 | 0x59 => 4,
-            0x04 | 0x05 | 0x0b | 0x0d | 0x0f | 0x1c => 3,
+            0 | 1 | 0x20 | 0x40 | 0x41 | 0x4f | 0x50 => 6,
+            0x0c | 0x10 | 0x21 | 0x23 | 0x31 | 0x42 | 0x4d | 0x4e | 0x59 => 4,
+            0x04 | 0x05 | 0x0b | 0x0d | 0x0f | 0x1c | 0x30 => 3,
             _ => return Err(format!("Unexpected 29-bit OBD PID {pid:02X}")),
         };
         // Single frame only. The contents of unused CAN bytes are undefined.
@@ -213,6 +235,12 @@ impl Guard {
         }
         if !self.eligible(source, pid) {
             return Err(format!("{id:08X} did not advertise PID {pid:02X}"));
+        }
+        if self.plan == Plan::Readiness && !BASES.contains(&pid) {
+            self.readiness
+                .entry(source)
+                .or_default()
+                .record(pid, &frame[3..=usize::from(length)])?;
         }
         let mask = if matches!(pid, 0x4f | 0x50) {
             if pid == 0x50 && frame[4..7] != [0; 3] {
@@ -275,7 +303,7 @@ impl<T: Pipe> Link<'_, T> {
         self.power()?;
         control.check()?;
         let start = self.log.len();
-        if let Job::Snapshot(c) = control {
+        if let Job::Snapshot(c) | Job::Readiness(c) = control {
             c.step.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
         // Raw CAN transmit layout as in jlr::tx. Exactly one single frame.
@@ -321,7 +349,11 @@ impl<T: Pipe> Link<'_, T> {
     pub(super) fn read_obd29(&mut self, control: Job<'_>) -> Result<(), String> {
         control.check()?;
         self.obd29 = Some(Guard {
-            stream: matches!(control, Job::Stream(..)),
+            plan: match control {
+                Job::Snapshot(_) => Plan::Snapshot,
+                Job::Stream(..) => Plan::Stream,
+                Job::Readiness(_) => Plan::Readiness,
+            },
             ..Default::default()
         });
         self.start_raw(Bus::Hs29, false)?;
@@ -336,9 +368,10 @@ impl<T: Pipe> Link<'_, T> {
         self.obd29_window(0, &control)?;
         let masks = &self.obd29.as_ref().unwrap().masks[0];
         let sources = masks.len();
-        let check_scales = masks
-            .values()
-            .any(|&m| supports(m, 32) && (supports(m, 11) || supports(m, 16)));
+        let check_scales = !matches!(control, Job::Readiness(_))
+            && masks
+                .values()
+                .any(|&m| supports(m, 32) && (supports(m, 11) || supports(m, 16)));
         for pid in BASES.into_iter().skip(1) {
             if self.obd29.as_ref().unwrap().expected(pid).next().is_some() {
                 self.obd29_window(pid, &control)?;
@@ -359,7 +392,7 @@ impl<T: Pipe> Link<'_, T> {
         let mut count = 0;
         for pid in plan {
             self.obd29_window(pid, &control)?;
-            count += usize::from(PIDS.contains(&pid));
+            count += usize::from(PIDS.contains(&pid) || READINESS.contains(&pid));
         }
         write!(self.journal, "Matching PID masks · {sources} response addresses · {count} data requests · ECU identities unverified").unwrap();
         Ok(())
@@ -407,11 +440,11 @@ pub(super) fn row(line: &str) -> Option<Row> {
     Some(Row { time, id, frame })
 }
 
-pub(crate) fn verified_scales(log: &str, stream: bool) -> Option<Scales> {
+fn replay(log: &str, plan: Plan) -> Option<Guard> {
     if log.len() > 16_384 {
         return None;
     }
-    let max_data = if stream {
+    let max_data = if plan == Plan::Stream {
         MAX_READS
     } else {
         PIDS.len() + 2 * SCALE_PIDS.len()
@@ -419,7 +452,12 @@ pub(crate) fn verified_scales(log: &str, stream: bool) -> Option<Scales> {
     let max_rows = MAX_SOURCES * (max_data + 2 * BASES.len());
     let (header, raw) = log.strip_suffix('\n')?.split_once('\n')?;
     let clean = crate::ScanOutcome {
-        operation: if stream { "telemetry29" } else { "obd29" }.into(),
+        operation: match plan {
+            Plan::Snapshot => "obd29",
+            Plan::Stream => "telemetry29",
+            Plan::Readiness => "readiness29",
+        }
+        .into(),
         ..Default::default()
     };
     if header.strip_prefix("# rr-scan-v1 ")? != serde_json::to_string(&clean).ok()? {
@@ -445,7 +483,7 @@ pub(crate) fn verified_scales(log: &str, stream: bool) -> Option<Scales> {
         return None;
     }
     let mut guard = Guard {
-        stream,
+        plan,
         ..Default::default()
     };
     for r in &rows[..first] {
@@ -472,7 +510,32 @@ pub(crate) fn verified_scales(log: &str, stream: bool) -> Option<Scales> {
     for pid in guard.remaining().ok()? {
         replay(&mut guard, pid)?;
     }
-    rest.is_empty().then_some(guard.scales)
+    rest.is_empty().then_some(guard)
+}
+
+pub(crate) fn verified_scales(log: &str, stream: bool) -> Option<Scales> {
+    Some(replay(log, if stream { Plan::Stream } else { Plan::Snapshot })?.scales)
+}
+
+pub(crate) fn readiness_sources(log: &str) -> Option<Vec<crate::ReadinessSource>> {
+    let mut guard = replay(log, Plan::Readiness)?;
+    Some(
+        guard.masks[0]
+            .keys()
+            .map(|src| {
+                guard
+                    .readiness
+                    .remove(src)
+                    .unwrap_or_default()
+                    .describe(*src)
+            })
+            .collect(),
+    )
+}
+
+#[uniffi::export]
+pub fn readiness29_log(log: String) -> bool {
+    replay(&log, Plan::Readiness).is_some()
 }
 
 #[uniffi::export]

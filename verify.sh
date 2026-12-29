@@ -47,6 +47,8 @@ for screen in Session "Fault codes"; do
 done
 RR_OBD29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CAL29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_READINESS29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_READINESS29_FIXTURE="$PWD/tests/fixtures/readiness29.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_VIN29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 for view in empty current verified; do
   RR_ARCHIVE="$view" "$app/Contents/MacOS/RRDiagnostics" --verify-package
@@ -83,7 +85,7 @@ RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagno
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_EXCHANGES_FIXTURE="$PWD/tests/fixtures/exchanges.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
-for operation in freeze29 vin29 cal29 fault29 obd29 calibration media address inspection identify pin8 parking heater body timeline; do
+for operation in readiness29 freeze29 vin29 cal29 fault29 obd29 calibration media address inspection identify pin8 parking heater body timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 done
 RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package

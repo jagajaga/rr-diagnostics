@@ -85,6 +85,7 @@ pub(crate) enum Mode {
     Cal29(std::sync::Arc<SurveyControl>),
     Vin29(std::sync::Arc<SurveyControl>),
     Fault29(std::sync::Arc<SurveyControl>),
+    Readiness29(std::sync::Arc<SurveyControl>),
     Obd29(std::sync::Arc<SurveyControl>),
     Freeze29(std::sync::Arc<SurveyControl>),
     Scan,
@@ -126,6 +127,7 @@ impl Mode {
             | Self::Vin29(c)
             | Self::Cal29(c)
             | Self::Fault29(c)
+            | Self::Readiness29(c)
             | Self::Obd29(c)
             | Self::Freeze29(c)
             | Self::Freeze(c)
@@ -525,6 +527,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Vin29(control) => self.read_vin29(&control)?,
             Mode::Cal29(control) => self.read_cal29(&control)?,
             Mode::Fault29(control) => self.read_fault29(&control)?,
+            Mode::Readiness29(control) => self.read_obd29(obd29::Job::Readiness(&control))?,
             Mode::Obd29(control) => self.read_obd29(obd29::Job::Snapshot(&control))?,
             Mode::Telemetry29(control) => self.read_obd29(obd29::Job::stream(&control))?,
             Mode::Freeze29(control) => self.read_freeze29(&control)?,
@@ -771,9 +774,12 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
         _ => None,
     };
     let emissions = match &mode {
-        Mode::Vin29(c) | Mode::Cal29(c) | Mode::Fault29(c) | Mode::Obd29(c) | Mode::Freeze29(c) => {
-            Some(c.clone())
-        }
+        Mode::Vin29(c)
+        | Mode::Cal29(c)
+        | Mode::Fault29(c)
+        | Mode::Readiness29(c)
+        | Mode::Obd29(c)
+        | Mode::Freeze29(c) => Some(c.clone()),
         _ => None,
     };
     let mut result = stream

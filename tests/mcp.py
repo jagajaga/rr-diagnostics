@@ -1141,7 +1141,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer.settimeout(3)
         expected = {"board": b"U", "current": b"C", "survey": b"S", "identify": b"V", "vin29": b"O",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "freeze29": b"Z", "telemetry": b"P", "telemetry29": b"X",
-                    "calibration": b"K", "obd29": b"E", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
+                    "calibration": b"K", "obd29": b"E", "readiness29": b"q", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
         if action == "board":
@@ -1224,6 +1224,89 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             release_board()
     print("MCP raw exchange timing, readback, timeline approval, revocation and report cap passed")
     # Exchanges end
+
+    # Readiness29 start
+    readiness_path = Path("tests/fixtures/readiness29.log")
+    readiness_bytes = readiness_path.read_bytes()
+    shifted_support = readiness_bytes.replace(b"064140800C0000", b"064140800C0001", 1)
+    assert shifted_support != readiness_bytes
+
+    def check_readiness(report):
+        assert report["scan_outcome"]["operation"] == "readiness29"
+        assert not report["fault_count"] and not report["obd_last_reported_counts"]
+        assert not report["profile_candidates"] and not report["obd_telemetry"]
+        assert {"obd29", "telemetry29", "fault29"}.isdisjoint(report)
+        evidence = report["readiness29"]
+        assert evidence["limits"] and any("freeze frame" in line for line in report["next_checks"])
+        assert len(evidence["sources"]) == 2
+        rows = {r["source"]: r for r in evidence["sources"]}
+        first, second = rows["hs0 18DAF110"], rows["hs0 18DAF118"]
+        assert first["family"] == "Compression" and first["mil"] is True and first["dtc_count"] == 2
+        assert first["warm_ups"] == 4 and first["distance_km"] == 123
+        assert first["mil_minutes"] == 7 and first["clear_minutes"] == 240
+        assert first["this_cycle"] and isinstance(first["notes"], list)
+        for label in ["Boost pressure", "Particulate filter"]:
+            assert any(label in line for line in first["since_clear"])
+        assert second["family"] == "Spark" and second["mil"] is False and second["dtc_count"] == 0
+        assert all(second[k] is None for k in ["warm_ups", "distance_km", "mil_minutes", "clear_minutes"])
+        assert not second["this_cycle"]
+        return evidence
+
+    with subprocess.Popen([helper, "--capture", str(readiness_path)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        initialize_board()
+        rejected("request_session", action="readiness29")
+        saved_readiness = check_readiness(json.loads(call("diagnose_session")))
+        assert check_readiness(json.loads(call("analyze_capture", log=readiness_bytes.decode()))) == saved_readiness
+        assert "readiness29" not in json.loads(call("analyze_capture", log=shifted_support.decode()))
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "readiness29" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+        for extra in [dict(pid=1), dict(address=0x18DB33F1), dict(serial=True),
+                      dict(confirmed=True), dict(command="01 01"), dict(path=str(readiness_path))]:
+            rejected("request_session", action="readiness29", **extra)
+        wait_board("idle")
+        with ask_board("readiness29") as peer:
+            rejected("request_session", action="obd29")
+            assert "No operator-selected log" in call("diagnose_session")
+        wait_board("closed")
+        for action, flags in [("readiness29", 2), ("readiness29", 0), ("current", 2)]:
+            with ask_board(action) as peer:
+                reply_board(peer, readiness_bytes, flags)
+                state = wait_board("ready", capture=True)
+                assert state["action"] == action and state["synthetic"] == bool(flags & 2)
+                result = json.loads(call("diagnose_session"))
+                assert result["app_session"] == state and not result["raw_can"]
+                assert check_readiness(result) == saved_readiness
+                rejected("request_session", action="fault29")
+                release_board()
+                assert peer.recv(1) == b""
+                assert "No operator-selected log" in call("diagnose_session")
+        for flags, body in [
+            (0, shifted_support), (1, readiness_bytes), (3, readiness_bytes), (4, readiness_bytes), (0, b"\xff"),
+            (0, Path("tests/fixtures/obd29.log").read_bytes()),
+            (2, Path("tests/fixtures/telemetry29.log").read_bytes()),
+            (0, Path("tests/fixtures/fault29.log").read_bytes()),
+            (0, readiness_bytes.replace(b"readiness29", b"obd29")), (0, readiness_bytes.replace(b"hs0", b"ms0")),
+            (0, readiness_bytes.replace(b'"incomplete":false', b'"incomplete":true')),
+            (2, readiness_bytes.replace(b'"cleanup_uncertain":false', b'"cleanup_uncertain":true')),
+            (0, readiness_bytes.replace(b"18DAF110", b"18DAF118", 1)), (2, readiness_bytes[:-1]),
+        ]:
+            with ask_board("readiness29") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        with ask_board("readiness29") as peer:
+            peer.sendall(bytes([0]) + (16385).to_bytes(4, "big"))
+            wait_board("closed")
+        for action in ["obd29", "telemetry29", "fault29", "vin29", "survey"]:
+            with ask_board(action) as peer:
+                reply_board(peer, readiness_bytes, 2)
+                wait_board("closed")
+        release_board()
+    print("MCP 29-bit readiness, lamp and counts by source, authorization and release passed")
+    # Readiness29 end
 
     # Vin29 start
     vin29_path = Path("tests/fixtures/vin29.log")
@@ -2366,7 +2449,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         rejected("collect_usb", wait_seconds=91)
         rejected("request_session", action="board")
         wait_board("idle")
-        for action in ["current", "survey", "identify", "vin29", "inspection", "address", "media", "freeze", "freeze29", "calibration", "obd29", "fault29", "cal29",
+        for action in ["current", "survey", "identify", "vin29", "inspection", "address", "media", "freeze", "freeze29", "calibration", "obd29", "readiness29", "fault29", "cal29",
                        "telemetry", "telemetry29", "timeline", "heater", "parking", "body"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)

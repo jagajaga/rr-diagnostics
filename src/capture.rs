@@ -37,6 +37,8 @@ mod address;
 pub use address::{AddressResult, address_log};
 mod extended;
 pub use extended::ExtendedRecord;
+pub(crate) mod readiness;
+pub use readiness::ReadinessSource;
 pub(crate) mod calibration;
 mod obd;
 mod telemetry;
@@ -62,6 +64,7 @@ pub struct VinSearchEvidence {
 pub struct Analysis {
     pub clock_inputs: Vec<ClockInput>,
     pub clock_input_count: u32,
+    pub readiness: Vec<ReadinessSource>,
     pub calibrations: Vec<CalibrationSource>,
     pub telemetry_sources: Vec<TelemetrySource>,
     pub configuration_broadcasts: Vec<ConfigurationBroadcast>,
@@ -248,6 +251,13 @@ fn decode(
             base + 1,
             base + 32
         )),
+        [0x41, pid @ (0x01 | 0x41), _, _, _, _]
+        | [0x41, pid @ 0x30, _]
+        | [0x41, pid @ (0x31 | 0x4d | 0x4e), _, _]
+            if !source.starts_with("K-line ") =>
+        {
+            Some(format!("OBD readiness · PID {pid:02X}"))
+        }
         [0x41, 0x1c, category] => {
             let name = match category {
                 6 => "EOBD",
@@ -562,6 +572,7 @@ impl ScanOutcome {
                 | "identify"
                 | "uds"
                 | "obd"
+                | "readiness29"
                 | "obd29"
                 | "telemetry29"
                 | "fault29"
@@ -588,7 +599,7 @@ impl ScanOutcome {
                 || uds
                 || matches!(
                     self.operation.as_str(),
-                    "fault29" | "cal29" | "vin29" | "freeze29" | "telemetry29"
+                    "fault29" | "readiness29" | "cal29" | "vin29" | "freeze29" | "telemetry29"
                 ))
                 && (self.missing_primary != 0 || self.missing_secondary != 0))
         {
@@ -1074,6 +1085,18 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         obd::summarize(&mut out);
         telemetry::summarize(&log, &mut out);
         calibration::summarize(&log, &mut out);
+        if out
+            .scan_outcome
+            .as_ref()
+            .is_some_and(|s| s.operation == "readiness29")
+        {
+            if let Some(rows) = crate::wire::obd29::readiness_sources(&log) {
+                out.readiness = rows;
+            } else {
+                out.events
+                    .push("Readiness withheld · incomplete or inconsistent scan".into());
+            }
+        }
         address::summarize(&log, &mut out);
         out.uds_sources = uds::summarize(&out);
         archive::summarize(&mut out);

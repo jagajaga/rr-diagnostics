@@ -12,6 +12,11 @@ import SwiftUI
       try testArchives()
       if CommandLine.arguments.contains("--archives") { return }
     }
+    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--readiness29") {
+      try testReadiness29()
+      try testRelay(readiness29Only: true)
+      if CommandLine.arguments.contains("--readiness29") { return }
+    }
     if CommandLine.arguments.contains("--vin29") {
       try testRelay(vin29Only: true)
       return
@@ -496,7 +501,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, vin29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, obd29: false, readiness29: false, fault29: false, cal29: false, vin29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =
@@ -1567,4 +1572,51 @@ import SwiftUI
     print("Software · exact private package lookup passed")
   }
   print("Ride height · offsets, boundary, year reset and report passed")
+}
+
+@MainActor private func testReadiness29() throws {
+  let s = Session(loadLibrary: false)
+  let action = AdapterAction.readiness29
+  precondition(action.usesCAN && action.usesSurveyControl && action.readsObd && action.replacesSession)
+  precondition(!action.selectable && !action.identifiesVehicle && !action.recordsObd)
+  for route in CanRoute.allCases {
+    precondition(action.operation(route) == "readiness29")
+    for serial in [false, true] {
+      s.transportSerial = serial
+      let review = s.adapterReview(action, route: route)
+      precondition(review.serial == serial && review.warning.contains(serial ? "USB serial" : "Direct USB"))
+      for term in ["18DB33F1", "18DAF1xx", "29-bit", "500 kbit/s", "pins 6 and 14", "Isolated",
+        "12 Mode 01", "00, 20 and 40", "01, 30, 31, 41, 4D and 4E", "No VIN query, clearing or writes"] {
+        precondition(review.warning.contains(term), term)
+      }
+      precondition(!review.warning.contains("7DF") && !review.warning.contains("pins 3 and 11"))
+    }
+  }
+
+  let log = try Session.captureText(URL(fileURLWithPath: "tests/fixtures/readiness29.log"))
+  let a = inspectLog(log: log, raw: false)
+  s.adopt(a, rawMode: false, synthetic: true, sourceText: log)
+  precondition(a.isReadinessRead && a.readiness.count == 2 && s.mode01Read == nil && !s.canShare)
+  precondition(a.faults.isEmpty && a.vins.isEmpty && !a.isCalibrationRead)
+  let report = s.diagnosticReport
+  for line in [
+    "hs0 18DAF110 · Compression layout · MIL on · DTC count 2",
+    "hs0 18DAF118 · Spark layout · MIL off · DTC count 0",
+    "Since clear · 4 warm-ups · 123 km · 240 min",
+    "Run time with MIL on · 7 min", "Since clear · Boost pressure · complete",
+    "Since clear · Particulate filter · incomplete", "This drive cycle · Boost pressure · enabled · incomplete",
+    "This drive cycle · Particulate filter · disabled · incomplete", ReadinessSource.scope
+  ] {
+    precondition(report.contains(line) && a.readinessLines.contains(line), line)
+  }
+  precondition(!report.contains("Fault records 0") && !report.contains(ReadinessSource.incomplete))
+  let second = a.readiness.first { $0.source == "hs0 18DAF118" }!
+  precondition(second.counters.isEmpty && second.thisCycle.isEmpty)
+
+  let partial = log.split(separator: "\n").dropLast().joined(separator: "\n") + "\n"
+  s.adopt(inspectLog(log: partial, raw: false), rawMode: false, synthetic: true, sourceText: partial)
+  precondition(s.capture?.readiness.isEmpty == true && !readiness29Log(log: partial))
+  precondition(s.diagnosticReport.contains(ReadinessSource.incomplete))
+  precondition(!s.diagnosticReport.contains("MIL on") && !s.diagnosticReport.contains("warm-ups"))
+  print("Readiness · approval, per-source monitors, counters and incomplete report checks passed")
 }

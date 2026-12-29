@@ -346,6 +346,15 @@ pub fn freeze29_capture(
 }
 
 #[uniffi::export]
+pub fn readiness29_capture(
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    guarded_emissions(serial, confirmed, control, Mode::Readiness29)
+}
+
+#[uniffi::export]
 pub fn vin29_capture(
     serial: bool,
     confirmed: bool,
