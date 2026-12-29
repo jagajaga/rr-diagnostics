@@ -63,6 +63,7 @@ struct Desk: View {
   @State var route = CanRoute.hs29
   var initialClient = Client.codex
   var initialUSB = false
+  var archivePreview: RecordArchive?
   @State private var filter = ""
   @State private var device = ""
   var body: some View {
@@ -126,6 +127,7 @@ struct Desk: View {
           case .signals: TelemetryView(s: s)
           case .faults: FaultsView(s: s)
           case .reader: reader
+          case .archives: ArchivesView(s: s, preview: archivePreview)
           case .explore: Explorer(s: s)
           case .library: library
           case .configuration: ConfigurationView(s: s)
@@ -171,7 +173,7 @@ struct Desk: View {
       }.accessibilityLabel("Vehicle profile").disabled(s.adapterActive)
         .padding(.bottom, 17)
       ForEach(
-        [Page.systems, .faults, .signals, .explore, .configuration, .library, .reader, .adapter, .assistant],
+        [Page.systems, .faults, .signals, .explore, .configuration, .library, .reader, .archives, .adapter, .assistant],
         id: \.self
       ) { p in
         if p == .reader {

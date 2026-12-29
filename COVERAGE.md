@@ -46,6 +46,7 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 | Exterior lighting | Published references below | Circuit-specific diagnosis, verified LED options and configuration |
 | HVAC, seats, steering, restraints, immobilizer, instrument cluster, TPMS, differential and other options | Generic log analysis if supported records exist | Module-specific support, DS2, MOST and other legacy protocols |
 | Service references | [573 SDD rules](TECHNICAL.md#service-references) for 212 entries with engine checks and 1,539 links verified against the installer XML. Search available in the app and MCP. | Fitted equipment, session conditions, procedure steps, safety checks and execution |
+| [Local archives](docs/archives.md) | Encrypted log and summary copies, full VIN pairing and file extraction tested on synthetic inputs | Actual CCF, ECU data, flash backup, calibration rollback and recovery |
 | Configuration | [Exact SDD factory package lookup](docs/factory-packages.md), [read-only SDD summary comparison](docs/configuration.md) tested on a synthetic XML file. [Passive block comparison](docs/configuration.md#compare-raw-recordings) checked on two 2010 recordings. | Real SDD summary validation, CCF and per-module backup, authorization, edit, verification and recovery |
 | AI integration | USB metadata, operator-approved board identity sharing, app snapshots and bench scan requests, model-year evidence, SDD lookups and signal analysis | Physical actions, arbitrary ECU commands, remote vehicle access |
 

@@ -48,6 +48,9 @@ done
 RR_OBD29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CAL29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_VIN29_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+for view in empty current verified; do
+  RR_ARCHIVE="$view" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+done
 RR_CALIBRATION_REQUEST=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_OBD_FREEZE_FIXTURE="$PWD/tests/fixtures/obd-freeze.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY29_FIXTURE="$PWD/tests/fixtures/telemetry29.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package

@@ -376,6 +376,7 @@ struct USBRecording {
 
 enum Page: String, CaseIterable {
   case reader = "Session"
+  case archives = "Archives"
   case explore = "Signal explorer"
   case library = "Code index"
   case adapter = "USB devices"
@@ -394,6 +395,7 @@ enum Page: String, CaseIterable {
 
     case .explore: return "chart.xyaxis.line"
     case .reader: return "doc.text.magnifyingglass"
+    case .archives: return "archivebox"
     case .library: return "books.vertical"
     case .assistant: return "point.3.connected.trianglepath.dotted"
     case .adapter: return "cable.connector"
@@ -613,6 +615,7 @@ struct TimelineShare: Identifiable {
   @Published private(set) var requestedCapture: UUID?
   @Published private(set) var sharedBoardSummary: String?
   private var originalLog: String?
+  var archiveLog: String? { example ? nil : originalLog }
   var mode01Read: AdapterAction? {
     guard !raw, let operation = capture?.scanOutcome?.operation,
       let action = AdapterAction(rawValue: operation), action == .obd29 || action == .telemetry29

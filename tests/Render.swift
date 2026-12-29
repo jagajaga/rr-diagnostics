@@ -3,6 +3,11 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--archives") {
+      try testRecordFiles()
+      try testArchives()
+      if CommandLine.arguments.contains("--archives") { return }
+    }
     if CommandLine.arguments.contains("--vin29") {
       try testRelay(vin29Only: true)
       return
@@ -343,14 +348,14 @@ import SwiftUI
     let standardPages: [Page] = [
       .reader, .explore, .library, .adapter, .assistant, .systems, .faults, .signals,
     ]
-    precondition(Set(standardPages + [.configuration]) == Set(Page.allCases))
+    precondition(Set(standardPages + [.configuration, .archives]) == Set(Page.allCases))
     for w in [960, 1380] {
       for (idx, p)
         in (standardPages + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
           .adapter, .reader, .adapter, .assistant, .systems, .faults, .signals, .adapter, .adapter,
           .systems, .adapter, .adapter, .reader, .signals, .configuration, .configuration, .faults,
-          .reader, .systems, .systems,
+          .reader, .systems, .systems, .archives,
         ])
         .enumerated()
       {

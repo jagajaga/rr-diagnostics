@@ -1,5 +1,7 @@
 //! Offline SDD session summaries. See docs/configuration.md for the two
 //! stylesheet paths that define these fields. Never load or execute stylesheets.
+mod baseline;
+pub use baseline::*;
 mod comparison;
 pub use comparison::*;
 
@@ -96,11 +98,19 @@ fn snapshot(path: &str) -> Result<Snapshot> {
     if bytes.len() as u64 != info.len() {
         return Err(READ);
     }
-    // Bind consent to the same bytes we parse, including the original encoding.
-    let fingerprint: String = Sha256::digest(&bytes)
+    snapshot_bytes(bytes)
+}
+
+fn fingerprint(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect()
+}
+
+fn snapshot_bytes(bytes: Vec<u8>) -> Result<Snapshot> {
+    // Bind consent to the same bytes we parse, including the original encoding.
+    let fingerprint = fingerprint(&bytes);
     let xml = match bytes.get(..2) {
         Some([0xff, 0xfe] | [0xfe, 0xff]) => {
             if bytes.len() % 2 != 0 {

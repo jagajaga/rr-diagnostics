@@ -703,6 +703,26 @@ import SwiftUI
         print("Suspension · offline synthetic height comparison")
       }
     }
+    var archivePreview: RecordArchive?
+    if let view = ProcessInfo.processInfo.environment["RR_ARCHIVE"] {
+      session.page = .archives
+      if view != "empty" {
+        let xml = URL(fileURLWithPath: "tests/fixtures/ccf.xml")
+        let log = try Session.captureText(URL(fileURLWithPath: "tests/fixtures/vin29.log"))
+        session.configuration = ConfigurationReview(report: readConfiguration(path: xml.path), url: xml)
+        session.adopt(analyze(log: log), rawMode: false,
+          url: URL(fileURLWithPath: "Synthetic VIN recording.log"), sourceText: log)
+        let selection = try ArchiveInput(session, summary: true, recording: true)
+        let value = try selection.prepare()
+        let password = UUID().uuidString
+        let encoded = try value.seal(password: password, repeated: password)
+        let opened = try RecordArchive.open(encoded, password: password)
+        guard opened.summary == value.summary, opened.recording == value.recording,
+          opened.review.vehicle == "SALLMAM738A••••••", !session.canShare else { exit(1) }
+        if view == "verified" { archivePreview = opened }
+      }
+      print("Archive · synthetic package check passed")
+    }
     for width in [960, 1380] {
       let host = NSHostingView(
         rootView: ZStack {
@@ -711,7 +731,7 @@ import SwiftUI
             action: AdapterAction(rawValue: ProcessInfo.processInfo.environment["RR_OPERATION"] ?? "")
               ?? .bench,
             initialClient: ProcessInfo.processInfo.environment["RR_CODEX_VIEW"] == "1" ? .codex : .persist,
-            initialUSB: true)
+            initialUSB: true, archivePreview: archivePreview)
           if let eventPreview {
             Color.black.opacity(0.45)
             EventReviewSheet(s: session, form: eventPreview).clipShape(RoundedRectangle(cornerRadius: 12))

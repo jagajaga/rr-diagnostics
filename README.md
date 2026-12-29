@@ -14,6 +14,10 @@ The [2008 TDV8 network report](reports/2008%20TDV8%20network%20diagnostics.md) c
 
 On Apple Silicon with macOS 14 or newer, expand RRDiagnostics-arm64.zip and drag RRDiagnostics.app into Applications. This build has an ad hoc signature and no Apple notarization. Gatekeeper may block downloaded copies. Building from reviewed source is an option. No background service, kernel extension or Windows runtime is needed.
 
+## Keep a private copy before changes
+
+Open **Archives** to [save an encrypted copy](docs/archives.md) of the open recording, the original SDD summary XML or both. Pairing checks the full VIN. Unlock the archive to verify it and extract the original files into a new folder. The app cannot restore a vehicle from these files.
+
 ## Add the local JLR library
 
 In **Code index**, choose **Import installer** and select your authorized copy of [SDD_169.00.001_FULL.exe](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe) from [JLR](https://topix.jaguar.jlrext.com/topix/ui/mylinks). The app checks the full file hash without launching the installer. It saves a private English index at `~/Library/Application Support/RRDiagnostics/SDD169.json`. To remove it, turn off library sharing in connected clients, quit the app and clients, and delete that file.
