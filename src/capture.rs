@@ -563,6 +563,7 @@ impl ScanOutcome {
                 | "fault29"
                 | "freeze29"
                 | "cal29"
+                | "vin29"
                 | "freeze"
                 | "calibration"
                 | "scan"
@@ -583,7 +584,7 @@ impl ScanOutcome {
                 || uds
                 || matches!(
                     self.operation.as_str(),
-                    "fault29" | "cal29" | "freeze29" | "telemetry29"
+                    "fault29" | "cal29" | "vin29" | "freeze29" | "telemetry29"
                 ))
                 && (self.missing_primary != 0 || self.missing_secondary != 0))
         {
@@ -1025,6 +1026,14 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     out.responders = sources.into_iter().collect();
     if !raw {
         if out
+            .scan_outcome
+            .as_ref()
+            .is_some_and(|s| s.operation == "vin29")
+        {
+            let evidence = crate::wire::cal29::vin_evidence(&log, &out);
+            out.events.push(evidence.reason.clone());
+            out.vin_search = Some(evidence);
+        } else if out
             .scan_outcome
             .as_ref()
             .is_some_and(|s| s.operation == "identify")

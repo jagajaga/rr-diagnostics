@@ -587,19 +587,21 @@ struct Desk: View {
         } else if action == .pin8 {
           Text("An acknowledgement cannot verify the wiring, parity or I-bus access.")
             .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
-        } else if action == .identify {
+        } else if action.identifiesVehicle {
           HStack {
             Text("No year or engine selection needed").font(.headline)
             Spacer()
             if s.activeSurvey != nil && s.surveyAction == action {
-              Text("\(s.surveyStep) of \(vinSearchRoutes().count)").monospacedDigit()
+              Text("\(s.surveyStep) of \(action == .vin29 ? 4 : vinSearchRoutes().count)").monospacedDigit()
               Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }
                 .disabled(s.stopping)
             } else {
-              Text("11-bit → 29-bit").tagText()
+              Text(action == .vin29 ? "HS · 29-bit" : "11-bit → 29-bit").tagText()
             }
           }
-          Text("Isolated bench only · HS on 6/14 and MS on 3/11 · Logs can contain the VIN.")
+          Text(action == .vin29
+            ? "Isolated bench only · HS on 6/14 · 500 kbit/s · Compare the VIN to the vehicle."
+            : "Isolated bench only · HS on 6/14 and MS on 3/11 · Logs can contain the VIN.")
             .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
         } else if action.scansModules {
           if targets.isEmpty {
@@ -638,7 +640,7 @@ struct Desk: View {
         if s.activeDS2 != nil {
           Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopDS2() }.disabled(
             s.stopping)
-        } else if s.activeSurvey != nil && (s.surveyAction != action || action.readsObd) {
+        } else if s.activeSurvey != nil && (s.surveyAction != action || (action.readsObd && !action.identifiesVehicle)) {
           HStack {
             Text(s.surveyAction.label)
             Spacer()

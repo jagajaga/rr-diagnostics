@@ -203,7 +203,7 @@ struct ConnectionApproval: Identifiable {
     case .address: return "Address scan"
     case .inspection: return "Detailed scan"
     case .media: return "Media scan"
-    case .freeze, .calibration, .obd29, .fault29, .cal29, .freeze29, .monitor, .telemetry29, .heater, .parking, .body: return scan.label
+    case .freeze, .calibration, .vin29, .obd29, .fault29, .cal29, .freeze29, .monitor, .telemetry29, .heater, .parking, .body: return scan.label
     default: return "Start test scan"
     }
   }
@@ -446,6 +446,10 @@ private struct AppRequests: View {
         } else if r.timeline {
           TimelineRequest(s: s, id: r.id).id(r.id)
         } else if s.canShare {
+          if s.capture?.vinSearch != nil {
+            Text("Sharing includes the full VIN. Compare it with the vehicle first.")
+              .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          }
           if !r.moduleRead.isEmpty {
             Text((r.moduleRead == "parts" ? "Part numbers" : "Faults and snapshots") + " · "
               + (s.capture?.packets.first?.source ?? "") + " · Includes VIN")
@@ -465,7 +469,9 @@ private struct AppRequests: View {
                 id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
                 serial: serial,
                 detail: "Share the full log for " + s.fileName
-                  + " with this local client? It may contain VINs and private data. Your client may send results to a provider. Compare the code before approving."
+                  + " with this local client? "
+                  + (s.capture?.vinSearch != nil ? "This shares the full VIN. " : "It may contain VINs and private data. ")
+                  + "Your client may send results to a provider. Compare the code before approving."
               )
             }.disabled(s.busy)
           }
@@ -511,7 +517,9 @@ private struct AppRequests: View {
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
-            if r.freeze29 {
+            if r.vin29 {
+              Text("Reading 29-bit OBD VIN · \(s.surveyStep) of 4")
+            } else if r.freeze29 {
               Text("Reading 29-bit freeze frame 00…")
             } else if r.cal29 {
               Text("Reading 29-bit calibration IDs…")
@@ -538,7 +546,7 @@ private struct AppRequests: View {
         } else if let action = r.scanAction {
           let ds2Review = s.serialReview(action)
           HStack {
-            Text(r.vinSearch ? "VIN only · HS and MS" : s.title)
+            Text(r.vin29 ? "VIN only · HS 29-bit" : r.vinSearch ? "VIN only · HS and MS" : s.title)
             Picker("Transport", selection: transport) {
               Text("Direct USB").tag(false)
               Text("USB serial").tag(true)
@@ -553,7 +561,7 @@ private struct AppRequests: View {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: action, profile: s.title,
                 serial: serial,
-                detail: (r.vinSearch ? "" : s.title + " · ")
+                detail: (action.identifiesVehicle ? "" : s.title + " · ")
                   + action.warning(.hs29, serial: serial, year: s.profile.year))
             }.disabled(s.busy || (action.usesDS2 && ds2Review == nil))
           }

@@ -1,5 +1,6 @@
 //! Mode 09 over raw 29-bit HS-CAN. The source set comes from 09 00.
-//! Only the advertised 04 and 06 bits influence the read plan.
+//! The approved operation chooses either the software inventory or the
+//! independent VIN read. An advertised bit cannot switch between them.
 use super::{
     monitor::supports,
     obd29::{RESPONSE, row},
@@ -11,11 +12,21 @@ use crate::{
 use std::collections::BTreeMap;
 
 const LIMIT: usize = 32768;
+const VIN_LIMIT: usize = 4096;
+
+#[derive(Default, Copy, Clone, PartialEq)]
+enum Purpose {
+    #[default]
+    Software,
+    Identity,
+}
 
 #[derive(Default, Copy, Clone, PartialEq)]
 enum Phase {
     #[default]
     Open,
+    Vin,
+    ConfirmVin,
     Ids,
     Numbers,
     Repeat,
@@ -26,6 +37,8 @@ enum Phase {
 #[derive(Default)]
 pub(super) struct Inventory {
     phase: Phase,
+    purpose: Purpose,
+    identity: Option<(u8, String)>,
     sources: BTreeMap<u8, CalibrationSource>,
     // Each address has its own sequence and pending deadlines. Slot zero is
     // local to one Round and has no implied association with an 11-bit ID.
@@ -35,9 +48,17 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    pub(super) fn vin() -> Self {
+        Self {
+            purpose: Purpose::Identity,
+            ..Self::default()
+        }
+    }
+
     fn info(&self) -> Option<u8> {
         match self.phase {
             Phase::Open | Phase::Close => Some(0),
+            Phase::Vin | Phase::ConfirmVin => Some(2),
             Phase::Ids | Phase::Repeat => Some(4),
             Phase::Numbers => Some(6),
             Phase::Done => None,
@@ -116,6 +137,12 @@ impl Inventory {
                         },
                     );
                 }
+                (Phase::Vin, Value::Vin(vin)) => self.identity = Some((src, vin)),
+                (Phase::ConfirmVin, Value::Vin(vin)) => {
+                    if self.identity.as_ref() != Some(&(src, vin)) {
+                        return Err("Mode 09 VIN changed between requests".into());
+                    }
+                }
                 (Phase::Ids, Value::Identifiers(ids)) => {
                     self.sources.get_mut(&src).unwrap().identifiers = ids
                 }
@@ -135,6 +162,16 @@ impl Inventory {
         }
         self.start = None;
         self.phase = match self.phase {
+            Phase::Open if self.purpose == Purpose::Identity => {
+                // Be conservative on a functional bus. An ambiguous set of
+                // providers cannot supply a unique vehicle identity.
+                if self.count(2) != 1 {
+                    return Err("Expected exactly one address advertising Mode 09 VIN".into());
+                }
+                Phase::Vin
+            }
+            Phase::Vin => Phase::ConfirmVin,
+            Phase::ConfirmVin => Phase::Close,
             Phase::Open if self.count(4) > 0 => Phase::Ids,
             Phase::Open | Phase::Ids if self.count(6) > 0 => Phase::Numbers,
             Phase::Open => return Err("No calibration information advertised".into()),
@@ -148,6 +185,11 @@ impl Inventory {
     }
 
     pub(super) fn summary(&self) -> String {
+        if let Some((src, _)) = self.identity.as_ref() {
+            return format!(
+                "18DAF1{src:02X} · repeated Mode 09 VIN and support masks agree. Compare the VIN to the vehicle. No fault requests."
+            );
+        }
         format!(
             "{} Mode 09 responder(s) · support masks rechecked. Software authenticity unverified.",
             self.sources.len()
@@ -155,19 +197,26 @@ impl Inventory {
     }
 }
 
-pub(crate) fn verify(log: &str) -> Option<Vec<CalibrationSource>> {
-    if log.len() > LIMIT {
+fn replay(log: &str, purpose: Purpose) -> Option<Inventory> {
+    let (operation, limit) = match purpose {
+        Purpose::Software => ("cal29", LIMIT),
+        Purpose::Identity => ("vin29", VIN_LIMIT),
+    };
+    if log.len() > limit {
         return None;
     }
     let (header, raw) = log.strip_suffix('\n')?.split_once('\n')?;
     let clean = crate::ScanOutcome {
-        operation: "cal29".into(),
+        operation: operation.into(),
         ..Default::default()
     };
     if header.strip_prefix("# rr-scan-v1 ")? != serde_json::to_string(&clean).ok()? {
         return None;
     }
-    let mut s = Inventory::default();
+    let mut s = Inventory {
+        purpose,
+        ..Default::default()
+    };
     for line in raw.split('\n') {
         let r = row(line)?;
         if s.phase == Phase::Open && !r.frame.starts_with(&[6, 0x49, 0]) || s.complete() {
@@ -179,7 +228,51 @@ pub(crate) fn verify(log: &str) -> Option<Vec<CalibrationSource>> {
         return None;
     }
     s.finish().ok()?;
-    Some(s.sources.into_values().collect())
+    Some(s)
+}
+
+pub(crate) fn verify(log: &str) -> Option<Vec<CalibrationSource>> {
+    Some(
+        replay(log, Purpose::Software)?
+            .sources
+            .into_values()
+            .collect(),
+    )
+}
+
+pub(crate) fn vin_evidence(log: &str, a: &crate::Analysis) -> crate::VinSearchEvidence {
+    let confirmed = replay(log, Purpose::Identity)
+        .and_then(|state| state.identity)
+        .filter(|(_, vin)| {
+            !a.truncated
+                && a.damaged == 0
+                && a.skipped == 0
+                && a.sequence_gaps == 0
+                && a.vins.as_slice() == std::slice::from_ref(vin)
+        })
+        .and_then(|(src, vin)| crate::identify(vin).map(|p| (src, p)));
+    match confirmed {
+        Some((src, profile)) => crate::VinSearchEvidence {
+            source: Some(format!("hs0 18DAF1{src:02X}")),
+            step: None,
+            reason: format!(
+                "29-bit OBD · 18DAF1{src:02X} · {} {} candidate · VIN matched twice. Verify on vehicle.",
+                profile.year, profile.engine
+            ),
+            profile: Some(profile),
+        },
+        None => crate::VinSearchEvidence {
+            profile: None,
+            source: None,
+            step: None,
+            reason: "No automatic profile · incomplete or inconsistent 29-bit OBD VIN read".into(),
+        },
+    }
+}
+
+#[uniffi::export]
+pub fn vin29_log(log: String) -> bool {
+    replay(&log, Purpose::Identity).is_some_and(|s| s.identity.is_some())
 }
 
 #[uniffi::export]

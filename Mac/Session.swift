@@ -25,7 +25,7 @@ enum MonitorMode: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, obd29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
+  case bench, board, pin8, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -38,6 +38,7 @@ enum AdapterAction: String, CaseIterable {
     case .listen: return "Record CAN traffic"
     case .uds: return "Discover UDS responders"
     case .identify: return "Identify vehicle by VIN"
+    case .vin29: return "Read 29-bit OBD VIN"
     case .survey: return "Scan both CAN buses"
     case .address: return "Scan faults by address"
     case .inspection: return "Detailed two-bus scan"
@@ -68,7 +69,8 @@ enum AdapterAction: String, CaseIterable {
       : "Two-bus scan available for 2007–12 only."
   }
   var recordsObd: Bool { self == .monitor || self == .telemetry29 }
-  var usesExtendedObd: Bool { self == .telemetry29 || self == .obd29 || self == .fault29 || self == .cal29 || self == .freeze29 }
+  var identifiesVehicle: Bool { self == .identify || self == .vin29 }
+  var usesExtendedObd: Bool { self == .vin29 || self == .telemetry29 || self == .obd29 || self == .fault29 || self == .cal29 || self == .freeze29 }
   var readsObd: Bool { self == .freeze || self == .calibration || (usesExtendedObd && !recordsObd) }
   var usesSurveyControl: Bool { self == .identify || readsObd || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
@@ -115,6 +117,8 @@ enum AdapterAction: String, CaseIterable {
     case .listen:
       return
         "Request listen-only mode for four seconds. No diagnostic requests. Electrical silence is unverified."
+    case .vin29:
+      return "Send 09 00 to 18DB33F1. If just one 18DAF1xx source offers a VIN, read 09 02 twice and recheck 09 00. Up to two physical flow controls on 18DAxxF1. Matching replies can select an L322 profile. The log includes the full VIN. No fault queries or writes."
     case .identify:
       return
         "Search both CAN buses for a VIN (22 F1 90) with ISO-TP flow control. Stop at the first VIN and select the profile on a clean L322 match. No fault queries."
@@ -225,13 +229,14 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || telemetry29 || address || calibration || obd29 || fault29 || cal29 || freeze29 || !ds2.isEmpty }
+  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || telemetry29 || address || calibration || obd29 || fault29 || cal29 || vin29 || freeze29 || !ds2.isEmpty }
   var scanAction: AdapterAction? {
     if !ds2.isEmpty {
       guard let action = AdapterAction(rawValue: ds2), action.usesDS2 else { return nil }
       return action
     }
     if vinSearch { return .identify }
+    if vin29 { return .vin29 }
     if address { return .address }
     if survey { return .survey }
     if inspection { return .inspection }
@@ -963,6 +968,7 @@ struct TimelineShare: Identifiable {
     let serial = action != .bench && transportSerial
     let header = action == .timeline
       ? String(timelineSeconds) + " seconds · "
+      : action.identifiesVehicle ? ""
       : action.readsObd || action.recordsObd || action.usesDS2 ? title + " · "
       : action.scansModules ? profile.engine + " · " : ""
     let warning = header + action.warning(route, serial: serial, year: profile.year)
@@ -1021,6 +1027,10 @@ struct TimelineShare: Identifiable {
     runFreeze29: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
       freeze29Capture(serial: serial, confirmed: true, control: control)
+    },
+    runVin29: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
+      serial, control in
+      vin29Capture(serial: serial, confirmed: true, control: control)
     },
     runIdentification: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
@@ -1141,6 +1151,7 @@ struct TimelineShare: Identifiable {
           if action == .fault29 { return responses(runFault29(serial, survey)) }
           if action == .freeze29 { return responses(runFreeze29(serial, survey)) }
           if action == .cal29 { return responses(runCal29(serial, survey)) }
+          if action == .vin29 { return responses(runVin29(serial, survey)) }
           if action == .identify { return responses(runIdentification(serial, survey)) }
           if action == .address { return responses(runAddress(year, engine, serial, survey)) }
           let run = action == .inspection ? runInspection : action == .media ? runMedia : runSurvey
@@ -1176,22 +1187,29 @@ struct TimelineShare: Identifiable {
           savedLog = annotateScan(log: String(frames), note: usb, operation: action.rawValue, year: year)
           result = await Task.detached { [savedLog] in inspectLog(log: savedLog, raw: false) }.value
         }
-        if boundRequest, let requestID, initialRevision != captureRevision {
-          decline(requestID)
+        if initialRevision != captureRevision && (action == .vin29 || (boundRequest && requestID != nil)) {
+          if let requestID { decline(requestID) }
           notice = "The open session changed. The recording was discarded."
           return
         }
-        if let recording {
+        // A 29-bit recording only confirms MAP and MAF after the final scale
+        // and mask checks. Keep the replay result even if the live queue is fuller.
+        if let recording, action != .telemetry29 {
           pendingReadings.append(contentsOf: recording.drain())
           result.samples = pendingReadings
         }
         adopt(result, rawMode: action == .listen, log: savedLog)
         sessionJournal = usb
-        if action == .identify {
+        if action.identifiesVehicle {
           // A log opened from disk must never change the selected profile.
-          if let matched = result.vinSearch?.profile, !stopping,
-            let number = result.vins.first, result.vins.count == 1
+          let validVIN = action != .vin29 || (vin29Log(log: savedLog)
+            && (requestID == nil || (request?.id == requestID && request?.vin29 == true && transportSerial == serial)))
+          if let matched = result.vinSearch?.profile, !stopping, validVIN,
+            result.scanOutcome?.operation == action.rawValue, let number = result.vins.first, result.vins.count == 1
           {
+            // Finish the read before changing the profile. A deliberate profile
+            // change after this result must still revoke the pending share.
+            if action == .vin29 { scanningFor = nil }
             monitorKey = nil
             profile = matched
             vin = number
@@ -1262,6 +1280,13 @@ struct TimelineShare: Identifiable {
               notice = "The recording could not be matched to the approved measurements. It stays on this Mac."
               return
             }
+          } else if action == .vin29 {
+            guard request?.vin29 == true, !stopping, vehicleMatches, serial == transportSerial,
+              result.vins == [vin], vin29Log(log: savedLog)
+            else {
+              decline(requestID)
+              return
+            }
           } else if action.readsObd || obdMonitor {
             refreshRequest()
             let valid: Bool
@@ -1302,7 +1327,7 @@ struct TimelineShare: Identifiable {
           decline(requestID)
           notice = "No new data to share. Review USB devices for details."
         }
-        if action == .identify {
+        if action.identifiesVehicle {
           vin = ""
           notice = "No VIN data. The previous session and selected profile are unchanged. Check USB devices."
           page = .adapter

@@ -448,6 +448,10 @@ extension Session {
       "Packets \(a.packets.count) · Sources \(counts.count)" + (a.bodyMemory == nil ? " · Fault records \(a.faults.count)" : ""),
       "Counts reflect only recorded traffic. Missing replies cannot establish vehicle health or fitted equipment.",
     ]
+    if a.scanOutcome?.operation == "vin29" {
+      lines += ["29-bit OBD VIN · Mode 09", a.vinSearch?.reason ?? "VIN unconfirmed",
+        "Compare the full VIN with the vehicle. This read does not check fault memory."]
+    }
     if let mediaNote { lines.append(mediaNote) }
     if let fault29Coverage { lines += ["", Self.fault29Scope, fault29Coverage] }
     if let summary = a.addressSummary {
@@ -835,7 +839,10 @@ struct SystemsView: View {
             } else if !s.vin.isEmpty {
               Text("Check VIN").foregroundStyle(amber)
             }
-            Button("Find VIN…") { openAdapter(.identify) }.disabled(s.busy)
+            Menu("Find VIN…") {
+              Button("Search both CAN buses…") { openAdapter(.identify) }
+              Button("Read 29-bit OBD VIN…") { openAdapter(.vin29) }
+            }.fixedSize().disabled(s.busy)
           }
           Text(s.profile.network).foregroundStyle(.secondary)
         }.card()

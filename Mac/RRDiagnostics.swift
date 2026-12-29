@@ -101,6 +101,20 @@ import SwiftUI
       session.page = .reader
       print("UDS · packaged two-bus example verified")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_VIN29_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = analyze(log: log)
+      let before = session.profile
+      session.adopt(analysis, rawMode: false, url: URL(fileURLWithPath: path), synthetic: true, sourceText: log)
+      guard analysis.scanOutcome?.operation == "vin29", vin29Log(log: log),
+        analysis.vins == ["SALLMAM738A123456"], analysis.vinSearch?.source == "hs0 18DAF110",
+        analysis.vinSearch?.profile?.year == 2008, analysis.packets.count == 6,
+        session.profile == before, session.vin.isEmpty, !session.canShare,
+        session.diagnosticReport.contains("29-bit OBD VIN · Mode 09")
+      else { exit(1) }
+      session.page = .reader
+      print("29-bit OBD · packaged VIN evidence verified without changing the selected profile")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_SCALE29_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = analyze(log: log)
@@ -231,7 +245,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false,
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, vin29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
@@ -549,6 +563,7 @@ import SwiftUI
     let moduleRead = ProcessInfo.processInfo.environment["RR_MODULE_REQUEST"] ?? ""
     let ds2 = ProcessInfo.processInfo.environment["RR_DS2_REQUEST"] ?? ""
     let freeze29 = ProcessInfo.processInfo.environment["RR_FREEZE29_REQUEST"] == "1"
+    let vin29 = ProcessInfo.processInfo.environment["RR_VIN29_REQUEST"] == "1"
     let cal29 = ProcessInfo.processInfo.environment["RR_CAL29_REQUEST"] == "1"
     let fault29 = ProcessInfo.processInfo.environment["RR_FAULT29_REQUEST"] == "1"
     let obd29 = ProcessInfo.processInfo.environment["RR_OBD29_REQUEST"] == "1"
@@ -562,7 +577,7 @@ import SwiftUI
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if !moduleRead.isEmpty || !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || obd29 || fault29 || cal29 || freeze29 || telemetry || telemetry29 || timeline || timelineIdle {
+    if !moduleRead.isEmpty || !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || obd29 || fault29 || cal29 || vin29 || freeze29 || telemetry || telemetry29 || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -571,8 +586,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: moduleRead.isEmpty && ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !fault29 && !cal29 && !freeze29 && !telemetry && !telemetry29 && !timeline, vinSearch: search,
-        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, obd29: obd29, fault29: fault29, cal29: cal29, freeze29: freeze29, ds2: ds2, moduleRead: moduleRead, telemetry: telemetry, telemetry29: telemetry29, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: moduleRead.isEmpty && ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !fault29 && !cal29 && !vin29 && !freeze29 && !telemetry && !telemetry29 && !timeline, vinSearch: search,
+        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, obd29: obd29, fault29: fault29, cal29: cal29, vin29: vin29, freeze29: freeze29, ds2: ds2, moduleRead: moduleRead, telemetry: telemetry, telemetry29: telemetry29, timeline: timeline, measurement: nil, shared: false)
       if !moduleRead.isEmpty {
         guard let file = ProcessInfo.processInfo.environment["RR_MODULE_REFERENCE"] else { exit(1) }
         let path = URL(fileURLWithPath: file)
@@ -612,6 +627,7 @@ import SwiftUI
       guard !session.canShare, !session.adapterActive, !session.busy else { exit(1) }
       if address, session.request?.scanAction != .address { exit(1) }
       if freeze29, session.request?.scanAction != .freeze29 { exit(1) }
+      if vin29, session.request?.scanAction != .vin29 { exit(1) }
       if cal29, session.request?.scanAction != .cal29 { exit(1) }
       if fault29, session.request?.scanAction != .fault29 { exit(1) }
       if obd29, session.request?.scanAction != .obd29 { exit(1) }
@@ -624,6 +640,7 @@ import SwiftUI
                    : telemetry29 ? "OBD · pending 29-bit recording without a capture grant"
                    : telemetry ? "OBD · pending telemetry request without a capture grant"
                    : freeze29 ? "OBD · pending 29-bit freeze frame request without a capture grant"
+                   : vin29 ? "OBD · pending 29-bit VIN request without a capture grant"
                    : cal29 ? "Emissions · pending 29-bit calibration inventory without a capture grant"
                    : fault29 ? "Emissions · pending fault request without a capture grant"
                    : obd29 ? "Emissions · pending 29-bit request without a capture grant"

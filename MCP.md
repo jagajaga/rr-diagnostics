@@ -40,6 +40,17 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 **File on launch** reads an operator-selected file on every client launch. This persists the file path in the client settings. **No session** leaves only analysis of supplied inputs and any separately enabled library. Apply changes and restart to update existing setups.
 
+## Request a 29-bit OBD VIN
+
+Use this separate Mode 09 read on an independently monitored, isolated bench. The first adapter check still requires the vehicle end disconnected. Neither the V168 nor a physical L322 has been validated.
+
+1. With **Ask in app** and **Allow until quit** enabled, call `request_session` with `{"action":"vin29"}`. Compare the eight-character code, select the transport on the Mac and approve **Read 29-bit OBD VIN**. The client cannot specify a VIN, address, diagnostic command or transport.
+2. The app sends `09 00` to `18DB33F1` on HS-CAN, accepting up to eight sources. Exactly one must advertise VIN support. It requests `09 02` twice, requiring a matching recognized L322 VIN from that source, then repeats `09 00` to check all original masks. This permits four functional broadcasts and up to two physical ISO-TP flow controls. There is no fault read or write.
+3. **Sharing exposes the full VIN** in the approved response log. Compare it with the vehicle before separately approving sharing. A cancelled or incomplete read, an ambiguous source, changed VIN or failed support recheck cannot satisfy this request.
+4. Wait for the matching code and action with `coverage.app_session.state` equal to `ready`. Call `diagnose_session`. Check `scan_outcome.operation` for `vin29` and `vin_search` for the source, candidate profile and reason. The `step` field is null because this read has no UDS search position. A reply address alone cannot establish module identity. Release access with `request_session` and `{"action":"release"}` when done.
+
+The local relay uses byte `O` and a four-byte review code. The app and helper each check the complete tagged recording, capped at 4,096 bytes with flags 0 or 2 (synthetic). The `identify` and `cal29` approvals are separate and cannot authorize this read. The [synthetic example](tests/fixtures/vin29.log) exercises a 2008 3.6 TDV8 candidate. Replaying a recording cannot prove its origin or freshness.
+
 ## Request one module
 
 Use a saved 2007–12 response scan containing one recognized VIN and the chosen module’s own VIN reply. Open the scan in **Session** and select the matching profile. Use **Ask in app** with **Allow until quit**. The first adapter check still requires a disconnected vehicle end. These module operations require an isolated bench and separate read and sharing approvals.
@@ -382,7 +393,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), [telemetry](#request-obd-telemetry), [telemetry29](#request-29-bit-obd-telemetry), timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, [vin29](#request-a-29-bit-obd-vin), survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), [telemetry](#request-obd-telemetry), [telemetry29](#request-29-bit-obd-telemetry), timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

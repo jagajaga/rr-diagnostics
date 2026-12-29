@@ -1,0 +1,11 @@
+# rr-scan-v1 {"operation":"vin29","incomplete":false,"operator_stop":false,"cleanup_uncertain":false,"routes_not_reached":[],"survey_fault_reads_skipped":[],"discovery_fault_reads_skipped":0,"unanswered_windows":0,"missing_primary":0,"missing_secondary":0}
+(1.010000) hs0 18DAF110#0649005400000000
+(1.015000) hs0 18DAF118#0649001400000000
+(3.010000) hs0 18DAF110#101449020153414C
+(3.020000) hs0 18DAF110#214C4D414D373338
+(3.030000) hs0 18DAF110#2241313233343536
+(5.010000) hs0 18DAF110#101449020153414C
+(5.020000) hs0 18DAF110#214C4D414D373338
+(5.030000) hs0 18DAF110#2241313233343536
+(7.010000) hs0 18DAF110#0649005400000000
+(7.015000) hs0 18DAF118#0649001400000000

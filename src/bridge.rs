@@ -26,6 +26,7 @@ fn module_action(kind: u8) -> Option<&'static str> {
 const DS2_LIMIT: usize = 65_536;
 const OBD29_LIMIT: usize = 16_384;
 const CAL29_LIMIT: usize = 32_768;
+const VIN29_LIMIT: usize = 4096;
 const FAULT29_LIMIT: usize = 131_072;
 // One fixed action byte and the four-byte review code. The app alone
 // selects the independent reference, address, profile and transport.
@@ -139,6 +140,7 @@ pub struct RelayRequest {
     pub obd29: bool,
     pub fault29: bool,
     pub cal29: bool,
+    pub vin29: bool,
     pub freeze29: bool,
     pub ds2: String,
     pub module_read: String,
@@ -194,7 +196,7 @@ impl Peer {
             let measurement = match self.header[0] {
                 _ if ds2.is_some() || module.is_some() => None,
                 b'C' | b'S' | BOARD_REQUEST | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E'
-                | b'J' | b'L' | b'Z' | b'P' | b'X' | b'T' => None,
+                | b'J' | b'L' | b'O' | b'Z' | b'P' | b'X' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -222,6 +224,7 @@ impl Peer {
                 obd29: self.header[0] == b'E',
                 fault29: self.header[0] == b'J',
                 cal29: self.header[0] == b'L',
+                vin29: self.header[0] == b'O',
                 freeze29: self.header[0] == b'Z',
                 ds2: ds2.unwrap_or_default().into(),
                 module_read: module.unwrap_or_default().into(),
@@ -501,6 +504,13 @@ impl AppRelay {
         {
             return false;
         }
+        if request.vin29
+            && (!matches!(flags, 0 | 2)
+                || !(1..=VIN29_LIMIT).contains(&bytes.len())
+                || !std::str::from_utf8(&bytes).is_ok_and(|log| crate::vin29_log(log.to_owned())))
+        {
+            return false;
+        }
         if request.fault29
             && (!matches!(flags, 0 | 2)
                 || !(1..=FAULT29_LIMIT).contains(&bytes.len())
@@ -712,6 +722,16 @@ mod tests {
     }
 
     #[test]
+    fn vin29_grant_requires_approval_and_complete_rechecked_read() {
+        check_emission_grant(
+            "vin29",
+            b"O1234",
+            include_str!("../tests/fixtures/vin29.log"),
+            VIN29_LIMIT,
+        );
+    }
+
+    #[test]
     fn fault29_grant_requires_approval_and_complete_rechecked_read() {
         check_emission_grant(
             "fault29",
@@ -749,6 +769,7 @@ mod tests {
                     && req.fault29 == (name == "fault29")
                     && req.freeze29 == (name == "freeze29")
                     && req.cal29 == (name == "cal29")
+                    && req.vin29 == (name == "vin29")
                     && !req.calibration
                     && !req.freeze
                     && !req.telemetry
@@ -783,6 +804,12 @@ mod tests {
             };
             for invalid in [
                 cross_grant.to_owned(),
+                include_str!("../tests/fixtures/identify.log").to_owned(),
+                if name == "vin29" {
+                    include_str!("../tests/fixtures/cal29.log").to_owned()
+                } else {
+                    include_str!("../tests/fixtures/vin29.log").to_owned()
+                },
                 include_str!("../tests/fixtures/obd-calibration.log").to_owned(),
                 include_str!("../tests/fixtures/obd-telemetry.log").to_owned(),
                 log.replace("hs0", "ms0"),
@@ -790,7 +817,7 @@ mod tests {
                 log.replace("18DAF110", "7E8"),
                 log.replacen(
                     match name {
-                        "cal29" => "064900",
+                        "cal29" | "vin29" => "064900",
                         "freeze29" => "074200",
                         _ => "064100",
                     },
@@ -1308,6 +1335,7 @@ mod tests {
             &b"C1234"[..],
             b"S1234",
             b"V1234",
+            b"O1234",
             b"I1234",
             b"D1234",
             b"A1234",
@@ -1368,11 +1396,16 @@ mod tests {
         relay.dismiss(req.id);
         let mut vin = open(b"V1234");
         let req = relay.poll().unwrap();
-        assert!(req.vin_search && !req.survey && !req.board);
+        assert!(req.vin_search && !req.vin29 && !req.survey && !req.board);
         let log = include_str!("../tests/fixtures/identify.log");
         for (confirm, raw, data) in [
             (false, false, log.to_owned()),
             (true, true, log.to_owned()),
+            (
+                true,
+                false,
+                include_str!("../tests/fixtures/vin29.log").to_owned(),
+            ),
             (true, false, log.replace("identify", "survey")),
             (
                 true,

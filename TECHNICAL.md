@@ -215,6 +215,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Detailed two-bus scan | Survey routes with 19 03, indexed 19 04, rechecks and six fixed 22 identifiers after matching VIN and valid fault list | [Per-source coverage](#detailed-two-bus-scan), raw replies, part numbers and journal |
 | Extended records | [One selected fault](docs/snapshots.md#extended-fault-records) on a survey route, VIN, 19 02 AF, 19 06 for that DTC and a fault recheck | Up to 192 bytes following the DTC status, candidate counters and adapter journal |
 | Record SDD measurement | One candidate route, VIN check and individual 22 reads for one to six identifiers | Up to 30 replies total and all eligible fields in the selected identifiers |
+| Read 29-bit OBD VIN | [Mode 09](#29-bit-obd-vin) on raw 0501 to 18DB33F1 | One VIN provider on 18DAF1xx, repeated VIN and support checks |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
 | Record 29-bit OBD telemetry | [Repeated Mode 01 reads](docs/obd29.md#record-repeated-readings) at 18DB33F1 | Up to 36 data and scale windows plus six mask windows, up to eight sources |
 | Read 29-bit emissions | [Support and live values](docs/obd29.md) on raw 0501 to 18DB33F1 | Up to 22 requests with [scale rechecks](docs/obd29.md#pressure-and-airflow), eight 18DAF1xx addresses, no flow control |
@@ -378,6 +379,17 @@ These are converter table numbers. Interpreting them directly in degrees or ampe
 The [reader](src/sdd/measurements.rs) accepts only one qualified row covering the entire one- or two-byte payload, with zero shift, a full mask, a verified map entry and no assigned unit. It retains the unsigned big-endian value. The same criteria include two extra MY10 petrol PCM layouts (0917 and F456). They do not add a route to the earlier petrol or diesel profiles. The [synthetic recording](tests/fixtures/unscaled.log) exercises values 32767, 32768 and 65535. None of these candidates establishes live ECU support.
 
 The [measurement grant](src/wire/measurement/grant.rs) derives the expected route and reply widths from the operator-selected catalogue keys. The Mac checks before offering to share and the helper checks again before exposing a recording. The older one-key format omits the plan from its header, so both endpoints compare each reassembled positive reply. A matching incomplete prefix remains marked incomplete. With the verified index set in `RR_SDD_TEST_INDEX`, run `RR_RAW_MONITOR_ONLY=1 /usr/bin/python3 tests/mcp.py` and `out/render --measurements` to exercise synthetic relay requests and refusals.
+
+### 29-bit OBD VIN
+
+**Isolated bench only.** This read can identify a candidate without choosing an ECU address or a model year first. [SAE J1979, May 2007, §7.9](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=100) describes vehicle information support. [Tables 185–186](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=103) and [Annex G](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=212) give the CAN response layout and 17 VIN characters. The [29-bit transport](#29-bit-emissions-software) is shared with the software inventory. The app adds the following checks.
+
+1. Send `09 00` to 18DB33F1 on HS-CAN. Collect up to eight 18DAF1xx sources. Require exactly one advertising InfoType 02. If there are multiple possible providers, stop before requesting a VIN.
+2. Send `09 02` to the same functional address. Require the expected provider and first frame `10 14 49 02 01 53 41 4C` before sending flow control to 18DAxxF1. This checks the payload size, service, type, record count and SAL prefix. Require consecutive frames 21 and 22 in order, within one second each, and a recognized L322 layout.
+3. Repeat `09 02` and require the identical source and VIN. Repeat `09 00` and require all original sources and masks. Each request uses a 1.3-second window. There are at most four requests and two flow controls. No fallback, fault or calibration queries follow.
+4. Only a complete, clean read may select a candidate profile. Opening a log does not change the selection. Compare the VIN against the vehicle. The check cannot authenticate a VIN or establish a fitted module, build specification or UDS address width. The [MCP action](MCP.md#request-a-29-bit-obd-vin) has separate read and full VIN sharing approvals.
+
+The [tests](src/wire/tests/cal29_tests.rs) use synthetic identities, including the [2008 TDV8 example](tests/fixtures/vin29.log). They exercise the parser and transport on software peers. No model year has been verified to support this request on the target adapter.
 
 ### VIN search
 

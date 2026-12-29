@@ -176,6 +176,10 @@ impl<T: Pipe> Link<'_, T> {
         self.read_segmented(control, Read::Faults(Default::default()))
     }
 
+    pub(super) fn read_vin29(&mut self, control: &SurveyControl) -> Result<(), String> {
+        self.read_segmented(control, Read::Inventory(cal29::Inventory::vin()))
+    }
+
     pub(super) fn read_cal29(&mut self, control: &SurveyControl) -> Result<(), String> {
         self.read_segmented(control, Read::Inventory(Default::default()))
     }

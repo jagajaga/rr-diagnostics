@@ -1139,7 +1139,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"U", "current": b"C", "survey": b"S", "identify": b"V",
+        expected = {"board": b"U", "current": b"C", "survey": b"S", "identify": b"V", "vin29": b"O",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "freeze29": b"Z", "telemetry": b"P", "telemetry29": b"X",
                     "calibration": b"K", "obd29": b"E", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
@@ -1161,6 +1161,78 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         initialize_board()
         rejected("request_session", action="board")
         wait_board("idle")
+
+    # Vin29 start
+    vin29_path = Path("tests/fixtures/vin29.log")
+    vin29_body = vin29_path.read_bytes()
+    changed_vin = vin29_body.replace(b"2241313233343536", b"2241313233343537", 1)
+    assert changed_vin != vin29_body
+
+    def check_vin29(report):
+        assert report["scan_outcome"]["operation"] == "vin29"
+        evidence = report["vin_search"]
+        assert evidence["step"] is None and evidence["source"] == "hs0 18DAF110"
+        assert evidence["profile"]["year"] == 2008 and evidence["profile"]["engine"] == "3.6 TDV8"
+        assert report["profile_candidates"] == [evidence["profile"]]
+        assert report["packet_count"] == 6 and report["fault_count"] == 0
+        assert not report["calibrations"] and "sdd_candidates" not in report
+
+    with subprocess.Popen([helper, "--capture", str(vin29_path)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        initialize_board()
+        rejected("request_session", action="vin29")
+        check_vin29(json.loads(call("diagnose_session")))
+        bad = json.loads(call("analyze_capture", log=changed_vin.decode()))
+        assert bad["vin_search"]["profile"] is None and not bad["profile_candidates"]
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "vin29" in tool["description"] and "full VIN" in tool["description"]
+        assert set(tool["inputSchema"]["properties"]) == {"action"}
+        for extra in [dict(vin="SALLMAM738A123456"), dict(address=0x18DB33F1), dict(serial=True),
+                      dict(confirmed=True), dict(command="09 02"), dict(path=str(vin29_path))]:
+            rejected("request_session", action="vin29", **extra)
+        wait_board("idle")
+        with ask_board("vin29") as peer:
+            rejected("request_session", action="identify")
+            assert "No operator-selected log" in call("diagnose_session")
+        wait_board("closed")
+        for action, flags in [("vin29", 2), ("vin29", 0), ("current", 2)]:
+            with ask_board(action) as peer:
+                reply_board(peer, vin29_body, flags)
+                state = wait_board("ready", capture=True)
+                assert state["action"] == action and state["synthetic"] == bool(flags & 2)
+                result = json.loads(call("diagnose_session"))
+                assert result["app_session"] == state and not result["raw_can"]
+                check_vin29(result)
+                rejected("request_session", action="cal29")
+                release_board()
+                assert peer.recv(1) == b""
+                assert "No operator-selected log" in call("diagnose_session")
+        for flags, body in [
+            (0, changed_vin), (1, vin29_body), (3, vin29_body), (4, vin29_body), (0, b"\xff"),
+            (0, Path("tests/fixtures/identify.log").read_bytes()),
+            (2, Path("tests/fixtures/cal29.log").read_bytes()),
+            (0, vin29_body.replace(b"vin29", b"identify")), (0, vin29_body.replace(b"hs0", b"ms0")),
+            (0, vin29_body.replace(b"06490014", b"06490054")),
+            (0, vin29_body.replace(b'"incomplete":false', b'"incomplete":true')),
+            (2, vin29_body.replace(b'"cleanup_uncertain":false', b'"cleanup_uncertain":true')),
+            (0, vin29_body[:vin29_body.index(b"(5.010000)")]), (2, vin29_body[:-1]),
+        ]:
+            with ask_board("vin29") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        with ask_board("vin29") as peer:
+            peer.sendall(bytes([0]) + (4097).to_bytes(4, "big"))
+            wait_board("closed")
+        for action in ["identify", "cal29", "obd29", "survey"]:
+            with ask_board(action) as peer:
+                reply_board(peer, vin29_body, 2)
+                wait_board("closed")
+        release_board()
+    print("MCP 29-bit VIN recheck, separate UDS and calibration grants, cancellation and release passed")
+    # Vin29 end
 
     # DS2 requests start
     # Emulate fresh responses on the local socket only. Give the heater
@@ -2231,7 +2303,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         rejected("collect_usb", wait_seconds=91)
         rejected("request_session", action="board")
         wait_board("idle")
-        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "freeze29", "calibration", "obd29", "fault29", "cal29",
+        for action in ["current", "survey", "identify", "vin29", "inspection", "address", "media", "freeze", "freeze29", "calibration", "obd29", "fault29", "cal29",
                        "telemetry", "telemetry29", "timeline", "heater", "parking", "body"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)

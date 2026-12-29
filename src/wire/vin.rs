@@ -200,5 +200,9 @@ pub fn vehicle_match(log: String) -> Option<Profile> {
     if log.len() > 65536 {
         return None;
     }
-    crate::analyze(log).vin_search?.profile
+    let a = crate::analyze(log);
+    if a.scan_outcome?.operation != "identify" {
+        return None;
+    }
+    a.vin_search?.profile
 }

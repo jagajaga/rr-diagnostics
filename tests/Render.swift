@@ -3,6 +3,10 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.contains("--vin29") {
+      try testRelay(vin29Only: true)
+      return
+    }
     try testMode01Scales()
     if CommandLine.arguments.contains("--scale29") { return }
     try testConfigurationPair()
@@ -115,6 +119,7 @@ import SwiftUI
     try testConnection()
     try testRelay(boardOnly: true)
     try testRelay(identifyOnly: true)
+    try testRelay(vin29Only: true)
     try testRelay(inspectionOnly: true)
     try testRelay(addressOnly: true)
     try testRelay(ds2Only: true)
@@ -482,7 +487,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, vin29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =

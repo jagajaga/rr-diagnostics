@@ -19,6 +19,7 @@ pub struct CalibrationSource {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Value {
     Support(u32),
+    Vin(String),
     Identifiers(Vec<String>),
     Numbers(Vec<String>),
 }
@@ -38,6 +39,16 @@ fn identifier(bytes: &[u8]) -> Option<String> {
 fn decode(data: &[u8]) -> Option<Value> {
     match data {
         [0x49, 0, mask @ ..] => Some(Value::Support(u32::from_be_bytes(mask.try_into().ok()?))),
+        [0x49, 2, 1, bytes @ ..]
+            if bytes.len() == 17
+                && bytes
+                    .iter()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) =>
+        {
+            let vin = std::str::from_utf8(bytes).ok()?.to_owned();
+            crate::identify(vin.clone())?;
+            Some(Value::Vin(vin))
+        }
         [0x49, 4, n @ 1..=MAX_RECORDS, rest @ ..] if rest.len() == usize::from(*n) * 16 => {
             Some(Value::Identifiers(
                 rest.chunks_exact(16)
@@ -57,6 +68,7 @@ fn decode(data: &[u8]) -> Option<Value> {
 }
 pub(super) fn describe(data: &[u8]) -> Option<String> {
     Some(match decode(data)? {
+        Value::Vin(_) => return None, // VIN display belongs to the identity reader.
         Value::Support(m) => format!("OBD information support mask {m:08X}"),
         Value::Identifiers(ids) => format!("Calibration IDs · {}", ids.join(" · ")),
         Value::Numbers(nums) => format!("Calibration verification numbers · {}", nums.join(" · ")),
@@ -94,7 +106,7 @@ impl Round {
             || self.expected != 0 && self.expected & (1 << idx) == 0
             || self.answers.contains_key(&idx)
         {
-            return Err("Unexpected or duplicate calibration responder".into());
+            return Err("Unexpected or duplicate Mode 09 responder".into());
         }
         let i = usize::from(idx);
         let started = *self.started.get_or_insert(time);
@@ -103,7 +115,7 @@ impl Round {
                 .take()
                 .is_some_and(|t| !(0.0..=5.0).contains(&(time - t)))
         {
-            return Err("Calibration response exceeded the time limit".into());
+            return Err("Mode 09 response exceeded the time limit".into());
         }
         let bytes = if let Some(mut f) = self.fragments[i].take() {
             let need = (f.total - f.buf.len()).min(7);
@@ -111,7 +123,7 @@ impl Round {
                 || data[0] != (0x20 | f.seq)
                 || !(0.0..=1.0).contains(&(time - f.time))
             {
-                return Err("Broken calibration multi-frame sequence".into());
+                return Err("Broken Mode 09 multi-frame sequence".into());
             }
             f.buf.extend_from_slice(&data[1..=need]);
             if f.buf.len() < f.total {
@@ -130,6 +142,17 @@ impl Round {
                 }
                 [n @ 1..=7, ..] if data.len() > usize::from(*n) => {
                     data[1..=usize::from(*n)].to_vec()
+                }
+                // Before sending CTS require the complete ISO 15765-4 header,
+                // one VIN and the WMI shared by both supported L322 layouts.
+                [0x10, 20, 0x49, 2, 1, b'S', b'A', b'L'] if self.info == 2 => {
+                    self.fragments[i] = Some(super::Pending {
+                        time,
+                        total: 20,
+                        seq: 1,
+                        buf: data[2..].to_vec(),
+                    });
+                    return Ok(false);
                 }
                 [
                     hi @ 0x10..=0x1f,
@@ -154,13 +177,13 @@ impl Round {
                     });
                     return Ok(false);
                 }
-                _ => return Err("Unexpected calibration frame".into()),
+                _ => return Err("Unexpected Mode 09 frame".into()),
             }
         };
         if !bytes.starts_with(&[0x49, self.info]) {
-            return Err("Unexpected calibration reply type".into());
+            return Err("Unexpected Mode 09 reply type".into());
         }
-        let value = decode(&bytes).ok_or("Malformed calibration data")?;
+        let value = decode(&bytes).ok_or("Malformed Mode 09 data")?;
         self.answers.insert(idx, value);
         Ok(false)
     }
@@ -169,7 +192,7 @@ impl Round {
             || self.expected != 0 && !self.complete()
             || self.fragments.iter().any(Option::is_some)
         {
-            return Err("Incomplete calibration responses".into());
+            return Err("Incomplete Mode 09 responses".into());
         }
         Ok(self.answers)
     }

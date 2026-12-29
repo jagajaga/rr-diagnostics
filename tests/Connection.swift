@@ -75,7 +75,7 @@ func testConnection() throws {
 }
 
 @MainActor func testRelay(
-  boardOnly: Bool = false, identifyOnly: Bool = false, inspectionOnly: Bool = false,
+  boardOnly: Bool = false, identifyOnly: Bool = false, vin29Only: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
   freezeOnly: Bool = false, calibrationOnly: Bool = false, emissionsOnly: Bool = false, fault29Only: Bool = false, cal29Only: Bool = false, freeze29Only: Bool = false, ds2Only: Bool = false,
   telemetryOnly: Bool = false, telemetry29Only: Bool = false, addressOnly: Bool = false, moduleOnly: Bool = false
@@ -171,6 +171,7 @@ func testConnection() throws {
     precondition(r.fault29 == (action == "fault29"))
     precondition(r.freeze29 == (action == "freeze29"))
     precondition(r.cal29 == (action == "cal29"))
+    precondition(r.vin29 == (action == "vin29"))
     precondition(r.obd29 == (action == "obd29"))
     precondition(r.ds2 == (["body", "heater", "parking"].contains(action) ? action : ""))
     precondition(r.moduleRead == (["parts", "archive"].contains(action) ? action : ""))
@@ -652,6 +653,7 @@ func testConnection() throws {
     precondition(s.activeMonitor != nil && s.activeMeasurement == nil && s.runningRequest(id))
     precondition(!s.useSddMonitor && s.page == .signals && !s.canShare)
     precondition(s.monitorMode.action == action && s.activeSurvey == nil)
+    if telemetry29Only { s.pendingReadings = analysis.samples }
     s.stopMonitor()
     finish()
     waitFor("closed")
@@ -660,7 +662,8 @@ func testConnection() throws {
     let interrupted = telemetry29Only ? "Read incomplete or unverified" : "Polling skipped, incomplete or unverified"
     precondition(s.diagnosticReport.contains(interrupted))
     if telemetry29Only {
-      precondition(s.unverifiedMode01Read && s.capture?.samples.allSatisfy { $0.signal == "RPM" } == true)
+      precondition(s.unverifiedMode01Read && s.capture?.samples.count == 18)
+      precondition(s.capture?.samples == analysis.samples.filter { $0.signal == "RPM" })
     }
     let revoked = ask(name)
     precondition(review.currentScan(in: s, serial: true) == nil)
@@ -699,10 +702,15 @@ func testConnection() throws {
     run(short, { _, _ in
       VehicleCapture(note: telemetry29Only ? "37 received frames" : "36 received frames\n" + rows.dropLast().joined(), log: partial)
     })
+    if telemetry29Only { s.pendingReadings = analysis.samples }
     finish()
     waitFor("closed")
     precondition(!s.canShare && s.capture?.telemetrySources.isEmpty == true)
     precondition(s.unverifiedMode01Read == telemetry29Only)
+    if telemetry29Only {
+      precondition(s.capture?.samples.count == 18)
+      precondition(s.capture?.samples == analysis.samples.filter { $0.signal == "RPM" })
+    }
     s.discardCapture()
     let failed = ask(name)
     run(failed, { _, _ in
@@ -1396,6 +1404,126 @@ func testConnection() throws {
     s.discardCapture()
     waitFor("closed")
     print("Detailed scan · Mac and MCP approval, cancellation, snapshots and parts passed")
+    return
+  }
+  if vin29Only {
+    let action = AdapterAction.vin29
+    let manual = s.options.first { $0.year == 2005 }!
+    s.choose(manual)
+    s.transportSerial = true
+    let warning = s.adapterReview(action, route: .ms11).warning
+    precondition(action.usesCAN && action.usesSurveyControl && !action.selectable && action.replacesSession)
+    for term in ["USB serial", "HS · 29-bit", "500 kbit/s", "pins 6 and 14", "18DB33F1",
+      "18DAF1xx", "18DAxxF1", "09 00", "09 02", "full VIN", "No fault queries or writes"] {
+      precondition(warning.contains(term))
+    }
+    precondition(!warning.contains(s.title) && !warning.contains("22 F1 90") && !warning.contains("7DF"))
+    precondition(vin29Capture(serial: false, confirmed: false, control: SurveyControl()).log.isEmpty)
+    let stop = SurveyControl()
+    stop.stop()
+    precondition(vin29Capture(serial: true, confirmed: true, control: stop).log.isEmpty)
+    let saved = try String(contentsOfFile: "tests/fixtures/vin29.log", encoding: .utf8)
+    let reply = String(saved.drop { $0 != "\n" }.dropFirst())
+    let note = "10 received frames"
+    let read: @Sendable (Bool, SurveyControl) -> VehicleCapture = { serial, _ in
+      precondition(serial)
+      return VehicleCapture(note: note, log: reply)
+    }
+    let blocked: @Sendable (Bool, SurveyControl) -> VehicleCapture = { _, _ in
+      fatalError("VIN read without a matching approval")
+    }
+    precondition(vin29Log(log: saved) && !vin29Log(log: survey) && !cal29Log(log: saved))
+    precondition(vehicleMatch(log: saved) == nil)
+    s.adopt(analyze(log: saved), rawMode: false, synthetic: true, sourceText: saved)
+    precondition(s.profile == manual && s.vin.isEmpty && s.capture?.vinSearch?.profile?.year == 2008)
+    let original = s.captureRevision
+    _ = call("request_session", ["action": "vin29", "serial": true], reject: true)
+    let stale = ask("vin29")
+    precondition(!s.canShare && s.requestedCapture == nil && s.request?.usesSharedTransport == true)
+    let approval = ConnectionApproval(id: stale, code: s.request!.code, revision: original,
+      scan: action, profile: s.title, serial: true, detail: warning)
+    precondition(approval.currentScan(in: s, serial: true) == .vin29)
+    precondition(approval.currentScan(in: s, serial: false) == nil)
+    s.runAdapter(action, route: .hs29, serial: false, requestID: stale, runVin29: blocked)
+    precondition(!s.busy && !s.notice.isEmpty)
+    s.notice = ""
+    s.runAdapter(.identify, route: .hs29, serial: true, requestID: stale, runIdentification: blocked)
+    precondition(!s.busy && !s.notice.isEmpty)
+    s.decline(stale)
+    waitFor("closed")
+    s.notice = ""
+    s.runAdapter(action, route: .hs29, serial: true, requestID: stale, runVin29: blocked)
+    precondition(!s.busy && !s.notice.isEmpty)
+    for other in ["identify", "cal29"] {
+      let wrong = ask(other)
+      s.notice = ""
+      s.runAdapter(action, route: .hs29, serial: true, requestID: wrong, runVin29: blocked)
+      precondition(!s.busy && !s.notice.isEmpty)
+      s.decline(wrong)
+      waitFor("closed")
+    }
+    s.notice = ""
+    let empty = ask("vin29")
+    s.runAdapter(action, route: .hs29, serial: true, requestID: empty,
+      runVin29: { _, _ in VehicleCapture(note: "No adapter", log: "") })
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.captureRevision == original && s.profile == manual && !s.notice.isEmpty)
+    let replaced = ask("vin29")
+    s.runAdapter(action, route: .hs29, serial: true, requestID: replaced, runVin29: read)
+    s.adopt(analyze(log: survey), rawMode: false, synthetic: true, sourceText: survey)
+    let replacement = s.captureRevision
+    finish()
+    waitFor("closed")
+    precondition(!s.canShare && s.captureRevision == replacement && s.profile == manual && s.vin.isEmpty)
+    let partial = reply.split(separator: "\n").dropLast().joined(separator: "\n") + "\n"
+    for failed in [VehicleCapture(note: "9 received frames", log: partial),
+      VehicleCapture(note: note + " Cleanup uncertain", log: reply)] {
+      s.notice = ""
+      let id = ask("vin29")
+      s.runAdapter(action, route: .hs29, serial: true, requestID: id, runVin29: { _, _ in failed })
+      finish()
+      waitFor("closed")
+      precondition(!s.canShare && s.profile == manual && s.vin.isEmpty && !s.notice.isEmpty)
+      precondition(s.unsavedLog != nil && s.capture?.vinSearch?.profile == nil)
+      s.discardCapture()
+    }
+    s.notice = ""
+    let cancelled = ask("vin29")
+    s.runAdapter(action, route: .hs29, serial: true, requestID: cancelled, runVin29: read)
+    precondition(s.activeSurvey != nil && s.surveyAction == action && s.runningRequest(cancelled))
+    _ = call("request_session", ["action": "release"])
+    waitFor("idle")
+    precondition(s.stopping)
+    finish()
+    precondition(s.profile == manual && s.vin.isEmpty && !s.canShare && s.unsavedLog != nil)
+    precondition(s.capture?.scanOutcome?.operatorStop == true && !vin29Log(log: s.unsavedLog!))
+    s.discardCapture()
+    s.notice = ""
+    let fresh = ask("vin29")
+    s.runAdapter(action, route: .hs29, serial: true, requestID: fresh, runVin29: read)
+    finish()
+    precondition(s.canShare && s.page == .reader && s.captureRevision != original)
+    precondition(s.activeSurvey == nil && !s.adapterActive && s.notice.isEmpty)
+    precondition(s.profile.year == 2008 && s.profile.engine == "3.6 TDV8" && s.vehicleMatches)
+    precondition(s.vin == "SALLMAM738A123456" && s.capture?.faults.isEmpty == true)
+    precondition(s.capture?.scanOutcome?.operation == "vin29" && s.unsavedLog == saved)
+    precondition(s.capture?.vinSearch?.step == nil && s.capture?.vinSearch?.source == "hs0 18DAF110")
+    precondition(s.diagnosticReport.contains("29-bit OBD VIN · Mode 09"))
+    waitFor("waiting")
+    _ = call("inspect_packets", ["offset": 0], reject: true)
+    s.share(fresh, revision: original)
+    waitFor("waiting")
+    s.share(fresh, revision: s.captureRevision)
+    waitFor("ready")
+    let result = call("diagnose_session")
+    precondition((result["scan_outcome"] as? Object)?["operation"] as? String == "vin29")
+    precondition((result["app_session"] as? Object)?["action"] as? String == "vin29")
+    s.transportSerial = false
+    waitFor("closed")
+    s.discardCapture()
+    precondition(s.vin.isEmpty && !s.vehicleMatches && s.sourceIndex.identity == nil)
+    print("29-bit VIN · Mac transport approval, cancellation, profile selection and separate MCP sharing passed")
     return
   }
   if identifyOnly {

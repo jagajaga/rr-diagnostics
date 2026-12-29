@@ -10,8 +10,9 @@ pub use mongoose::{UsbTraceReview, inspect_usb_trace};
 mod wire;
 pub use mongoose::{
     cal29_capture, emissions_capture, fault29_capture, freeze29_capture, telemetry29_capture,
+    vin29_capture,
 };
-pub use wire::cal29::cal29_log;
+pub use wire::cal29::{cal29_log, vin29_log};
 pub use wire::calibration::calibration_capture;
 pub use wire::fault29::{fault29_log, fault29_report, fault29_summary};
 pub use wire::freeze::freeze_capture;

@@ -10,7 +10,7 @@ The [SDD and workshop audit](reports/L322%20diagnostic%20evidence%20and%20gaps.m
 
 | System | Working today | Missing for a real diagnosis or change |
 | --- | --- | --- |
-| Identity | Two catalogue VIN layouts, 2002–12 profiles, [VIN search](TECHNICAL.md#vin-search) tested with simulated 2005–12 replies | Actual build sheet, market variations, verified VIN request |
+| Identity | Two catalogue VIN layouts, 2002–12 profiles, [VIN search](TECHNICAL.md#vin-search) tested with simulated 2005–12 replies, [29-bit OBD VIN](TECHNICAL.md#29-bit-obd-vin) tested with synthetic 2002, 2008 and 2012 identities | Actual build sheet, market variations, verified VIN request |
 | [Module parts](docs/module-parts.md) | Eleven recorded identifier candidates, six targeted reads tested with a software adapter and per-source comparisons | Actual 2008 module responses, reference labels, software versions and verified compatibility |
 | Mongoose | USB inventory, endpoint descriptors, experimental 18E1:0104 handshake and [firmware and bootloader comparison](docs/serial-board.md), [1,041 recorded command exchanges](TECHNICAL.md#command-numbers-and-reply-boundaries) replayed offline and a 512-command virtual Mac serial inspection | Target hardware revision, firmware, USB transport, wiring and independently verified read-only traffic |
 | USB recordings | [USBPcap review and extraction](docs/usb-traces.md) checked in classic pcap and pcapng with original board and CAN recordings and synthetic DS2 reads. Offline version and supply checks on original classic pcap files | Matching physical Mongoose hardware, an independent L322 pin 8 trace and actual module replies |

@@ -91,6 +91,8 @@ fn receive(
         expected_plan.is_some() && matches!(header[0], 0 | 2) && (1..=MAX_LOG).contains(&size)
     } else if matches!(kind, b'S' | b'I' | b'D' | b'A') {
         matches!(header[0], 0 | 2) && (1..=LIMIT).contains(&size)
+    } else if kind == b'O' {
+        matches!(header[0], 0 | 2) && (1..=VIN29_LIMIT).contains(&size)
     } else if kind == b'V' {
         matches!(header[0], 0 | 2) && (1..=65536).contains(&size)
     } else {
@@ -143,6 +145,9 @@ fn receive(
         }
         if kind == b'K' && !crate::capture::calibration_log(&log) {
             return Err(io::Error::other("Expected a complete OBD calibration read"));
+        }
+        if kind == b'O' && !crate::vin29_log(log.clone()) {
+            return Err(io::Error::other("Expected complete 29-bit OBD VIN read"));
         }
         if kind == b'L' && !crate::cal29_log(log.clone()) {
             return Err(io::Error::other(
@@ -206,14 +211,22 @@ fn receive(
                 "Expected complete OBD telemetry recording",
             ));
         }
-        if kind == b'V'
-            && data
-                .vin_search
+        // A UDS identification and a functional OBD read may return the same
+        // VIN. Only the exact operation approved on the Mac can satisfy a grant.
+        if matches!(kind, b'V' | b'O') {
+            let expected = if kind == b'V' { "identify" } else { "vin29" };
+            if !data
+                .scan_outcome
                 .as_ref()
-                .and_then(|v| v.profile.as_ref())
-                .is_none()
-        {
-            return Err(io::Error::other("Expected VIN search log"));
+                .is_some_and(|s| s.operation == expected)
+                || data
+                    .vin_search
+                    .as_ref()
+                    .and_then(|v| v.profile.as_ref())
+                    .is_none()
+            {
+                return Err(io::Error::other("Expected a matching VIN search log"));
+            }
         }
         Payload::Capture(Arc::new(data), header[0], mode01, fault29)
     };
@@ -377,6 +390,7 @@ impl AppClient {
             }
             "current" => b'C',
             "identify" => b'V',
+            "vin29" => b'O',
             "survey" => b'S',
             "inspection" => b'I',
             "address" => b'D',
@@ -400,7 +414,7 @@ impl AppClient {
                 .iter().chain(MODULE_ACTIONS.iter())
                 .find(|(_, name)| *name == other)
                 .map(|(kind, _)| *kind)
-                .ok_or("Expected current, identify, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, fault29, cal29, telemetry, telemetry29, timeline, heater, parking, body, board or release")?,
+                .ok_or("Expected current, identify, vin29, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, fault29, cal29, telemetry, telemetry29, timeline, heater, parking, body, board or release")?,
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"
@@ -501,6 +515,62 @@ mod tests {
         for invalid in [&log.as_bytes()[..log.len() - 10], &[0xff][..], &[]] {
             assert!(read_recording(b'Y', 0, invalid).is_err());
         }
+    }
+
+    #[test]
+    fn vin29_receive_requires_own_review_and_recognized_repeated_vin() {
+        let log = include_str!("../../tests/fixtures/vin29.log");
+        for flags in [0, 2] {
+            for kind in [b'O', b'C'] {
+                let Outcome::Ready(Payload::Capture(a, received, None, None), _) =
+                    read_recording(kind, flags, log.as_bytes()).unwrap()
+                else {
+                    panic!("Missing 29-bit OBD VIN read")
+                };
+                assert_eq!(received, flags);
+                assert_eq!(a.vins, ["SALLMAM738A123456"]);
+                let evidence = a.vin_search.as_ref().unwrap();
+                assert!(evidence.step.is_none());
+                assert_eq!(evidence.profile.as_ref().unwrap().year, 2008);
+                assert_eq!(evidence.source.as_deref(), Some("hs0 18DAF110"));
+                assert!(a.faults.is_empty() && a.calibrations.is_empty());
+            }
+            for kind in [b'V', b'L', b'K', b'J', b'E', b'Z', b'X', b'D', b'S'] {
+                assert!(read_recording(kind, flags, log.as_bytes()).is_err());
+            }
+        }
+        for flags in [1, 3, 4, 255] {
+            assert!(read_recording(b'O', flags, log.as_bytes()).is_err());
+        }
+        for invalid in [
+            &b"\xff"[..],
+            &[],
+            &log.as_bytes()[..log.len() - 1],
+            include_bytes!("../../tests/fixtures/identify.log"),
+            include_bytes!("../../tests/fixtures/cal29.log"),
+        ] {
+            assert!(read_recording(b'O', 0, invalid).is_err());
+        }
+        for invalid in [
+            log.replace("vin29", "identify"),
+            log.replacen("2241313233343536", "2241313233343537", 1),
+            log.replace("hs0", "ms0"),
+            log.replace("18DAF110", "7E8"),
+            log.replace(
+                r#""cleanup_uncertain":false"#,
+                r#""cleanup_uncertain":true"#,
+            ),
+        ] {
+            assert_ne!(invalid, log);
+            assert!(read_recording(b'O', 0, invalid.as_bytes()).is_err());
+        }
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        writer.write_all(&[0, 0, 0, 16, 1]).unwrap();
+        writer.shutdown(Shutdown::Write).unwrap();
+        let Err(error) = receive(reader, b'O', Instant::now() + REQUEST, None) else {
+            panic!("Oversized VIN read")
+        };
+        assert_eq!(error.kind(), ErrorKind::Other);
     }
 
     #[test]
