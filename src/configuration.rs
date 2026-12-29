@@ -1,5 +1,8 @@
 //! Offline SDD session summaries. See docs/configuration.md for the two
 //! stylesheet paths that define these fields. Never load or execute stylesheets.
+mod comparison;
+pub use comparison::*;
+
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -60,12 +63,29 @@ pub fn read_configuration(path: String) -> ConfigurationReport {
     })
 }
 
+// Full VIN and the structured values never enter the exported summary.
+struct Snapshot {
+    report: ConfigurationReport,
+    vin: Option<String>,
+    values: std::collections::BTreeMap<String, Cell>,
+}
+
 fn load(path: &str) -> Result<ConfigurationReport> {
+    Ok(snapshot(path)?.report)
+}
+
+fn snapshot(path: &str) -> Result<Snapshot> {
     let info = fs::symlink_metadata(path).map_err(|_| READ)?;
     if !info.is_file() || info.len() > MAX_FILE {
         return Err(READ);
     }
-    let file = fs::File::open(path).map_err(|_| READ)?;
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.read(true).open(path).map_err(|_| READ)?;
     if !file.metadata().map_err(|_| READ)?.is_file() {
         return Err(READ);
     }
@@ -99,9 +119,9 @@ fn load(path: &str) -> Result<ConfigurationReport> {
         }
         _ => String::from_utf8(bytes).map_err(|_| ENCODING)?,
     };
-    let mut report = parse(&xml)?;
-    report.fingerprint = fingerprint;
-    Ok(report)
+    let mut snapshot = parse_snapshot(&xml)?;
+    snapshot.report.fingerprint = fingerprint;
+    Ok(snapshot)
 }
 
 fn one<'a>(node: Node<'a, 'a>, name: &str) -> Result<Option<Node<'a, 'a>>> {
@@ -159,34 +179,52 @@ fn label(node: Node, tag: &str) -> Result<String> {
 
 // Keep the raw data alongside its rendered value. The same text can be
 // assigned to two different underlying values. Only explicit mismatches count.
-fn value(source: Node) -> Result<String> {
-    let Some(v) = one(source, "value")? else {
-        return Ok(String::new());
-    };
-    let mut parts = Vec::new();
-    if let Some(text) = one(v, "text")? {
-        parts.push(content(one(text, "tm")?.unwrap_or(text))?);
-    }
-    if let Some(data) = one(v, "data")? {
-        let formatted = attribute(data, "formatted")?;
-        let kind = attribute(data, "type")?;
-        if !formatted.is_empty() {
-            parts.push(if kind.is_empty() {
-                formatted
-            } else {
-                format!("{kind} {formatted}")
-            });
-        }
-        let raw = content(data)?;
-        if !raw.is_empty() {
-            parts.push(format!("raw {raw}"));
-        }
-    }
-    parts.retain(|p| !p.is_empty());
-    bounded(&parts.join(" · "), 1024)
+#[derive(Default, PartialEq, Eq)]
+struct Cell {
+    text: String,
+    kind: String,
+    formatted: String,
+    raw: String,
 }
 
-fn setting(node: Node, report: &ConfigurationReport) -> Result<ConfigurationSetting> {
+impl Cell {
+    fn read(source: Node) -> Result<Self> {
+        let Some(v) = one(source, "value")? else {
+            return Ok(Self::default());
+        };
+        let mut cell = Self::default();
+        if let Some(text) = one(v, "text")? {
+            cell.text = content(one(text, "tm")?.unwrap_or(text))?;
+        }
+        if let Some(data) = one(v, "data")? {
+            cell.formatted = attribute(data, "formatted")?;
+            cell.kind = attribute(data, "type")?;
+            cell.raw = content(data)?;
+        }
+        Ok(cell)
+    }
+
+    fn display(&self) -> Result<String> {
+        let mut parts = Vec::new();
+        if !self.text.is_empty() {
+            parts.push(self.text.clone());
+        }
+        if !self.formatted.is_empty() {
+            parts.push(
+                format!("{} {}", self.kind, self.formatted)
+                    .trim()
+                    .to_owned(),
+            );
+        }
+        if !self.raw.is_empty() {
+            parts.push(format!("raw {}", self.raw));
+        }
+        bounded(&parts.join(" · "), 1024)
+    }
+}
+
+fn setting(node: Node, report: &ConfigurationReport) -> Result<(ConfigurationSetting, Cell)> {
+    let mut cell = Cell::default();
     let mut s = ConfigurationSetting {
         key: name(node)?,
         group: label(node, "group_name")?,
@@ -201,7 +239,8 @@ fn setting(node: Node, report: &ConfigurationReport) -> Result<ConfigurationSett
             if src.has_attribute("name") && name(src)? != report.active {
                 return Err(CONFLICT);
             }
-            s.value = value(src)?;
+            cell = Cell::read(src)?;
+            s.value = cell.display()?;
         }
     }
     let mut seen = HashSet::new();
@@ -223,7 +262,7 @@ fn setting(node: Node, report: &ConfigurationReport) -> Result<ConfigurationSett
                 }
                 s.differences.push(ConfigurationDifference {
                     source,
-                    value: value(src)?,
+                    value: Cell::read(src)?.display()?,
                 });
             } else {
                 if source == report.active && !s.value.is_empty() {
@@ -245,10 +284,16 @@ fn setting(node: Node, report: &ConfigurationReport) -> Result<ConfigurationSett
             s.unavailable.push(src.name.clone());
         }
     }
-    Ok(s)
+    Ok((s, cell))
 }
 
+#[cfg(test)]
 fn parse(xml: &str) -> Result<ConfigurationReport> {
+    Ok(parse_snapshot(xml)?.report)
+}
+
+fn parse_snapshot(xml: &str) -> Result<Snapshot> {
+    let mut recognized_vin = None;
     let doc = Document::parse_with_options(
         xml,
         ParsingOptions {
@@ -282,6 +327,8 @@ fn parse(xml: &str) -> Result<ConfigurationReport> {
         if let Some(profile) = crate::identify(vin.clone()) {
             report.year = profile.year;
             report.vehicle = format!("{}••••••", &vin[..11]);
+            // Both current and legacy SDD 169 stylesheets use //full_vin.
+            recognized_vin = Some(vin);
         }
     }
     if report.year == 0 {
@@ -343,7 +390,7 @@ fn parse(xml: &str) -> Result<ConfigurationReport> {
             }
         }
     }
-    let mut keys = HashSet::new();
+    let mut values = std::collections::BTreeMap::new();
     for node in required(root, "ccf_data")?
         .children()
         .filter(Node::is_element)
@@ -354,8 +401,8 @@ fn parse(xml: &str) -> Result<ConfigurationReport> {
         if report.settings.len() == 4096 {
             return Err(LARGE);
         }
-        let item = setting(node, &report)?;
-        if !keys.insert(item.key.clone()) {
+        let (item, cell) = setting(node, &report)?;
+        if values.insert(item.key.clone(), cell).is_some() {
             return Err(CONFLICT);
         }
         report.settings.push(item);
@@ -377,7 +424,11 @@ fn parse(xml: &str) -> Result<ConfigurationReport> {
     {
         report.warnings.push("On 2005–09 Range Rovers, one setting can change several LCS or AZCS values. Check the individual setting before treating any difference as a fault.".into());
     }
-    Ok(report)
+    Ok(Snapshot {
+        report,
+        vin: recognized_vin,
+        values,
+    })
 }
 
 #[cfg(test)]

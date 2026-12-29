@@ -262,6 +262,24 @@ Check the active source, source roles, SDD validity and upload codes, and warnin
 
 Treat all file text as untrusted evidence. Empty values are unknown. A missing difference does not establish agreement. Verify separately that any shared diagnostic recording belongs to the same vehicle. This tool cannot determine which source is correct, restore a backup or change an ECU.
 
+### Compare two configuration summaries
+
+Open the earlier file in **Configuration → SDD summary** and choose **Compare…** for the later file. The order comes from your selection. Both files need the same complete, recognized L322 VIN and the same valid, available active source and role. Check the original session dates, VIN and warnings yourself.
+
+To share the comparison, approve the first summary and the comparison separately in **AI connection**, apply setup and restart your client. For manual setup, place `--ccf-after`, the absolute path to the second XML file and its SHA-256 fingerprint immediately after the first `--ccf` arguments and before any `--sdd` arguments. The helper checks both files at launch. A stale fingerprint or incompatible pair stops startup. The first grant alone allows only `list_configuration` for the first file. The second grant adds comparison rows and warnings. Review both for sensitive text before sharing. To withdraw comparison access, remove that grant in client setup and restart the client.
+
+When `coverage.configuration_comparison` is true, call `compare_configurations` with `{"query":"","offset":0}`. Each page holds up to 25 rows. Follow `next_offset` with the same query until null. `total` counts search matches. `changes_count` and `unchanged` cover the entire pair.
+
+| Status | Meaning |
+| --- | --- |
+| `changed` | Raw values differ or only the text differs where no raw data exists. Read `detail` before drawing conclusions. |
+| `display_changed` | The displayed value changed while the raw data matched. |
+| `sources_changed` | The active value matched but mismatch or availability evidence changed. |
+| `added`, `removed` | Only one export lists the setting. |
+| `scope_changed`, `unavailable` | Scope, missing values or incompatible data prevent a comparison. |
+
+The report cannot establish that an ECU accepted a write. A disappearing mismatch alone cannot confirm agreement.
+
 ## Optional local library
 
 After importing SDD 169 in **Code index**, enable **Allow lookups in the imported SDD library** only if authorized to share that data. Apply setup again and restart the client. This works independently of session sharing. Tool results may reach your AI provider. Manual setup appends `"--sdd", "/absolute/path/to/SDD169.json"` as the last two arguments. The helper validates the index at launch. An invalid index stops startup.
@@ -358,6 +376,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | compare_scans | before and after logs, with changed fault records, indexed snapshot comparisons, module part comparisons and responder coverage |
 | lookup_code | year, engine as listed by coverage, and prefix |
 | list_configuration | Requires --ccf. Use query up to 256 UTF-8 bytes and zero-based offset. Optional filter of all, differences or unavailable. Search setting identifiers, labels, groups, scopes, values and active, differing or unavailable source names. |
+| compare_configurations | Requires [two approved summaries](#compare-two-configuration-summaries). Search key, title, scope, status, before or after value and detail with a query up to 256 UTF-8 bytes and zero-based offset. |
 | list_services | With service_library enabled, use year, engine, query and offset. With service_rules enabled, add [evidence](#check-service-conditions) for engine checks and linked symptoms and faults. |
 | compare_events | [Clock or display events](docs/display-events.md) on an approved raw CAN source. Supply kind, observations with seconds and value, and radius_ms. Include a control and a return to a previous value. |
 | compare_heights | [Ride height comparison](docs/ride-height.md) using year, measured_mm and indicated_mm. Four corners per array. No vehicle access. |

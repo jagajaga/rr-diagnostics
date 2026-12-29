@@ -7,6 +7,17 @@ Open **Configuration → SDD summary → Open summary…** and select a populate
 3. Filter by **Differences** or **Unavailable**. Search by group, scope, parameter name, source or value. A single setting can appear under both filters. A missing mismatch does not prove agreement. An empty value is unknown.
 4. Keep the original file. **Clear** discards the local view. Changing year or engine also closes it. Opening a configuration leaves the diagnostic recording separate. [MCP access](../MCP.md#review-a-configuration-summary) requires its own setup and remains independent of the view.
 
+## Compare two session summaries
+
+1. Open the earlier summary first. Choose **Compare…** and select the later XML. The order follows your selection. Check the original session dates independently.
+2. Review **Source warnings** and the active source. Both files need one complete, recognized L322 VIN. The app compares all 17 characters locally even when the displayed prefixes match. It checks the source name and role and requires validity and upload codes of 1 in both files. A pair with no role in either file carries a warning.
+3. Search the comparison by key, setting name, scope, status or value. A key listed in just one file establishes a difference in export coverage. Missing values and changes in data type, raw coverage or scope cannot confirm a change in the car. When raw data matches, a different displayed value is marked **Label changed**. When the file contains only text, the app cannot determine whether a difference comes from localization or a changed setting.
+4. **Clear comparison** returns to the first summary. **Clear** closes both. Replacing the first file or clearing a comparison discards any pending result. The app does not open a vehicle connection, write settings or create a recovery image. To let a client inspect differences, use the [separate comparison permission](../MCP.md#compare-two-configuration-summaries).
+
+The comparison follows the `//full_vin` lookup in both current and legacy `CCF_SUMMARY.xslt` files in SDD 169. It aligns rows by parameter name and compares normalized XML values. Source details preserve changes in explicit mismatches and unavailable entries. A missing mismatch does not prove that modules agree. An unchanged count excludes unavailable items. Identical files produce a warning because a duplicate export cannot verify an independent readback.
+
+The tests use two synthetic summaries. A comparison from real, independent sessions on the same L322 remains unverified.
+
 ## What the 2008 diesel evidence establishes
 
 In [JLR SDD 169.00.001](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe), the L322 200700 group covers the 2008 profile. Under `COMMON_JLR_MCP_VBF_FLASH/Flash/Vbf`, the headers of `L322_200700_IPC_HI_CCF.vbf` and `L322_200700_IPC_LO_CCF.vbf` identify two instrument cluster variants as possible masters. The header of `L322_200700_PCM_DIESEL_V8_CCF.vbf` describes a diesel engine controller backup. The cluster headers separate 196 configuration bytes and 502 module-code bytes. The engine header describes a combined 698-byte area.

@@ -60,6 +60,8 @@ for view in factory heights paired; do
 done
 RR_EVENT_FIXTURE="$PWD/tests/fixtures/events.log" RR_EVENT_OPEN=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_EVENT_FIXTURE="$PWD/tests/fixtures/events.log" RR_EVENT_OPEN=1 RR_EVENT_CLOCK=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CCF_PAIR=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_CCF_PAIR=1 RR_MCP_VIEW=1 "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 for screen in Session Systems "Fault codes"; do
   RR_SCREEN="$screen" RR_BODY_FIXTURE="$PWD/tests/fixtures/body.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package

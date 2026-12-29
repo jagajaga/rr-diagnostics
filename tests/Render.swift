@@ -3,6 +3,8 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    try testConfigurationPair()
+    if CommandLine.arguments.contains("--ccf-pair") { return }
     try testRelay(moduleOnly: true)
     if CommandLine.arguments.contains("--module") { return }
     testHeightSheet()
@@ -529,6 +531,46 @@ import SwiftUI
       }
     }
   }
+}
+
+@MainActor private func testConfigurationPair() throws {
+  let first = URL(fileURLWithPath: "tests/fixtures/ccf.xml")
+  let second = URL(fileURLWithPath: "tests/fixtures/ccf-after.xml")
+  let report = readConfiguration(path: first.path)
+  let pair = try ConfigurationPair.load(first: first, digest: report.fingerprint, second: second)
+  let s = Session(loadLibrary: false)
+  s.configuration = ConfigurationReview(report: report, url: first, pair: pair)
+  let original = s.configuration.id
+  let before = ["--ccf", first.path, report.fingerprint]
+  let both = before + ["--ccf-after", second.path, pair.fingerprint]
+  let args = { (a: UUID?, b: UUID?) in s.configuration.sharingArguments(approved: a, approvedAfter: b) }
+  precondition(args(nil, pair.id).isEmpty)
+  precondition(args(original, nil) == before && args(original, pair.id) == both)
+  let prompt = Connection(client: .persist, helper: "", args: both).persistPrompt
+  precondition(prompt.contains("compare_configurations") && prompt.contains("list_configuration"))
+  precondition(pair.comparison.unchanged == 1 && s.configuration.visibleChanges.count == 2)
+  for query in [" studio ", "conCERT", "test_audio", "personalisation"] {
+    s.configuration.comparisonSearch = query
+    precondition(s.configuration.visibleChanges.map(\.key) == ["TEST_AUDIO"])
+  }
+  s.configuration.comparisonSearch = "raw 06"
+  precondition(s.configuration.visibleChanges.map(\.key) == ["TEST_COUNT"])
+  s.configuration.clearComparison()
+  precondition(args(original, pair.id) == before && s.configuration.comparisonSearch.isEmpty)
+  s.compareConfiguration(with: second)
+  let deadline = Date().addingTimeInterval(5)
+  while s.configuration.pendingComparison != nil && Date() < deadline {
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+  }
+  guard let reloaded = s.configuration.pair else { fatalError("Missing summary comparison") }
+  precondition(reloaded.id != pair.id && args(original, pair.id) == before)
+  precondition(args(original, reloaded.id) == both)
+  s.compareConfiguration(with: second)
+  s.configuration = ConfigurationReview(report: report, url: first)
+  RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+  precondition(s.configuration.pair == nil && args(original, reloaded.id).isEmpty)
+  precondition(s.capture == nil && s.notice.isEmpty && !s.canShare)
+  print("SDD · comparison, search, separate sharing and stale results verified")
 }
 
 @MainActor private func testWorkshop(_ db: Sdd) throws {

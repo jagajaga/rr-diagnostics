@@ -1,6 +1,29 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+// A second file is a local comparison until the operator explicitly shares both.
+struct ConfigurationPair {
+  let id = UUID()
+  let url: URL
+  let fingerprint: String
+  let comparison: ConfigurationComparison
+
+  static func load(first: URL, digest: String, second: URL) throws -> ConfigurationPair {
+    let report = readConfiguration(path: second.path)
+    guard report.error.isEmpty else { throw Issue(message: report.error) }
+    let comparison = compareConfigurations(
+      firstPath: first.path, firstDigest: digest,
+      secondPath: second.path, secondDigest: report.fingerprint)
+    guard comparison.error.isEmpty else { throw Issue(message: comparison.error) }
+    return ConfigurationPair(url: second, fingerprint: report.fingerprint, comparison: comparison)
+  }
+
+  private struct Issue: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+  }
+}
+
 // The XML represents an independent SDD session. Keep it out of the capture and its sharing relay.
 struct ConfigurationReview {
   let id = UUID()
@@ -9,10 +32,34 @@ struct ConfigurationReview {
   var synthetic = false
   var url: URL?
 
-  func sharingArguments(approved: UUID?) -> [String] {
+  var pair: ConfigurationPair?
+  var pendingComparison: UUID?
+  var comparisonSearch = ""
+
+  mutating func clearComparison() {
+    pendingComparison = nil
+    pair = nil
+    comparisonSearch = ""
+  }
+
+  var visibleChanges: [ConfigurationChange] {
+    guard let pair else { return [] }
+    let text = comparisonSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.isEmpty { return pair.comparison.changes }
+    return pair.comparison.changes.filter { item in
+      [item.key, item.title, item.scope, item.before, item.after, item.detail, item.statusLabel]
+        .contains { $0.localizedCaseInsensitiveContains(text) }
+    }
+  }
+
+  func sharingArguments(approved: UUID?, approvedAfter: UUID? = nil) -> [String] {
     guard approved == id, let url, let report, report.error.isEmpty,
       report.fingerprint.count == 64, !loading else { return [] }
-    return ["--ccf", url.path, report.fingerprint]
+    var args = ["--ccf", url.path, report.fingerprint]
+    if let pair, approvedAfter == pair.id, pendingComparison == nil {
+      args += ["--ccf-after", pair.url.path, pair.fingerprint]
+    }
+    return args
   }
   var query = ""
   enum Filter: String, CaseIterable {
@@ -46,6 +93,36 @@ struct ConfigurationReview {
 }
 
 extension Session {
+  func chooseConfigurationComparison() {
+    let id = configuration.id
+    let panel = NSOpenPanel()
+    panel.title = "Choose the later SDD summary from the same vehicle"
+    panel.allowedContentTypes = [.xml]
+    guard panel.runModal() == .OK, let url = panel.url, id == configuration.id else { return }
+    compareConfiguration(with: url)
+  }
+
+  func compareConfiguration(with second: URL) {
+    guard let first = configuration.url, let report = configuration.report,
+      report.error.isEmpty, !configuration.loading else { return }
+    let id = configuration.id
+    let token = UUID()
+    let digest = report.fingerprint
+    configuration.clearComparison()
+    configuration.pendingComparison = token
+    Task {
+      let result = await Task.detached(priority: .userInitiated) {
+        try ConfigurationPair.load(first: first, digest: digest, second: second)
+      }.result
+      guard configuration.id == id, configuration.pendingComparison == token else { return }
+      configuration.pendingComparison = nil
+      switch result {
+      case .success(let pair): configuration.pair = pair
+      case .failure(let issue): notice = issue.localizedDescription
+      }
+    }
+  }
+
   func openConfiguration() {
     let panel = NSOpenPanel()
     panel.title = "Choose an SDD car configuration summary"
@@ -78,10 +155,16 @@ struct ConfigurationView: View {
           Button("Compare recording…") { s.chooseComparison() }
             .disabled(s.busy || s.broadcastInput == nil || s.broadcastReview.loading)
         } else if s.configurationSource == .summary {
+          if s.configuration.url != nil {
+            Button("Compare…") { s.chooseConfigurationComparison() }
+              .disabled(s.configuration.pendingComparison != nil)
+              .help("Compare a later SDD summary with the same VIN and active source")
+          }
           if s.configuration.report != nil || s.configuration.loading {
             Button("Clear") { s.configuration = ConfigurationReview() }
           }
-          Button("Open summary…") { s.openConfiguration() }
+          Button(s.configuration.url == nil ? "Open summary…" : "Open…") { s.openConfiguration() }
+            .help("Open a new SDD configuration summary")
             .disabled(s.configuration.loading)
         }
       }
@@ -93,6 +176,10 @@ struct ConfigurationView: View {
         FactoryReview(s: s).id(s.captureRevision.uuidString + s.title)
       } else if s.configuration.loading {
         ProgressView("Opening summary…").controlSize(.small)
+      } else if s.configuration.pendingComparison != nil {
+        ProgressView("Comparing summaries…").controlSize(.small)
+      } else if let pair = s.configuration.pair, let first = s.configuration.url {
+        ConfigurationComparisonView(s: s, first: first, pair: pair).id(pair.id)
       } else if let report = s.configuration.report, report.error.isEmpty {
         review(report).id(s.configuration.id)
       } else {
@@ -170,6 +257,113 @@ struct ConfigurationView: View {
         }.padding(.top, 6)
       }
     }.fixedSize(horizontal: false, vertical: true).card()
+  }
+}
+
+private extension ConfigurationChange {
+  var statusLabel: String {
+    switch status {
+    case "changed": return "Values differ"
+    case "display_changed": return "Label changed"
+    case "sources_changed": return "Sources changed"
+    case "scope_changed": return "Scope changed"
+    case "added": return "Only after"
+    case "removed": return "Only before"
+    default: return "Unavailable"
+    }
+  }
+}
+
+private struct ConfigurationComparisonView: View {
+  @ObservedObject var s: Session
+  let first: URL
+  let pair: ConfigurationPair
+
+  var body: some View {
+    let result = pair.comparison
+    let visible = s.configuration.visibleChanges
+    return VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        if s.configuration.synthetic { Text("SYNTHETIC FILES").tagText(amber) }
+        TextField("Setting, value or change", text: $s.configuration.comparisonSearch)
+          .textFieldStyle(.roundedBorder)
+        Text("\(visible.count) of \(result.changes.count)").foregroundStyle(.secondary)
+        Button("Clear comparison") { s.configuration.clearComparison() }
+      }
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 12) {
+          VStack(alignment: .leading, spacing: 8) {
+            HStack {
+              Text("Before and after").font(.headline)
+              Spacer()
+              Text("\(result.unchanged) unchanged").foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+              fileLabel(first)
+              Image(systemName: "arrow.right").foregroundStyle(mint)
+              fileLabel(pair.url)
+            }
+            Text(String(result.year) + " · " + result.vehicle + " · " + result.active)
+              .font(.callout).foregroundStyle(.secondary)
+            if s.configuration.yearMismatch(s.profile.year) {
+              Text("The file year differs from the selected profile.").foregroundStyle(amber)
+            }
+            if !result.warnings.isEmpty {
+              DisclosureGroup("Source warnings (\(result.warnings.count))") {
+                ForEach(result.warnings.indices, id: \.self) { i in
+                  Text(result.warnings[i]).frame(maxWidth: .infinity, alignment: .leading)
+                }
+              }.foregroundStyle(amber)
+            }
+          }.fixedSize(horizontal: false, vertical: true).card()
+          if visible.isEmpty {
+            Text(result.changes.isEmpty
+              ? "No differences reported in these summaries."
+              : "No differences match this search.").foregroundStyle(.secondary)
+          }
+          ForEach(visible, id: \.key) { change in
+            ConfigurationChangeRow(change: change)
+          }
+        }.textSelection(.enabled)
+      }.id(s.configuration.comparisonSearch)
+    }
+  }
+
+  private func fileLabel(_ file: URL) -> some View {
+    Text(file.lastPathComponent).lineLimit(1).truncationMode(.middle)
+      .help(file.path)
+  }
+}
+
+private struct ConfigurationChangeRow: View {
+  let change: ConfigurationChange
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .firstTextBaseline) {
+        Text(change.title.isEmpty ? change.key : change.title).font(.headline)
+        Spacer()
+        Text(change.statusLabel).tagText(change.status == "changed" ? mint : amber)
+      }
+      let labels = [change.scope, change.title.isEmpty ? "" : change.key].filter { !$0.isEmpty }
+      if !labels.isEmpty {
+        Text(labels.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
+      }
+      Divider()
+      HStack(alignment: .top, spacing: 16) {
+        value("Before", change.before)
+        value("After", change.after)
+      }
+      if !change.detail.isEmpty {
+        Text(change.detail).font(.callout).foregroundStyle(.secondary)
+      }
+    }.fixedSize(horizontal: false, vertical: true).card()
+  }
+
+  private func value(_ label: String, _ text: String) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(label).font(.caption).foregroundStyle(.secondary)
+      Text(text.isEmpty ? "—" : text).fontWeight(.medium)
+    }.frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 

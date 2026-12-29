@@ -397,6 +397,17 @@ import SwiftUI
       session.page = .configuration
       print("SDD · packaged synthetic configuration summary opened")
     }
+    if ProcessInfo.processInfo.environment["RR_CCF_PAIR"] == "1" {
+      let first = URL(fileURLWithPath: "tests/fixtures/ccf.xml")
+      let second = URL(fileURLWithPath: "tests/fixtures/ccf-after.xml")
+      let report = readConfiguration(path: first.path)
+      let pair = try ConfigurationPair.load(first: first, digest: report.fingerprint, second: second)
+      guard pair.comparison.unchanged == 1, pair.comparison.changes.count == 2,
+        pair.comparison.changes.allSatisfy({ $0.status == "changed" }) else { exit(1) }
+      session.configuration = ConfigurationReview(report: report, synthetic: true, url: first, pair: pair)
+      session.page = .configuration
+      print("SDD · packaged synthetic before and after comparison verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_BROADCAST_FIXTURE"] {
       let log = try Session.captureText(URL(fileURLWithPath: path))
       let a = inspectLog(log: log, raw: true)

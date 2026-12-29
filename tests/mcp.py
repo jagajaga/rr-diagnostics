@@ -129,7 +129,7 @@ def check_catalog():
     tools = rpc('tools/list', {})['result']['tools']
     requests = {'request_session', 'request_measurement'}
     read_only = {
-        'analyze_capture', 'collect_usb', 'compare_broadcasts', 'compare_clock', 'compare_display', 'compare_events',
+        'analyze_capture', 'collect_usb', 'compare_broadcasts', 'compare_clock', 'compare_configurations', 'compare_display', 'compare_events',
         'compare_heights', 'compare_scans', 'compare_series', 'compare_states', 'coverage',
         'diagnose_session', 'extract_field', 'identify_vehicle', 'inspect_packets',
         'list_configuration', 'list_measurements', 'list_monitor_options',
@@ -139,6 +139,8 @@ def check_catalog():
     assert sorted(t['name'] for t in tools) == sorted(read_only | requests)
     for t in tools:
         assert t['annotations']['readOnlyHint'] is (t['name'] in read_only), t['name']
+    comparison, = [t['inputSchema'] for t in tools if t['name'] == 'compare_configurations']
+    assert set(comparison['required']) == set(comparison['properties']) == {'query', 'offset'}
     services, = [t['inputSchema'] for t in tools if t['name'] == 'list_services']
     assert set(services['required']) == {'year', 'engine', 'query', 'offset'}
     assert set(services['properties']) == set(services['required']) | {'evidence'}
@@ -381,6 +383,8 @@ try:
     check_workshop(json.loads(call('coverage'))['workshop_library'])
     assert json.loads(call('coverage'))['app_session']['state']=='disabled'
     assert not json.loads(call('coverage'))['configuration_summary']
+    assert not json.loads(call('coverage'))['configuration_comparison']
+    rejected('compare_configurations', query='', offset=0)
     rejected('list_configuration', query='', offset=0)
     rejected('request_session',action='current')
     rejected('collect_usb',wait_seconds=0)
@@ -851,6 +855,8 @@ with tempfile.TemporaryDirectory() as folder:
         rpc('notifications/initialized',{},True)
         scope = json.loads(call('coverage'))
         assert scope['configuration_summary'] and not scope['operator_capture'] and not scope['sdd169']
+        assert not scope['configuration_comparison']
+        rejected('compare_configurations', query='', offset=0)
         shared.unlink()  # Subsequent requests must only access the startup snapshot.
         def settings(query='', offset=0, **filters):
             return json.loads(call('list_configuration', query=query, offset=offset, **filters))
@@ -902,6 +908,82 @@ with tempfile.TemporaryDirectory() as folder:
         assert tail['next_offset'] is None and len(tail['entries'])==4
         assert len({r['key'] for r in page['entries']+tail['entries']})==29
         print('Configuration summary paging and independent capture access passed')
+
+# CCF pair start
+    def changes(query='', offset=0):
+        return json.loads(call('compare_configurations', query=query, offset=offset))
+
+    def grant(flag, path):
+        return [flag, str(path), hashlib.sha256(path.read_bytes()).hexdigest()]
+
+    # Reuse the 29 distinct fields generated above. Long values force a
+    # page break before 25 rows. Every key must still be returned once.
+    after = Path(folder) / 'after.xml'
+    long_rows = shared.read_text()
+    shared.write_text(long_rows.replace('Test region', 'A' * 450))
+    after.write_text(long_rows.replace('Test region', 'B' * 450))
+    args = [helper, '--capture', str(fixture), *grant('--ccf', shared), *grant('--ccf-after', after)]
+    if index:
+        args += ['--sdd', index]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        rpc('initialize', dict(protocolVersion='2025-11-25', capabilities={}, clientInfo=dict(name='rr-check', version='1')))
+        rpc('notifications/initialized', {}, True)
+        scope = json.loads(call('coverage'))
+        assert scope['configuration_comparison'] and scope['operator_capture'] and scope['sdd169'] == bool(index)
+        assert 'FIELD_' not in call('diagnose_session')
+        page = changes('field_')
+        assert page['total'] == 29 and 0 < page['next_offset'] < 25
+        rows = list(page['entries'])
+        while page['next_offset'] is not None:
+            assert page['next_offset'] == len(rows) <= 29
+            page = changes('field_', offset=len(rows))
+            assert page['entries']
+            rows.extend(page['entries'])
+        assert len(rows) == 29 and {row['key'] for row in rows} == {'FIELD_' + str(i) for i in range(29)}
+
+    shared.write_bytes(ccf.read_bytes())
+    original_after = Path('tests/fixtures/ccf-after.xml').read_bytes()
+    after.write_bytes(original_after)
+    first, second = grant('--ccf', shared), grant('--ccf-after', after)
+    for bad in (second, second + first, first + second[:-1], first + second + second,
+                first[:-1] + [second[-1]] + second, first + second[:-1] + [first[-1]],
+                first + second[:-1] + ['']):
+        result = subprocess.run([helper, *bad], capture_output=True, input=b'', timeout=5)
+        assert result.returncode != 0 and not result.stdout
+    # Same masked VIN but different serial, even with both updated digests.
+    after.write_bytes(original_after.replace(b'SALLMAM738A123456', b'SALLMAM738A123457'))
+    result = subprocess.run([helper, *first, *grant('--ccf-after', after)], capture_output=True, input=b'', timeout=5)
+    assert result.returncode != 0 and not result.stdout and b'SALLMAM738A123457' not in result.stderr
+    after.write_bytes(original_after)
+    with subprocess.Popen([helper, *first, *second], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        rpc('initialize', dict(protocolVersion='2025-11-25', capabilities={}, clientInfo=dict(name='rr-check', version='1')))
+        rpc('notifications/initialized', {}, True)
+        check_catalog()
+        scope = json.loads(call('coverage'))
+        assert scope['configuration_summary'] and scope['configuration_comparison'] and not scope['operator_capture']
+        shared.unlink()
+        after.unlink()
+        page = changes()
+        assert page['year'] == 2008 and page['active'] == 'IPC_SYSTEM'
+        assert page['total'] == page['changes_count'] == 2 and page['unchanged'] == 1
+        assert page['next_offset'] is None
+        for secret in ('SALLMAM738A123456', *first[1:], *second[1:]):
+            assert secret not in json.dumps(page)
+        audio, = changes('  TEST_audio ')['entries']
+        assert audio['before'] == 'Studio' and audio['after'] == 'Concert'
+        assert audio in changes('concert')['entries'] and audio in changes('studio')['entries']
+        assert settings('test_audio')['entries'][0]['value'] == 'Studio'
+        count_row, = changes('test_count')['entries']
+        assert count_row['status'] == 'changed' and '04' in count_row['before'] and '06' in count_row['after']
+        assert changes('test_region')['total'] == 0
+        assert changes(offset=1)['entries'] == page['entries'][1:]
+        assert changes(offset=2)['entries'] == []
+        for field in ('path', 'after', 'digest', 'execute'):
+            rejected('compare_configurations', query='', offset=0, **{field: str(after)})
+        rejected('compare_configurations', query='é' * 129, offset=0)
+        rejected('compare_configurations', query='', offset=-1)
+    print('Configuration pair grants, vehicle match, immutable snapshots, search and paging passed')
+# CCF pair end
 
 # Stored UDS fault values are neither live samples nor additional faults.
 with tempfile.TemporaryDirectory() as folder:
