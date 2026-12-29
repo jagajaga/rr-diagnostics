@@ -44,8 +44,10 @@ pub(crate) const TIMELINE_LIMIT: usize = 128 * 1024 * 1024;
 // Snapshot flags use only bits 0 (raw) and 1 (synthetic). A board result
 // has a separate, fixed wire format and can never carry a recording.
 const BOARD_REPLY: u8 = 4;
-// Older helpers use B and expect ten bytes. Reject them before any review.
-const BOARD_REQUEST: u8 = b'W';
+// B and W carried no USB observation. Neither may start a review.
+const BOARD_REQUEST: u8 = b'U';
+const BOARD_HEADER: usize = 5 + std::mem::size_of::<crate::mongoose::BoardMatch>();
+const _: () = assert!(BOARD_HEADER <= MAX_HEADER);
 pub(crate) const BOARD_BYTES: usize = 14;
 const REQUEST: Duration = Duration::from_secs(300);
 const GRANT: Duration = Duration::from_secs(900);
@@ -165,6 +167,7 @@ impl Peer {
         if self.request.is_none() {
             loop {
                 let need = match self.header[0] {
+                    BOARD_REQUEST => BOARD_HEADER,
                     b'M' => 12,
                     b'G' if self.used < 6 => 6,
                     b'G' => {
@@ -347,13 +350,19 @@ impl AppRelay {
             && (1..=TIMELINE_LIMIT).contains(&review.bytes.len())
             && self.deliver(id, Delivery::Timeline(review))
     }
+    // Copy only the matching outstanding observation. Never hold the relay
+    // lock while the device and serial inventory are queried.
+    pub fn review_board(&self, id: u64, serial: bool) -> Option<Arc<crate::BoardCheck>> {
+        let binding = self.board_binding(id)?;
+        Some(crate::mongoose::review_board(id, serial, binding))
+    }
     pub fn share_board(
         &self,
         id: u64,
         confirmed: bool,
         report: std::sync::Arc<crate::BoardReport>,
     ) -> bool {
-        if !confirmed {
+        if !confirmed || report.request_id != id {
             return false;
         }
         let bytes = report.payload();
@@ -390,6 +399,18 @@ enum Delivery {
 }
 
 impl AppRelay {
+    fn board_binding(&self, id: u64) -> Option<crate::mongoose::BoardMatch> {
+        let (listener, seq) = &mut *self.0.lock().unwrap();
+        let listener = listener.as_mut()?;
+        let request = listener.poll(seq)?;
+        if request.id != id || !request.board || request.shared {
+            return None;
+        }
+        listener.peer.as_ref()?.header[5..BOARD_HEADER]
+            .try_into()
+            .ok()
+    }
+
     fn deliver(&self, id: u64, delivery: Delivery) -> bool {
         let (Some(listener), seq) = &mut *self.0.lock().unwrap() else {
             return false;
@@ -402,7 +423,15 @@ impl AppRelay {
         }
         let (flags, bytes) = match delivery {
             Delivery::Timeline(review) if request.timeline => (1, review.bytes.clone()),
-            Delivery::Board(bytes) if request.board => (BOARD_REPLY, Arc::new(bytes)),
+            Delivery::Board(bytes)
+                if request.board
+                    && listener
+                        .peer
+                        .as_ref()
+                        .is_some_and(|p| p.header[5..7] == bytes[1..3]) =>
+            {
+                (BOARD_REPLY, Arc::new(bytes))
+            }
             Delivery::Snapshot(flags, bytes) if !request.board && !request.timeline => {
                 (flags, Arc::new(bytes))
             }
@@ -1164,6 +1193,9 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
             socket.write_all(&[kind, 1, 2, 3, 4]).unwrap();
+            if kind == BOARD_REQUEST {
+                socket.write_all(&[7; 18]).unwrap();
+            }
             (socket, relay.poll().unwrap())
         };
         let log = include_str!("../tests/timeline.csv");
@@ -1236,7 +1268,8 @@ mod tests {
         };
         let payload = [0, 1, 0, 0, 5, 1, 1, 1, 16, 0, 1, 1, 8, 0];
         let send = |id, confirmed| {
-            let report = crate::BoardReport::decode(&payload).unwrap();
+            let mut report = crate::BoardReport::decode(&payload).unwrap();
+            report.request_id = id;
             relay.share_board(id, confirmed, std::sync::Arc::new(report))
         };
         for header in [
@@ -1328,18 +1361,34 @@ mod tests {
         relay.dismiss(req.id);
         let _old = open(b"B1234");
         assert!(relay.poll().is_none());
-        let _extra = open(b"W1234extra");
+        let _old_watch = open(b"W1234");
         assert!(relay.poll().is_none());
-        let mut declined = open(b"W1234");
+        let header = [b"U1234".as_slice(), &[1, 0], &[3; 16]].concat();
+        let _extra = open(&[header.as_slice(), &[5]].concat());
+        assert!(relay.poll().is_none());
+        let mut declined = open(&header);
         let previous = relay.poll().unwrap();
         relay.dismiss(previous.id);
         assert_eq!(declined.read(&mut [0]).unwrap(), 0);
-        let mut socket = open(b"W12");
+        let mut socket = open(b"U12");
         assert!(relay.poll().is_none());
-        socket.write_all(b"34").unwrap();
+        socket.write_all(&header[3..BOARD_HEADER - 1]).unwrap();
+        assert!(relay.poll().is_none());
+        socket.write_all(&header[BOARD_HEADER - 1..]).unwrap();
         let current = relay.poll().unwrap();
         assert!(current.board && !current.survey && current.measurement.is_none());
         assert_eq!(current.code, previous.code);
+        assert!(relay.board_binding(previous.id).is_none());
+        assert!(relay.review_board(previous.id, false).is_none());
+        assert_eq!(relay.board_binding(current.id).unwrap(), header[5..]);
+        let mut stale = crate::BoardReport::decode(&payload).unwrap();
+        stale.request_id = previous.id;
+        assert!(!relay.share_board(current.id, true, Arc::new(stale)));
+        let mut wrong = payload;
+        wrong[2] ^= 1;
+        let mut wrong = crate::BoardReport::decode(&wrong).unwrap();
+        wrong.request_id = current.id;
+        assert!(!relay.share_board(current.id, true, Arc::new(wrong)));
         assert!(!send(previous.id, true));
         assert!(!send(current.id, false));
         for (raw, synthetic) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -1348,6 +1397,7 @@ mod tests {
         assert!(!relay.poll().unwrap().shared);
         assert!(send(current.id, true));
         assert!(relay.poll().unwrap().shared);
+        assert!(relay.board_binding(current.id).is_none());
         assert!(!send(current.id, true));
         let mut data = [0; 19];
         socket.read_exact(&mut data).unwrap();
@@ -1355,7 +1405,7 @@ mod tests {
         assert_eq!(data[5..], payload);
         relay.dismiss(current.id);
         assert_eq!(socket.read(&mut [0]).unwrap(), 0);
-        let mut expired = open(b"W1234");
+        let mut expired = open(&header);
         let id = relay.poll().unwrap().id;
         relay
             .0

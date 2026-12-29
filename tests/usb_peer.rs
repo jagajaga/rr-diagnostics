@@ -17,8 +17,12 @@ mod peer {
 
     struct BoardObservation(bool);
     impl BoardObservation {
-        fn recheck(self) -> Result<(), String> {
-            self.0.then_some(()).ok_or("Test adapter changed".into())
+        fn recheck(self) -> Result<[u8; 18], String> {
+            let mut binding = [3; 18];
+            binding[..2].copy_from_slice(&0x0100u16.to_be_bytes());
+            self.0
+                .then_some(binding)
+                .ok_or("Test adapter changed".into())
         }
     }
 

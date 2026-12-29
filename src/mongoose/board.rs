@@ -20,6 +20,13 @@ pub(super) struct Target<K = nusb::DeviceId> {
 }
 
 pub(super) fn inspect(serial: bool) -> Result<(Target, Device, UsbLayout), String> {
+    inspect_for(serial, None)
+}
+
+fn inspect_for(
+    serial: bool,
+    expected: Option<collection::BoardMatch>,
+) -> Result<(Target, Device, UsbLayout), String> {
     let info = collection::unique_board()?;
     let device = info
         .open()
@@ -29,6 +36,9 @@ pub(super) fn inspect(serial: bool) -> Result<(Target, Device, UsbLayout), Strin
         .active_configuration()
         .map_err(|_| "No active USB configuration.")?;
     let layout = validate_configuration(&config)?;
+    if let Some(binding) = expected {
+        match_watch(binding, collection::board_match(&info, config.as_bytes()))?;
+    }
     let target = Target {
         id: info.id(),
         release: info.device_version(),
@@ -116,18 +126,36 @@ fn run_hardware(expected: &Target) -> Reading {
 
 #[derive(uniffi::Object)]
 pub struct BoardCheck {
+    request_id: u64,
     target: Result<Target, String>,
     started: Instant,
     spent: AtomicBool,
 }
 
-#[uniffi::export]
-pub fn review_board(serial: bool) -> Arc<BoardCheck> {
+fn match_watch(
+    expected: collection::BoardMatch,
+    actual: Option<collection::BoardMatch>,
+) -> Result<(), String> {
+    if actual != Some(expected) {
+        return Err(
+            "USB connection changed after the watch. Decline this request and run a new USB watch."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn review_board(
+    id: u64,
+    serial: bool,
+    binding: collection::BoardMatch,
+) -> Arc<BoardCheck> {
     let target = match ACTIVE.try_lock() {
-        Ok(_guard) => inspect(serial).map(|(target, _, _)| target),
+        Ok(_guard) => inspect_for(serial, Some(binding)).map(|(target, _, _)| target),
         Err(_) => Err("Another adapter operation is active.".into()),
     };
     Arc::new(BoardCheck {
+        request_id: id,
         target,
         started: Instant::now(),
         spent: AtomicBool::new(false),
@@ -170,6 +198,7 @@ impl BoardCheck {
             run_hardware(target.ok_or(Failure::Review)?)
         });
         Arc::new(BoardReport {
+            request_id: self.request_id,
             serial: target.is_some_and(|t| t.port.is_some()),
             release: target.map_or(0, |t| t.release),
             reading,
@@ -179,6 +208,7 @@ impl BoardCheck {
 
 #[derive(uniffi::Object)]
 pub struct BoardReport {
+    pub(crate) request_id: u64,
     serial: bool,
     release: u16,
     reading: Reading,
@@ -222,6 +252,7 @@ impl BoardReport {
             _ => return None,
         };
         Some(Self {
+            request_id: 0,
             serial: serial == 1,
             release: u16::from_be_bytes([a, b]),
             reading,
@@ -288,6 +319,14 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
+    #[test]
+    fn board_review_rejects_missing_or_different_connection() {
+        assert!(match_watch([3; 18], Some([3; 18])).is_ok());
+        assert!(match_watch([3; 18], None).is_err());
+        let mut other = [3; 18];
+        other[17] = 4;
+        assert!(match_watch([3; 18], Some(other)).is_err());
+    }
     #[test]
     fn one_approval_one_adapter() {
         let spent = AtomicBool::new(false);
@@ -464,6 +503,7 @@ mod tests {
             (5, 1, 0x01011001, false),
         ] {
             let report = BoardReport {
+                request_id: 17,
                 serial: true,
                 release: 0x102,
                 reading: Ok(BoardIdentity {
@@ -486,6 +526,43 @@ mod tests {
             let other = BoardReport::decode(&changed).unwrap();
             assert_eq!(other.json()["reference_match"], false);
         }
+    }
+    #[test]
+    #[ignore = "Optional public Linux discovery trace, see TECHNICAL.md"]
+    fn replay_unmodified_linux_discovery() {
+        use sha2::{Digest, Sha256};
+        let trace = std::fs::read_to_string(std::env::var("RR_LINUX_DISCOVERY").unwrap()).unwrap();
+        assert_eq!(
+            crate::gateway::hex(&Sha256::digest(trace.as_bytes())).to_lowercase(),
+            "1ef671b20564eada29cce4ff0f7f3bd34dcd56631eb375200fda950a2505f73e"
+        );
+        let mut packets = trace.lines().skip(3);
+        let mut next = |direction: &str| {
+            let mut fields = packets.next().unwrap().split_ascii_whitespace();
+            fields.next().unwrap();
+            assert_eq!(fields.next(), Some(direction));
+            let hex = fields.next().unwrap();
+            assert_eq!(hex.len() % 2, 0);
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let echo = next("OUT");
+        let echo_reply = next("IN");
+        let board = next("OUT");
+        let board_reply = next("IN");
+        let (r, sent) = replay(vec![echo_reply, board_reply], None);
+        assert_eq!(sent, [echo, board]);
+        assert_eq!(
+            r,
+            Ok(BoardIdentity {
+                kind: 5,
+                state: 2,
+                firmware: 0x01011000,
+                bootloader: 0x01010800
+            })
+        );
     }
     #[test]
     #[ignore = "Optional public B1 USBPcap file, see TECHNICAL.md"]

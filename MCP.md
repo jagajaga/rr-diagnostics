@@ -9,11 +9,11 @@
 
 The helper returns numeric USB details of a possible adapter or one new USB device. It omits names, serial numbers and port paths. It can report an unrelated device if that is what changed. Multiple candidates produce an ambiguous result. Only 18E1:0104 is opened to inspect the active configuration. Even a matching endpoint layout leaves firmware, pins and vehicle support unverified. No interfaces are claimed, no serial port is opened and no vendor or CAN commands are sent. The metadata check ends there.
 
-A single snapshot or a watch that expires on first detection cannot establish stability. Repeat with `wait_seconds` set to 90 if the status is `unstable_observation`. Board advice requires two successive samples matching the device ID, vendor, product, release and candidate classification. The native app independently checks the selected device and configuration again after opening the serial callout or claiming USB interfaces.
+A single snapshot or a watch that expires on first detection cannot establish stability. Repeat with `wait_seconds` set to 90 if the status is `unstable_observation`. Board advice requires two successive samples matching the device ID, vendor, product, release and candidate classification. During board review the Mac compares the USB connection, release and active configuration with the watch. This comparison stays local. The native app independently checks the selected device and configuration again after opening the serial callout or claiming USB interfaces.
 
 ### Optional board check with any supported client
 
-After updating the app, quit and reopen RR Diagnostics and your AI client so the app and MCP helper use the same board format. The app rejects the older request before approval. A rejected or expired request needs a new USB watch.
+After updating the app, quit and reopen RR Diagnostics and your AI client so the app and MCP helper use the same board format. The app rejects the older request before approval. A rejected or expired request needs a new USB watch. Keep the same cable connected throughout. If the Mac reports a changed connection, decline the request, release the session and start a fresh watch. Reconnecting even the same cable can change its USB identity.
 
 In **AI connection**, select your client, **Ask in app** and **Allow USB identification on request**. Apply the setup, restart the client and turn on **Allow until quit**. **Copy USB request** supplies a prompt for the selected client. Keep the vehicle end disconnected throughout. Close other diagnostic tools. Disconnecting the vehicle is a physical check the operator must make.
 

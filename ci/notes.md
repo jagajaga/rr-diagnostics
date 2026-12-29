@@ -2,12 +2,11 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Restart RR Diagnostics and your AI client after updating.** This release adds two [single-module MCP requests](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#request-one-module) for parts or faults and snapshots. Choose the module on the Mac from a saved scan. Review the VIN and operation before reading. Approve sharing separately.
+**Restart RR Diagnostics and your AI client after updating.** The app and helper now check that you are reviewing the same USB connection that the helper saw. Older board requests are rejected. If you unplugged or switched the adapter, decline the old request and start a new watch.
 
-- **OBD-II** adds intake air temperature polling. The [29-bit read](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/obd29.md) follows advertised support masks through 40, distinguishes gauge and absolute rail pressure and checks the masks again. Previously saved logs may omit newly required readings. They remain readable as individual responses.
-- **CAN** groups matching full U-codes across response addresses in MCP, with separate timestamps, status and availability.
-- **I-bus** adds [offline comparisons](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#compare-timed-i-bus-recordings) of independently observed times and labels. It cannot set the clock or write to the display.
-- **[2008 TDV8 research](https://github.com/jagajaga/rr-diagnostics/blob/main/reports/2008%20TDV8%20network%20diagnostics.md)** covers seven photographed EOBD readings, the 2007–09 clock and CAN fault evidence.
+- The Mac compares the USB release and configuration before board approval. The connection identifier stays on the Mac.
+- The [board replay tests](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#disconnected-board-check) cover both exact 16-byte requests from a public Linux capture and responses from a separate Windows capture.
+- [29-bit OBD freeze frames](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#request-an-obd-freeze-frame) remain available for isolated bench tests.
 
 For a first cable check, start the 90-second USB watch before plugging the adapter into the Mac. MCP requires two matching observations and rechecks USB identity before forwarding one board request within 60 seconds. A new watch or release cancels the previous observation. Serial and direct USB operations check for one matching adapter and recheck its identity and configuration before starting the handshake.
 

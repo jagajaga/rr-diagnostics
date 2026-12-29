@@ -831,7 +831,7 @@ impl Diagnostics {
         } else if p.action == "board" {
             let observation = inventory.observation.take()
                 .ok_or("Run collect_usb with wait_seconds 90 first. A stable matching adapter is required for each board request.")?;
-            observation.recheck()?;
+            return app.request_board(observation.recheck()?);
         }
         app.request(p.action)
     }

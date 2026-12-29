@@ -653,9 +653,9 @@ struct TimelineShare: Identifiable {
     let serial = transportSerial
     guard boardRequestCurrent(id, serial: serial) else { return nil }
     busy = true
-    let check = await Task.detached { reviewBoard(serial: serial) }.value
+    let check = await Task.detached { [relay] in relay.reviewBoard(id: id, serial: serial) }.value
     busy = false
-    guard boardRequestCurrent(id, serial: serial), let r = request else { return nil }
+    guard boardRequestCurrent(id, serial: serial), let r = request, let check else { return nil }
     guard !check.warning().isEmpty else {
       notice = check.issue()
       return nil

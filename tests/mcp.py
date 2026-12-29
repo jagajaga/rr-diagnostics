@@ -1057,11 +1057,14 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"W", "current": b"C", "survey": b"S", "identify": b"V",
+        expected = {"board": b"U", "current": b"C", "survey": b"S", "identify": b"V",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "freeze29": b"Z", "telemetry": b"P",
                     "calibration": b"K", "obd29": b"E", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
+        if action == "board":
+            assert peer.recv(18, socket.MSG_WAITALL) == bytes([1,0]) + bytes([3])*16
+            assert set(request) == {"code", "action", "state"}
         assert wait_board("waiting") == request
         return peer
 
@@ -1959,7 +1962,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     # USB inventory start
     with launch_board_helper("--usb") as proc:
         initialize_board()
-        for key in ["serial", "confirmed", "command", "transport", "execute"]:
+        for key in ["serial", "confirmed", "command", "transport", "execute", "binding", "registry_id"]:
             rejected("request_session", action="board", **{key: True})
         wait_board("idle")
         good = bytes([0, 1, 0, 0, 5, 1, 1, 1, 16, 0, 1, 1, 8, 0])
@@ -2042,7 +2045,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
 
         for flags, data in [
             (0, fixture.read_bytes()), (1, good), (2, good), (3, good), (5, good),
-            (4, good[:10]), (4, good[:-1]), (4, good + b"x"), (4, b"\x02" + good[1:]),
+            (4, good[:1] + b"\x01\x01" + good[3:]), (4, good[:10]), (4, good[:-1]), (4, good + b"x"), (4, b"\x02" + good[1:]),
             (4, good[:3] + b"\x05" + bytes(10)), (4, good[:3] + b"\x02" + good[4:]),
         ]:
             with ask_board() as peer:

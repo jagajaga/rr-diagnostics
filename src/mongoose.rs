@@ -6,7 +6,9 @@ mod trace;
 mod trace_tests;
 pub use trace::{UsbTraceReview, inspect_usb_trace};
 mod collection;
-pub use board::{BoardCheck, BoardReport, review_board};
+pub(crate) use board::review_board;
+pub use board::{BoardCheck, BoardReport};
+pub(crate) use collection::BoardMatch;
 mod serial;
 pub use collection::{BoardObservation, collect_usb, watch_usb};
 #[cfg(test)]

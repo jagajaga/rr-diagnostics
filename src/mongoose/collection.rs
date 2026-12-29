@@ -51,24 +51,57 @@ fn scan() -> Result<Vec<(Item<nusb::DeviceId>, nusb::DeviceInfo)>, String> {
         })
         .collect())
 }
-fn inspect(info: &nusb::DeviceInfo) -> Value {
+// Keep the enumeration identity and configuration off the MCP interface.
+// This digest correlates two observations on one Mac. It is not a device
+// credential or proof of adapter authenticity.
+pub(crate) type BoardMatch = [u8; 18];
+
+fn fingerprint(registry: u64, release: u16, config: &[u8]) -> BoardMatch {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::new()
+        .chain_update(b"rr-board-v1")
+        .chain_update(registry.to_be_bytes())
+        .chain_update(release.to_be_bytes())
+        .chain_update(config)
+        .finalize();
+    let mut result = [0; 18];
+    result[..2].copy_from_slice(&release.to_be_bytes());
+    result[2..].copy_from_slice(&hash[..16]);
+    result
+}
+
+pub(super) fn board_match(info: &nusb::DeviceInfo, config: &[u8]) -> Option<BoardMatch> {
+    #[cfg(target_os = "macos")]
+    return Some(fingerprint(
+        info.registry_entry_id(),
+        info.device_version(),
+        config,
+    ));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (info, config);
+        None
+    }
+}
+
+fn inspect(info: &nusb::DeviceInfo) -> (Value, Option<BoardMatch>) {
     let interfaces=info.interfaces().take(32).map(|i|json!({
         "number":i.interface_number(),"class":i.class(),"subclass":i.subclass(),"protocol":i.protocol()
     })).collect::<Vec<_>>();
     let mut report =
         json!({"interfaces":interfaces,"status":"unverified_identifier","device_opened":false});
     if (info.vendor_id(), info.product_id()) != (0x18e1, 0x0104) {
-        return report;
+        return (report, None);
     }
     report["one_matching_serial_port"] = json!(serial::path().is_ok());
     let Ok(device) = info.open().wait() else {
         report["status"] = json!("descriptor_access_failed");
-        return report;
+        return (report, None);
     };
     report["device_opened"] = json!(true);
     let Ok(config) = device.active_configuration() else {
         report["status"] = json!("no_active_configuration");
-        return report;
+        return (report, None);
     };
     let mut endpoints = vec![];
     for interface in config
@@ -78,7 +111,7 @@ fn inspect(info: &nusb::DeviceInfo) -> Value {
         for e in interface.endpoints() {
             if endpoints.len() >= 64 {
                 report["status"] = json!("too_many_endpoints");
-                return report;
+                return (report, None);
             }
             endpoints.push(json!({"interface":interface.interface_number(),"address":format!("{:02X}",e.address()),
                 "type":format!("{:?}",e.transfer_type()),"max_packet":e.max_packet_size()}));
@@ -90,7 +123,12 @@ fn inspect(info: &nusb::DeviceInfo) -> Value {
     } else {
         "different_layout"
     });
-    report
+    let binding = if report["status"] == "reference_layout_only" {
+        board_match(info, config.as_bytes())
+    } else {
+        None
+    };
+    (report, binding)
 }
 
 fn describe<K: Eq>(selected: &[&Item<K>]) -> Value {
@@ -135,6 +173,7 @@ static WATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub struct BoardObservation {
     item: Item<nusb::DeviceId>,
     metadata: Value,
+    binding: BoardMatch,
     at: Instant,
 }
 
@@ -154,7 +193,7 @@ fn matches_observation<K: Eq>(
 }
 
 impl BoardObservation {
-    pub fn recheck(self) -> Result<(), String> {
+    pub fn recheck(self) -> Result<BoardMatch, String> {
         let changed = "USB observation expired or changed. Run collect_usb again.";
         if self.at.elapsed() >= Duration::from_secs(60) {
             return Err(changed.into());
@@ -163,19 +202,22 @@ impl BoardObservation {
         let Some((current, info)) = candidates.next() else {
             return Err(changed.into());
         };
-        if candidates.next().is_some()
-            || self.item != current
+        if candidates.next().is_some() || self.item != current {
+            return Err(changed.into());
+        }
+        let (metadata, binding) = inspect(&info);
+        if binding != Some(self.binding)
             || !matches_observation(
                 &self.item,
                 &self.metadata,
                 &current,
-                &inspect(&info),
+                &metadata,
                 self.at.elapsed(),
             )
         {
             return Err(changed.into());
         }
-        Ok(())
+        Ok(self.binding)
     }
 }
 
@@ -215,11 +257,13 @@ pub fn watch_usb(wait_seconds: u8) -> Result<(String, Option<BoardObservation>),
             if let [only] = selected.as_slice()
                 && let Some((_, info)) = rows.iter().find(|(d, _)| d.key == only.key)
             {
-                report["metadata"] = inspect(info);
+                let (metadata, binding) = inspect(info);
+                report["metadata"] = metadata;
                 advise(&mut report, stable);
-                if stable && report["metadata"]["status"] == "reference_layout_only" {
+                if stable && let Some(binding) = binding {
                     observation = Some(BoardObservation {
                         item: (**only).clone(),
+                        binding,
                         metadata: report["metadata"].clone(),
                         at: Instant::now(),
                     });
@@ -236,6 +280,16 @@ pub fn watch_usb(wait_seconds: u8) -> Result<(String, Option<BoardObservation>),
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn board_fingerprint_distinguishes_reinsertions_with_identical_descriptors() {
+        let key = fingerprint(0x100000005, 0x104, &[1, 2, 3]);
+        assert_eq!(key, fingerprint(0x100000005, 0x104, &[1, 2, 3]));
+        assert_eq!(key[..2], [1, 4]);
+        assert_ne!(key, fingerprint(5, 0x104, &[1, 2, 3]));
+        assert_ne!(key, fingerprint(0x100000005, 0x104, &[1, 2, 4]));
+        assert_ne!(key, fingerprint(0x100000005, 0x105, &[1, 2, 3]));
+    }
+
     #[test]
     fn board_observation_requires_same_device_revision_layout_and_freshness() {
         let item = Item {

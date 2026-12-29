@@ -203,6 +203,7 @@ impl Pending {
         action: String,
         kind: u8,
         selection: Option<(RelayMeasurement, MonitorPlan)>,
+        board: Option<crate::mongoose::BoardMatch>,
     ) -> io::Result<Self> {
         let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
         let mut header = [kind; 5];
@@ -212,6 +213,9 @@ impl Pending {
             u32::from_be_bytes(header[1..].try_into().unwrap())
         );
         let mut message = header.to_vec();
+        if let Some(binding) = board {
+            message.extend(binding);
+        }
         let (measurement, expected_plan) = selection.unzip();
         if let Some(m) = measurement {
             let code = ENGINES
@@ -236,6 +240,14 @@ impl Pending {
         let expires = Instant::now() + REQUEST;
         std::thread::Builder::new().spawn(move || {
             let value = receive(reader, kind, expires, expected_plan).unwrap_or(Outcome::Closed);
+            let value = match &value {
+                Outcome::Ready(Payload::Board(report), _)
+                    if !board.is_some_and(|b| b[..2] == report.payload()[1..3]) =>
+                {
+                    Outcome::Closed
+                }
+                _ => value,
+            };
             *result.lock().unwrap() = value;
         })?;
         Ok(Self {
@@ -300,7 +312,10 @@ impl AppClient {
             })
     }
     pub fn request(&self, action: String) -> Result<String, String> {
-        self.submit(action, None)
+        self.submit(action, None, None)
+    }
+    pub fn request_board(&self, binding: crate::mongoose::BoardMatch) -> Result<String, String> {
+        self.submit("board".into(), None, Some(binding))
     }
     pub fn request_measurement(
         &self,
@@ -316,12 +331,13 @@ impl AppClient {
         // The helper keeps its own verified order to check the returned log.
         // Single-key logs use the original format with no plan in the header.
         let plan = db.monitor_plan(m.year, &m.engine, &keys)?;
-        self.submit("measurement".into(), Some((m, plan)))
+        self.submit("measurement".into(), Some((m, plan)), None)
     }
     fn submit(
         &self,
         action: String,
         selection: Option<(RelayMeasurement, MonitorPlan)>,
+        board: Option<crate::mongoose::BoardMatch>,
     ) -> Result<String, String> {
         let mut current = self.0.lock().unwrap();
         let kind = match action.as_str() {
@@ -349,7 +365,8 @@ impl AppClient {
             "cal29" => b'L',
             "telemetry" => b'P',
             "timeline" => b'T',
-            "board" => BOARD_REQUEST,
+            "board" if board.is_some() => BOARD_REQUEST,
+            "board" => return Err("Run a fresh USB watch before board review.".into()),
             "release" => {
                 *current = None;
                 return Ok(json!({"state":"idle"}).to_string());
@@ -365,7 +382,7 @@ impl AppClient {
         {
             return Err("Release the previous request first".into());
         }
-        let p = Pending::start(action, kind, selection).map_err(
+        let p = Pending::start(action, kind, selection, board).map_err(
             |_| "Open RR Diagnostics on this account and enable local requests in AI connection.",
         )?;
         // A fast reply must still be read through coverage after the request.
@@ -387,6 +404,18 @@ mod tests {
             .unwrap();
         writer.write_all(bytes).unwrap();
         receive(reader, kind, Instant::now() + REQUEST, None)
+    }
+
+    #[test]
+    fn board_request_requires_a_watch_even_for_native_clients() {
+        let client = AppClient::default();
+        assert!(
+            client
+                .request("board".into())
+                .unwrap_err()
+                .contains("USB watch")
+        );
+        assert_eq!(client.snapshot().status["state"], "idle");
     }
 
     #[test]
