@@ -103,32 +103,39 @@ fn inspect(info: &nusb::DeviceInfo) -> (Value, Option<BoardMatch>) {
         report["status"] = json!("no_active_configuration");
         return (report, None);
     };
+    let binding = describe_config(&mut report, &config, info.speed())
+        .then(|| board_match(info, config.as_bytes()))
+        .flatten();
+    (report, binding)
+}
+
+fn describe_config(
+    report: &mut Value,
+    config: &nusb::descriptors::ConfigurationDescriptor<'_>,
+    speed: Option<nusb::Speed>,
+) -> bool {
+    report["configuration"] = json!({"value":config.configuration_value(), "interfaces":config.num_interfaces(),
+        "speed":speed.map(|s|format!("{s:?}"))});
     let mut endpoints = vec![];
-    for interface in config
-        .interface_alt_settings()
-        .filter(|i| i.alternate_setting() == 0)
-    {
+    for interface in config.interface_alt_settings() {
         for e in interface.endpoints() {
             if endpoints.len() >= 64 {
                 report["status"] = json!("too_many_endpoints");
-                return (report, None);
+                return false;
             }
-            endpoints.push(json!({"interface":interface.interface_number(),"address":format!("{:02X}",e.address()),
-                "type":format!("{:?}",e.transfer_type()),"max_packet":e.max_packet_size()}));
+            endpoints.push(json!({"interface":interface.interface_number(),"alternate":interface.alternate_setting(),
+                "address":format!("{:02X}",e.address()), "attributes":e.attributes(), "interval":e.interval(),
+                "type":format!("{:?}",e.transfer_type()),"max_packet":e.max_packet_size(),"raw_max_packet":e.max_packet_size_raw()}));
         }
     }
     report["endpoints"] = json!(endpoints);
-    report["status"] = json!(if validate_configuration(&config).is_ok() {
-        "reference_layout_only"
-    } else {
-        "different_layout"
-    });
-    let binding = if report["status"] == "reference_layout_only" {
-        board_match(info, config.as_bytes())
-    } else {
-        None
-    };
-    (report, binding)
+    if let Err(issue) = validate_configuration(config, speed) {
+        report["status"] = json!("different_layout");
+        report["layout_issue"] = json!(issue);
+        return false;
+    }
+    report["status"] = json!("reference_layout_only");
+    true
 }
 
 fn describe<K: Eq>(selected: &[&Item<K>]) -> Value {
@@ -400,4 +407,50 @@ pub(super) fn unique_board() -> Result<nusb::DeviceInfo, String> {
         return Err("This USB ID has no supported board check.".into());
     }
     Ok(info)
+}
+
+#[test]
+fn report_explains_mismatch_without_granting_review() {
+    use super::layout::tests::SPLIT;
+    use nusb::{Speed, descriptors::ConfigurationDescriptor};
+    let describe = |raw: &[u8]| {
+        let mut report = json!({});
+        let eligible = describe_config(
+            &mut report,
+            &ConfigurationDescriptor::new(raw).unwrap(),
+            Some(Speed::Full),
+        );
+        (eligible, report)
+    };
+    let (eligible, report) = describe(&SPLIT);
+    assert!(eligible);
+    assert_eq!(report["status"], "reference_layout_only");
+    assert_eq!(report["configuration"]["interfaces"], 2);
+    assert_eq!(report["configuration"]["speed"], "Full");
+    assert!(report.get("layout_issue").is_none());
+
+    let mut raw = SPLIT;
+    raw[51] = 8;
+    let (eligible, report) = describe(&raw);
+    assert!(!eligible);
+    assert_eq!(report["status"], "different_layout");
+    assert!(
+        report["layout_issue"]
+            .as_str()
+            .unwrap()
+            .contains("packet size")
+    );
+    assert_eq!(report["endpoints"][2]["max_packet"], 64);
+    assert_eq!(report["endpoints"][2]["raw_max_packet"], 2112);
+    let mut raw = SPLIT;
+    raw[33] = 1;
+    let (eligible, report) = describe(&raw);
+    assert!(!eligible);
+    assert_eq!(report["endpoints"][2]["alternate"], 1);
+    assert!(
+        report["layout_issue"]
+            .as_str()
+            .unwrap()
+            .contains("alternate")
+    );
 }

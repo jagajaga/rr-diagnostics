@@ -9,6 +9,8 @@
 
 The helper returns numeric USB details of a possible adapter or one new USB device. It omits names, serial numbers and port paths. It can report an unrelated device if that is what changed. Multiple candidates produce an ambiguous result. Only 18E1:0104 is opened to inspect the active configuration. Even a matching endpoint layout leaves firmware, pins and vehicle support unverified. No interfaces are claimed, no serial port is opened and no vendor or CAN commands are sent. The metadata check ends there.
 
+If `metadata.status` is `different_layout`, stop at identification. Read `metadata.layout_issue` alongside `metadata.configuration` and `metadata.endpoints`. The latter includes alternate settings, transfer attributes, intervals and both the decoded and raw maximum packet fields. An unknown link speed appears as `null`. These details help compare a new revision without sending a board query. More than 64 endpoints produces `too_many_endpoints` and no review.
+
 A single snapshot or a watch that expires on first detection cannot establish stability. Repeat with `wait_seconds` set to 90 if the status is `unstable_observation`. Board advice requires two successive samples matching the device ID, vendor, product, release and candidate classification. During board review the Mac compares the USB connection, release and active configuration with the watch. This comparison stays local. The native app independently checks the selected device and configuration again after opening the serial callout or claiming USB interfaces.
 
 ### Check the open app before inserting the cable

@@ -35,7 +35,7 @@ fn inspect_for(
     let config = device
         .active_configuration()
         .map_err(|_| "No active USB configuration.")?;
-    let layout = validate_configuration(&config)?;
+    let layout = validate_configuration(&config, info.speed())?;
     if let Some(binding) = expected {
         match_watch(binding, collection::board_match(&info, config.as_bytes()))?;
     }

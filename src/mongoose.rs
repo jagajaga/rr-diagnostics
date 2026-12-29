@@ -22,7 +22,6 @@ static ACTIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use crate::wire::{Bus, Mode, Pipe, exchange};
 use nusb::{
     Device, MaybeFuture,
-    descriptors::TransferType,
     transfer::{
         Buffer, Bulk, ControlOut, ControlType, In, Interrupt, Out, Recipient, TransferError,
     },
@@ -38,27 +37,8 @@ pub fn identity(vid: u16, pid: u16) -> &'static str {
     }
 }
 
-#[derive(Default)]
-struct Layout {
-    bulk_in: usize,
-    bulk_out: usize,
-    interrupt_in: Vec<(u8, u8, usize)>,
-}
-impl Layout {
-    fn validate(&self) -> Result<(u8, u8, usize), String> {
-        match self.interrupt_in.as_slice() {
-            [entry]
-                if self.bulk_in == 1
-                    && self.bulk_out == 1
-                    && entry.1 == 0x83
-                    && (1..=1024).contains(&entry.2) =>
-            {
-                Ok(*entry)
-            }
-            _ => Err("Unexpected interface layout. No control request sent.".into()),
-        }
-    }
-}
+mod layout;
+use layout::{UsbLayout, validate_configuration};
 
 trait Bench {
     fn session(&mut self, open: bool) -> Result<(), String>;
@@ -133,58 +113,15 @@ impl Pipe for Pipes {
         Ok(())
     }
     fn receive(&mut self, wait: Duration) -> Result<Option<Vec<u8>>, String> {
-        let c = self.input.transfer_blocking(Buffer::new(8192), wait);
+        let c = self
+            .input
+            .transfer_blocking(Buffer::new(layout::READ_SIZE), wait);
         match c.status {
             Ok(()) => Ok(Some(c.buffer.to_vec())),
             Err(TransferError::Cancelled) if c.actual_len == 0 => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
-}
-
-struct UsbLayout {
-    interrupt: (u8, u8, usize),
-    bulk: u8,
-    numbers: std::collections::BTreeSet<u8>,
-}
-fn validate_configuration(
-    config: &nusb::descriptors::ConfigurationDescriptor<'_>,
-) -> Result<UsbLayout, String> {
-    let mut layout = Layout::default();
-    let mut bulk = None;
-    let mut numbers = std::collections::BTreeSet::new();
-    for intf in config
-        .interface_alt_settings()
-        .filter(|i| i.alternate_setting() == 0)
-    {
-        for ep in intf.endpoints() {
-            let addr = ep.address();
-            if ep.transfer_type() == TransferType::Bulk {
-                if !matches!(addr, 0x82 | 0x01)
-                    || bulk.is_some_and(|n| n != intf.interface_number())
-                {
-                    return Err("Bulk layout differs from the JLR reference".into());
-                }
-                bulk = Some(intf.interface_number());
-            }
-            match (ep.transfer_type(), addr & 0x80 != 0) {
-                (TransferType::Bulk, true) => layout.bulk_in += 1,
-                (TransferType::Bulk, false) => layout.bulk_out += 1,
-                (TransferType::Interrupt, true) => {
-                    layout
-                        .interrupt_in
-                        .push((intf.interface_number(), addr, ep.max_packet_size()))
-                }
-                _ => continue,
-            }
-            numbers.insert(intf.interface_number());
-        }
-    }
-    Ok(UsbLayout {
-        interrupt: layout.validate()?,
-        bulk: bulk.ok_or("Missing JLR bulk interface")?,
-        numbers,
-    })
 }
 
 fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
@@ -249,7 +186,7 @@ fn session<T>(
 fn claim(
     device: &Device,
     layout: UsbLayout,
-) -> Result<(Usb<'_>, Vec<nusb::Interface>, u8), String> {
+) -> Result<(Usb<'_>, Vec<nusb::Interface>, layout::BulkLayout), String> {
     let UsbLayout {
         interrupt: (number, address, length),
         numbers,
@@ -271,6 +208,9 @@ fn claim(
     let status = intf
         .endpoint::<Interrupt, In>(address)
         .map_err(|e| e.to_string())?;
+    if status.max_packet_size() != length {
+        return Err("Claimed interrupt packet size differs from USB descriptor".into());
+    }
     let usb = Usb {
         device,
         status,
@@ -279,15 +219,17 @@ fn claim(
     Ok((usb, claims, bulk))
 }
 
-fn pipes(claims: &[nusb::Interface], bulk: u8) -> Result<Pipes, String> {
+fn pipes(claims: &[nusb::Interface], expected: layout::BulkLayout) -> Result<Pipes, String> {
     let bulk = claims
         .iter()
-        .find(|i| i.interface_number() == bulk)
+        .find(|i| i.interface_number() == expected.number)
         .ok_or("Missing JLR bulk interface")?;
-    Ok(Pipes {
-        input: bulk.endpoint::<Bulk, In>(0x82).map_err(|e| e.to_string())?,
-        output: bulk.endpoint::<Bulk, Out>(1).map_err(|e| e.to_string())?,
-    })
+    let input = bulk.endpoint::<Bulk, In>(0x82).map_err(|e| e.to_string())?;
+    let output = bulk.endpoint::<Bulk, Out>(1).map_err(|e| e.to_string())?;
+    if input.max_packet_size() != expected.rx || output.max_packet_size() != expected.tx {
+        return Err("Unsupported claimed USB bulk packet size".into());
+    }
+    Ok(Pipes { input, output })
 }
 
 #[derive(uniffi::Record)]
@@ -747,17 +689,6 @@ mod tests {
     #[test]
     fn guard() {
         assert!(mongoose_bench(false).contains("confirmation"));
-        assert!(Layout::default().validate().is_err());
-        let mut l = Layout {
-            bulk_in: 1,
-            bulk_out: 1,
-            interrupt_in: vec![(0, 129, 16)],
-        };
-        assert!(l.validate().is_err());
-        l.interrupt_in[0].1 = 0x83;
-        assert!(l.validate().is_ok());
-        l.bulk_out = 2;
-        assert!(l.validate().is_err());
         assert_ne!(identity(0x18e1, 0x0107), identity(0x18e1, 0x0104))
     }
 }
