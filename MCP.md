@@ -4,12 +4,27 @@
 
 1. Move RRDiagnostics.app to Applications and open **AI connection → Claude-Persist**. Keep **Ask in app** selected. Turn on **Allow USB identification on request**. Close Claude Code before changing its settings.
 2. Choose **Set up Claude-Persist** and review the permission. This registers `rr-diagnostics-persist` under `mcpServers` in `~/.claude.json`. Claude Code can also use this server. Existing `rr-diagnostics` entries are separate.
-3. Turn on **Allow until quit** for board requests. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run `coverage` and `collect_usb`. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
+3. Turn on **Allow until quit** for board requests. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run [`check_connection`](#check-the-open-app-before-inserting-the-cable) before `collect_usb`. Keep both ends unplugged during this first check. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
 4. When the chat starts the 90-second watch, **plug only the cable into the Mac**. Leave the vehicle end disconnected. Approve a macOS accessory prompt if shown. No Terminal commands or manual log transfer are needed. An unknown device that was already present can be missed. Repeat with it unplugged at the start.
 
 The helper returns numeric USB details of a possible adapter or one new USB device. It omits names, serial numbers and port paths. It can report an unrelated device if that is what changed. Multiple candidates produce an ambiguous result. Only 18E1:0104 is opened to inspect the active configuration. Even a matching endpoint layout leaves firmware, pins and vehicle support unverified. No interfaces are claimed, no serial port is opened and no vendor or CAN commands are sent. The metadata check ends there.
 
 A single snapshot or a watch that expires on first detection cannot establish stability. Repeat with `wait_seconds` set to 90 if the status is `unstable_observation`. Board advice requires two successive samples matching the device ID, vendor, product, release and candidate classification. During board review the Mac compares the USB connection, release and active configuration with the watch. This comparison stays local. The native app independently checks the selected device and configuration again after opening the serial callout or claiming USB interfaces.
+
+### Check the open app before inserting the cable
+
+With RR Diagnostics open and **Allow until quit** enabled, call `check_connection` with `{}` through the configured helper. The **Test server** button verifies a fresh copy of the bundled helper. This check also tests whether the helper your chat actually uses can reach the app. It sends a five-byte local query to the private relay. It neither enumerates USB devices nor opens a review, and returns no capture or hardware details.
+
+| Status | What to do |
+| --- | --- |
+| `ready` | Compare `app_version` and `helper_version` with the installed release. Require `usb_identification` to be true for a cable watch. If false, enable **Allow USB identification on request**, apply setup and restart your client. |
+| `disabled` | Select **Ask in app** and apply setup. |
+| `unavailable` | Check that the app is running on the same account with **Allow until quit** enabled. |
+| `busy` | Check `coverage.app_session`. Leave other requests alone. A closed request can still belong to another chat. |
+| `unconfirmed` | No valid version reply. Look for an older app, an unresponsive window or another pending review. |
+| `version_mismatch` or missing tool | Quit and reopen RR Diagnostics and your AI client. Confirm they use the same installed copy and check again. |
+
+[Claude-Persist keeps a running helper](https://github.com/jagajaga/claude-persist-apps/blob/18e9ce198dd43057f8bab59797d0806aa3b58fce/desktop/src/main/kotlin/me/jagajaga/persist/desktop/hands/LocalMcp.kt#L83-L153) while its configuration is unchanged. Replacing the app bundle at the same path can leave a previous helper running. Restart before watching for USB insertion. Keep the same helper running from discovery through board review. A successful version check cannot establish device compatibility or grant access. The reported `vehicle_verified` is always false.
 
 ### Optional board check with any supported client
 
@@ -415,6 +430,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 
 | Name | Input and output |
 | --- | --- |
+| check_connection | No arguments. Tests the running app and helper versions without opening USB or requesting data. |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
 | request_session | action of current, identify, [vin29](#request-a-29-bit-obd-vin), survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [readiness29](#request-29-bit-readiness), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), [telemetry](#request-obd-telemetry), [telemetry29](#request-29-bit-obd-telemetry), timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |

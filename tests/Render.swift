@@ -3,6 +3,13 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--board") {
+      try testRelay(linkOnly: true)
+      if CommandLine.arguments.contains("--board") {
+        try testRelay(boardOnly: true)
+        return
+      }
+    }
     if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--exchanges") {
       try testRecordedExchanges()
       if CommandLine.arguments.contains("--exchanges") { return }
@@ -76,10 +83,6 @@ import SwiftUI
     }
     if CommandLine.arguments.contains("--identify") {
       try testRelay(identifyOnly: true)
-      return
-    }
-    if CommandLine.arguments.contains("--board") {
-      try testRelay(boardOnly: true)
       return
     }
     if CommandLine.arguments.contains("--broadcast") {

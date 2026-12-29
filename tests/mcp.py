@@ -129,7 +129,7 @@ def check_catalog():
     tools = rpc('tools/list', {})['result']['tools']
     requests = {'request_session', 'request_measurement'}
     read_only = {
-        'analyze_capture', 'collect_usb', 'compare_broadcasts', 'compare_clock', 'compare_configurations', 'compare_display', 'compare_events',
+        'analyze_capture', 'check_connection', 'collect_usb', 'compare_broadcasts', 'compare_clock', 'compare_configurations', 'compare_display', 'compare_events',
         'compare_heights', 'compare_scans', 'compare_series', 'compare_states', 'coverage',
         'diagnose_session', 'extract_field', 'identify_vehicle', 'inspect_packets',
         'list_configuration', 'list_measurements', 'list_monitor_options',
@@ -1161,6 +1161,53 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         initialize_board()
         rejected("request_session", action="board")
         wait_board("idle")
+
+    # Connection check start
+    from concurrent.futures import ThreadPoolExecutor
+    with subprocess.Popen([helper], env=dict(os.environ, HOME=home),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        initialize_board()
+        check_catalog()
+        disabled = json.loads(call("check_connection"))
+        assert disabled["status"] == "disabled" and disabled["app_version"] is None
+        version = disabled["helper_version"]
+        assert not disabled["usb_identification"] and not disabled["vehicle_verified"]
+        assert set(disabled) == {"status", "app_version", "helper_version", "usb_identification", "vehicle_verified", "next"}
+    for allow in (False, True):
+        options = ["--usb"] if allow else []
+        with launch_board_helper(*options) as proc, ThreadPoolExecutor(1) as pool:
+            initialize_board()
+            rejected("check_connection", action="board")
+            for reply, state, expected in [
+                (b"!RR01" + version.encode(), "ready", version),
+                (b"!RR0199.0.1", "version_mismatch", "99.0.1"),
+                (b"!RR01", "unconfirmed", None),
+                (b"!RR020.3.0", "unconfirmed", None),
+                (b"!RR010.3.001", "unconfirmed", None),
+                (b"!RR010.3.1\0unexpected", "unconfirmed", None),
+                (b"!RR01" + b"7"*35, "unconfirmed", None),
+                (b"", "unconfirmed", None),
+            ]:
+                response = pool.submit(call, "check_connection")
+                with listener.accept()[0] as check:
+                    check.settimeout(3)
+                    assert check.recv(5, socket.MSG_WAITALL) == b"?RR01"
+                    if reply:
+                        check.sendall(reply[:3])
+                        check.sendall(reply[3:])
+                result = json.loads(response.result(timeout=5))
+                assert result["status"] == state and result["app_version"] == expected, result
+                assert result["usb_identification"] is allow and result["vehicle_verified"] is False
+                assert result["helper_version"] == version and set(result) == set(disabled)
+                wait_board("idle")
+            rejected("request_session", action="board")
+            with ask_board("current") as active:
+                before = wait_board("waiting")
+                assert json.loads(call("check_connection"))["status"] == "busy"
+                assert wait_board("waiting") == before
+                release_board()
+    print("MCP connection check passed for version", version, "without USB access")
+    # Connection check end
 
     # Exchanges start
     exchange_path = Path("tests/fixtures/exchanges.csv")

@@ -14,6 +14,8 @@ The [2008 TDV8 network report](reports/2008%20TDV8%20network%20diagnostics.md) c
 
 On Apple Silicon with macOS 14 or newer, expand RRDiagnostics-arm64.zip and drag RRDiagnostics.app into Applications. This build has an ad hoc signature and no Apple notarization. Gatekeeper may block downloaded copies. Building from reviewed source is an option. No background service, kernel extension or Windows runtime is needed.
 
+Before connecting the adapter, [check the running app and helper](MCP.md#check-the-open-app-before-inserting-the-cable) from your AI client. After updating, restart both apps. Keep both ends unplugged until the USB watch starts, then connect the USB end alone.
+
 ## Keep a private copy before changes
 
 Open **Archives** to [save an encrypted copy](docs/archives.md) of the open recording, the original SDD summary XML or both. Pairing checks the full VIN. Unlock the archive to verify it and extract the original files into a new folder. The app cannot restore a vehicle from these files.

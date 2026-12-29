@@ -886,6 +886,46 @@ impl Diagnostics {
         Ok(correlations([p.off_1, p.on_1, p.off_2, p.on_2])?.to_string())
     }
     #[tool(
+        description = "Before inserting a cable, check the running Mac app and helper versions with a local round trip. Requires Ask in app and Allow until quit. No USB activity or session request. Before collect_usb require status ready and usb_identification true.",
+        annotations(read_only_hint = true, destructive_hint = false)
+    )]
+    async fn check_connection(
+        &self,
+        Parameters(_): Parameters<NoArguments>,
+    ) -> Result<String, String> {
+        let (status, version) = if let Some(app) = self.app.clone() {
+            tokio::task::spawn_blocking(move || app.check_connection())
+                .await
+                .map_err(|_| "Connection check interrupted".to_string())?
+        } else {
+            ("disabled", None)
+        };
+        let next = match status {
+            "ready" if self.usb => {
+                "Ready for USB identification only. Keep the vehicle end disconnected."
+            }
+            "ready" => {
+                "Select Allow USB identification on request, apply setup and restart your client."
+            }
+            "disabled" => "Choose Ask in app, apply setup and restart your client.",
+            "busy" => "A request already exists. Check coverage and leave other sessions alone.",
+            "version_mismatch" => {
+                "Quit and reopen RR Diagnostics and your AI client using the same installed release."
+            }
+            "unavailable" => {
+                "Open RR Diagnostics on this account and turn on Allow until quit in AI connection."
+            }
+            _ => {
+                "No valid reply. Check for another pending request or an older app. Keep the cable disconnected."
+            }
+        };
+        Ok(json!({
+            "status":status, "helper_version":env!("CARGO_PKG_VERSION"), "app_version":version,
+            "usb_identification":self.usb, "vehicle_verified":false, "next":next
+        })
+        .to_string())
+    }
+    #[tool(
         description = "With --app --usb, watch this Mac for up to 90 seconds for a possible adapter or one new USB device. Zero returns a snapshot only. For board review use a 90-second watch before insertion. Returns numeric metadata only. Ask the owner to insert only the cable. No interface claim, firmware commands or vehicle traffic.",
         annotations(read_only_hint = true)
     )]

@@ -15,6 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Separate from the operator request vocabulary. A check cannot create a
+// RelayRequest, carry an approval code or select any USB operation.
+const CHECK: &[u8; 5] = b"?RR01";
+const CHECK_REPLY: &str = concat!("!RR01", env!("CARGO_PKG_VERSION"));
+
 const LIMIT: usize = 8_388_608;
 const MODULE_ACTIONS: [(u8, &str); 2] = [(b'N', "parts"), (b'Q', "archive")];
 fn module_action(kind: u8) -> Option<&'static str> {
@@ -193,6 +198,12 @@ impl Peer {
                     Ok(n) => self.used += n,
                     Err(e) => return e.kind() == ErrorKind::WouldBlock,
                 }
+            }
+            if &self.header[..self.used] == CHECK {
+                // A short write or a busy socket is a failed check. Never
+                // retain the connection or turn trailing bytes into a request.
+                let _ = self.socket.write_all(CHECK_REPLY.as_bytes());
+                return false;
             }
             let ds2 = ds2_action(self.header[0]);
             let module = module_action(self.header[0]);
@@ -624,6 +635,47 @@ pub use client::{AppClient, Mode01Evidence, SessionView};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_check_cannot_start_or_displace_a_review() {
+        let dir = std::env::temp_dir().join(format!("rr-check-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = |data: &[u8]| {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(data).unwrap();
+            socket
+        };
+        let mut check = open(b"?RR");
+        assert!(relay.poll().is_none());
+        check.write_all(b"01").unwrap();
+        assert!(relay.poll().is_none());
+        let mut answer = Vec::new();
+        check.read_to_end(&mut answer).unwrap();
+        assert_eq!(answer, CHECK_REPLY.as_bytes());
+        for packet in [&b"?RR02"[..], b"?RR01C1234", b"?RR01U1234"] {
+            let mut socket = open(packet);
+            assert!(relay.poll().is_none());
+            let mut bytes = vec![];
+            let _ = socket.read_to_end(&mut bytes);
+            assert!(
+                bytes.is_empty() || (packet.starts_with(CHECK) && bytes == CHECK_REPLY.as_bytes())
+            );
+            assert!(relay.poll().is_none());
+        }
+        let _active = open(b"C1234");
+        let req = relay.poll().unwrap();
+        let mut other = open(CHECK);
+        assert_eq!(relay.poll().unwrap().id, req.id);
+        assert!(!matches!(other.read(&mut [0; 8]), Ok(1..)));
+        assert!(!relay.poll().unwrap().shared);
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn ds2_grant_is_scoped_to_one_complete_new_recording() {

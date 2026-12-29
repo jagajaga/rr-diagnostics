@@ -2,10 +2,7 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Review emissions readiness by address.** The [new 29-bit OBD read](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/obd29.md#read-emissions-readiness) shows the lamp request, reported code count, supported monitors and available counters since codes were cleared. Compare the current cycle with the period since clear in Systems, Fault codes or Session.
-
-- MCP can request this read with `readiness29`. The operator approves reading and sharing separately.
-- Tested with software responses and a virtual Mac serial port. A completed monitor gives no pass or fail verdict. This operation never clears codes.
+**Check the Mac connection before plugging in.** Restart RR Diagnostics and your AI client after installing. Enable **Allow until quit** in **AI connection**. The copied USB request now calls [check_connection](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#check-the-open-app-before-inserting-the-cable) to confirm the running helper reaches a matching app version. This check does not touch USB, open a review or read vehicle data.
 
 For a first cable check, start the 90-second USB watch before plugging the adapter into the Mac. MCP requires two matching observations and rechecks USB identity before forwarding one board request within 60 seconds. A new watch or release cancels the previous observation. Serial and direct USB operations check for one matching adapter and recheck its identity and configuration before starting the handshake.
 

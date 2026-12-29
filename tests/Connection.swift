@@ -75,7 +75,7 @@ func testConnection() throws {
 }
 
 @MainActor func testRelay(
-  boardOnly: Bool = false, identifyOnly: Bool = false, vin29Only: Bool = false, inspectionOnly: Bool = false,
+  linkOnly: Bool = false, boardOnly: Bool = false, identifyOnly: Bool = false, vin29Only: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
   freezeOnly: Bool = false, calibrationOnly: Bool = false, emissionsOnly: Bool = false, readiness29Only: Bool = false, fault29Only: Bool = false, cal29Only: Bool = false, freeze29Only: Bool = false, ds2Only: Bool = false,
   telemetryOnly: Bool = false, telemetry29Only: Bool = false, addressOnly: Bool = false, moduleOnly: Bool = false
@@ -90,7 +90,9 @@ func testConnection() throws {
   let bundled = fm.currentDirectoryPath + "/out/RRDiagnostics.app/Contents/Helpers/rr-mcp"
   p.executableURL = URL(
     fileURLWithPath: ProcessInfo.processInfo.environment["RR_HELPER"] ?? bundled)
-  if boardOnly {
+  if linkOnly {
+    p.arguments = ["--app", "--usb"]
+  } else if boardOnly {
     try Data().write(to: root.appendingPathComponent("rr-test-usb-peer"))
     p.executableURL = URL(fileURLWithPath: fm.currentDirectoryPath + "/out/usb_peer")
     p.arguments = ["--app", "--usb"]
@@ -126,6 +128,12 @@ func testConnection() throws {
     while line.last != 10 {
       var fd = pollfd(
         fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+      if (params["name"] as? String) == "check_connection" {
+        for _ in 0..<200 {
+          s.tick()
+          if poll(&fd, 1, 20) != 0 { break }
+        }
+      }
       precondition(poll(&fd, 1, 5000) > 0, "MCP timeout")
       let chunk = output.fileHandleForReading.availableData
       precondition(!chunk.isEmpty)
@@ -143,6 +151,7 @@ func testConnection() throws {
       return [:]
     }
     let text = (result!["content"] as! [Object])[0]["text"] as! String
+    precondition(result?["isError"] as? Bool != true, "Unexpected MCP error in \(tool) · \(text)")
     return try! JSONSerialization.jsonObject(with: Data(text.utf8)) as! Object
   }
   func waitFor(_ state: String) {
@@ -189,10 +198,26 @@ func testConnection() throws {
     ])
   _ = rpc("notifications/initialized", [:], notify: true)
   waitFor("idle")
-  if !boardOnly { _ = call("collect_usb", ["wait_seconds": 0], reject: true) }
+  if !boardOnly && !linkOnly { _ = call("collect_usb", ["wait_seconds": 0], reject: true) }
   _ = call("request_session", ["action": "current"], reject: true)
+  if linkOnly || boardOnly {
+    precondition(call("check_connection")["status"] as? String == "unavailable")
+  }
   s.allowRequests(true, home: root)
   precondition(s.listening)
+  if linkOnly || boardOnly {
+    let check = call("check_connection")
+    precondition(check["status"] as? String == "ready" && check["usb_identification"] as? Bool == true)
+    precondition(check["app_version"] as? String == check["helper_version"] as? String)
+    precondition(check["vehicle_verified"] as? Bool == false && s.request == nil && !s.adapterActive)
+    waitFor("idle")
+    print("Connection check · real Mac relay answered without a grant or USB request")
+    if linkOnly {
+      s.allowRequests(false)
+      precondition(call("check_connection")["status"] as? String == "unavailable")
+      return
+    }
+  }
   _ = call("request_session", ["action": "survey", "year": 2008], reject: true)
   _ = call("request_session", ["action": "write"], reject: true)
   let fixture = try String(contentsOfFile: "tests/sample.log", encoding: .utf8)
@@ -1670,7 +1695,7 @@ func testConnection() throws {
   }
   if boardOnly {
     let prompt = Connection(client: .persist, helper: bundled, args: ["--app", "--usb"]).usbPrompt
-    for term in ["reference_layout_only", "within 60 seconds", "vehicle end", "action board", "coverage.app_session.board"] {
+    for term in ["check_connection", "usb_identification", "reference_layout_only", "within 60 seconds", "vehicle end", "action board", "coverage.app_session.board"] {
       precondition(prompt.contains(term))
     }
     for client in Client.allCases where client != .persist {
@@ -1685,6 +1710,8 @@ func testConnection() throws {
     _ = call("request_session", ["action": "board"], reject: true)
     precondition(call("collect_usb", ["wait_seconds": 90])["synthetic"] as? Bool == true)
     let id = ask("board")
+    precondition(call("check_connection")["status"] as? String == "busy")
+    precondition(s.request?.id == id && s.request?.shared == false)
     precondition(s.boardRequestCurrent(id, serial: false))
     precondition(!s.canShare && s.requestedCapture == nil && s.sharedBoardSummary == nil)
     s.share(id, revision: revision)

@@ -339,7 +339,77 @@ impl Pending {
         view
     }
 }
+// This only tests the path to the running app. A local version reply
+// cannot authenticate a process or provide any hardware evidence.
+fn check_reply(mut stream: UnixStream) -> io::Result<String> {
+    let end = Instant::now() + Duration::from_secs(3);
+    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+    stream.write_all(CHECK)?;
+    let mut reply = [0; 40];
+    let mut count = 0;
+    loop {
+        if count == reply.len() || Instant::now() >= end {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        // On Darwin, resetting SO_RCVTIMEO after the peer closed can
+        // return EINVAL even with a complete reply waiting in the buffer.
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = end.saturating_duration_since(Instant::now()).as_millis() as i32;
+        // SAFETY: fd is one writable pollfd and the stream owns it for this call.
+        match unsafe { libc::poll(&mut fd, 1, ms) } {
+            -1 => return Err(io::Error::last_os_error()),
+            0 => return Err(ErrorKind::TimedOut.into()),
+            _ => {}
+        }
+        let n = stream.read(&mut reply[count..])?;
+        if n == 0 {
+            break;
+        }
+        count += n;
+    }
+    let version = std::str::from_utf8(&reply[..count])
+        .ok()
+        .and_then(|s| s.strip_prefix("!RR01"))
+        .filter(|s| {
+            let mut fields = s.split('.');
+            (0..3).all(|_| {
+                fields
+                    .next()
+                    .is_some_and(|p| p.parse::<u32>().is_ok_and(|n| n.to_string() == p))
+            }) && fields.next().is_none()
+        })
+        .ok_or(ErrorKind::InvalidData)?;
+    Ok(version.to_owned())
+}
+
 impl AppClient {
+    pub fn check_connection(&self) -> (&'static str, Option<String>) {
+        // Keep the one-request relay available to an existing review.
+        let Ok(current) = self.0.try_lock() else {
+            return ("busy", None);
+        };
+        if current.is_some() {
+            return ("busy", None);
+        }
+        drop(current); // Never hold the session lock while waiting for the UI.
+        let Some(socket) = std::env::var_os("HOME")
+            .and_then(|home| endpoint(Path::new(&home), false).ok())
+            .and_then(|path| UnixStream::connect(path).ok())
+        else {
+            return ("unavailable", None);
+        };
+        match check_reply(socket) {
+            Ok(version) if version == env!("CARGO_PKG_VERSION") => ("ready", Some(version)),
+            Ok(version) => ("version_mismatch", Some(version)),
+            Err(_) => ("unconfirmed", None),
+        }
+    }
+
     pub fn snapshot(&self) -> SessionView {
         self.0
             .lock()
