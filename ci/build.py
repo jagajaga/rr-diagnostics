@@ -30,6 +30,7 @@ for command in [
     ["cargo", "test", "--locked", "--features", "mcp", "--bin", "rr-mcp", "network::tests::"],
     ["cargo", "test", "--locked", "--lib", "--", "suspension::", "capture::events::"],
     ["cargo", "test", "--locked", "--lib", "capture::readiness::"],
+    ["cargo", "test", "--locked", "--lib", "wire::tests::telemetry_tests::", "--", "--ignored"],
     ["cargo", "test", "--locked", "--lib", "wire::tests::obd29_tests::readiness29_serial_stream", "--", "--ignored", "--exact"],
     ["cargo", "test", "--locked", "--lib", "wire::cal29::"],
     ["cargo", "test", "--locked", "--lib", "wire::tests::cal29_tests::serial_stream", "--", "--ignored", "--exact"],

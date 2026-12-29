@@ -295,7 +295,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     let telemetry = (!a.telemetry_sources.is_empty()).then(|| json!({
         "windows":crate::wire::monitor::MAX_READS, "sources":a.telemetry_sources,
         "samples":a.samples,
-        "limits":"Mode 01 responses in sequential windows, with independent support per source. Adapter receipt times in seconds. No VIN, bank assignment, verified ECU identity or cause inferred. Counts exclude the initial support read."
+        "limits":"Mode 01 responses in sequential windows, with independent support per source. Adapter receipt times in seconds. No VIN, bank assignment, verified ECU identity or cause inferred. Windows exclude the initial support read and include optional mask and scale checks. Per-source counts cover measurements only."
     }));
     let recording = json!({
         "body_memory":a.body_memory,

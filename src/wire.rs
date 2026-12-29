@@ -176,7 +176,7 @@ struct Link<'a, T: Pipe> {
     filters: Vec<u32>,
     supply: power::Supply,
     tx: Transmission,
-    freeze: Option<freeze::Window>,
+    single_frame: Option<freeze::Window>,
     calibration: Option<calibration::Guard>,
     segmented: Option<segmented::Guard>,
     obd29: Option<obd29::Guard>,
@@ -241,7 +241,7 @@ impl<T: Pipe> Link<'_, T> {
         if word(b, 0) != 0 || Some(word(b, 2)) != self.channel {
             return Ok(());
         }
-        if let Some(window) = self.freeze.as_mut() {
+        if let Some(window) = self.single_frame.as_mut() {
             window.check(b, self.seq, self.tx == Transmission::Confirmed)?;
         }
         match word(b, 4) {
@@ -532,8 +532,8 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Telemetry29(control) => self.read_obd29(obd29::Job::stream(&control))?,
             Mode::Freeze29(control) => self.read_freeze29(&control)?,
             Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_) => {
-                if matches!(mode, Mode::Freeze(_)) {
-                    self.freeze = Some(freeze::Window::Idle);
+                if matches!(mode, Mode::Freeze(_) | Mode::Monitor(_)) {
+                    self.single_frame = Some(freeze::Window::Idle);
                 }
                 if matches!(mode, Mode::Calibration(_)) {
                     self.calibration = Some(Default::default());
@@ -612,7 +612,7 @@ impl<T: Pipe> Link<'_, T> {
         ];
         data.extend(service);
         write!(self.journal, "\n7DF {service:02X?}").unwrap();
-        if let Some(window) = self.freeze.as_mut() {
+        if let Some(window) = self.single_frame.as_mut() {
             *window = freeze::Window::Receiving(0);
         }
         self.command(ISO, 8, &data)?;
@@ -622,7 +622,7 @@ impl<T: Pipe> Link<'_, T> {
         let begin = self.log.len();
         self.obd_send(service)?;
         self.collect(1300)?;
-        if let Some(window) = self.freeze.as_mut() {
+        if let Some(window) = self.single_frame.as_mut() {
             *window = freeze::Window::Idle;
         }
         if !self.rx.is_empty() {
@@ -743,7 +743,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         filters: vec![],
         supply: Default::default(),
         tx: Transmission::Idle,
-        freeze: None,
+        single_frame: None,
         calibration: None,
         segmented: None,
         obd29: None,
@@ -770,7 +770,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     };
     link.ds2 = mode.ds2_control().cloned();
     let stream = match &mode {
-        Mode::Telemetry29(c) => Some(c.clone()),
+        Mode::Telemetry29(c) | Mode::Monitor(c) => Some(c.clone()),
         _ => None,
     };
     let emissions = match &mode {

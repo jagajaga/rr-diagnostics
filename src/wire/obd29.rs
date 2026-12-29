@@ -20,7 +20,7 @@ enum Plan {
 }
 const BASES: [u8; 3] = [0, 0x20, 0x40];
 // J1979 (May 2007) Tables B60 and B61. Selectors are per responding ECU.
-const SCALE_PIDS: [(u8, u8); 2] = [(0x4f, 0x0b), (0x50, 0x10)];
+pub(super) const SCALE_PIDS: [(u8, u8); 2] = [(0x4f, 0x0b), (0x50, 0x10)];
 const MAX_SOURCES: usize = 8;
 const RECORDING_BUDGET: Duration = Duration::from_secs(60);
 pub(super) enum Job<'a> {
@@ -64,29 +64,43 @@ impl Scales {
     // Source labels come from parse() for a validated 18DAF1xx response.
     pub(crate) fn reading(&self, source: &str, data: &[u8]) -> Option<(&'static str, f64)> {
         let address = u8::from_str_radix(source.strip_prefix("hs0 18DAF1")?, 16).ok()?;
-        match data {
-            [0x0b, raw] => {
-                let d = self.pressure.get(&address).copied().unwrap_or_default() as u8;
-                if d == 0 {
-                    Some(("MAP kPa (default scale)", f64::from(*raw)))
-                } else {
-                    Some((
-                        "MAP kPa (PID 4F)",
-                        f64::from(*raw) * f64::from(d) * 10. / 255.,
-                    ))
-                }
+        scaled(
+            data,
+            self.pressure.get(&address).copied(),
+            self.airflow.get(&address).copied(),
+        )
+    }
+}
+
+// SAE J1979 Tables B60/B61 apply to both address widths. The transport
+// verifies which selectors belong to a responder before calling this.
+pub(crate) fn scaled(
+    data: &[u8],
+    pressure: Option<u32>,
+    airflow: Option<u32>,
+) -> Option<(&'static str, f64)> {
+    match data {
+        [0x0b, raw] => {
+            let d = pressure.unwrap_or_default() as u8;
+            if d == 0 {
+                Some(("MAP kPa (default scale)", f64::from(*raw)))
+            } else {
+                Some((
+                    "MAP kPa (PID 4F)",
+                    f64::from(*raw) * f64::from(d) * 10. / 255.,
+                ))
             }
-            [0x10, high, low] => {
-                let a = self.airflow.get(&address).copied().unwrap_or_default() >> 24;
-                let raw = f64::from(u16::from_be_bytes([*high, *low]));
-                if a == 0 {
-                    Some(("MAF g/s (default scale)", raw / 100.))
-                } else {
-                    Some(("MAF g/s (PID 50)", raw * f64::from(a) * 10. / 65535.))
-                }
-            }
-            _ => None,
         }
+        [0x10, high, low] => {
+            let a = airflow.unwrap_or_default() >> 24;
+            let raw = f64::from(u16::from_be_bytes([*high, *low]));
+            if a == 0 {
+                Some(("MAF g/s (default scale)", raw / 100.))
+            } else {
+                Some(("MAF g/s (PID 50)", raw * f64::from(a) * 10. / 65535.))
+            }
+        }
+        _ => None,
     }
 }
 

@@ -571,10 +571,7 @@ private struct AppRequests: View {
           if action.usesDS2 {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             DS2ReferencePanel(s: s, action: action, review: ds2Review)
-          } else if r.telemetry {
-            Text("Check support, then send up to 36 requests for RPM, coolant temperature, speed, engine load, manifold pressure and airflow.")
-              .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          } else if action == .address || action == .inspection || action == .media || action.readsObd || r.telemetry29 {
+          } else if action == .address || action == .inspection || action == .media || action.readsObd || action.recordsObd {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text(action.usesDS2

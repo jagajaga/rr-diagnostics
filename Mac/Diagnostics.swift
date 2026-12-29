@@ -666,6 +666,10 @@ extension Session {
       for source in a.telemetrySources {
         let pids = source.advertisedPids.joined(separator: ", ")
         lines.append("\(source.source) · Support mask \(source.mask) · Selected PIDs " + (pids.isEmpty ? "none" : pids))
+        if let mask = source.mask20 { lines.append("Mask 20 · " + mask) }
+        if let mask = source.mask40 { lines.append("Mask 40 · " + mask) }
+        if let value = source.scale4f { lines.append("MAP scale 4F · " + value + " · rechecked") }
+        if let value = source.scale50 { lines.append("MAF scale 50 · " + value + " · rechecked") }
         lines.append("\(source.requested) requested · \(source.answered) answered · \(source.missing) missing")
       }
     }
@@ -1635,15 +1639,15 @@ private struct MonitorPanel: View {
       }
     }
     let manufacturer = s.activeMonitor == nil ? s.useSddMonitor : s.activeMeasurement != nil
+    if !manufacturer && s.activeMonitor != nil {
+      return "Isolated bench only · Readings are provisional until the recording passes its checks."
+    }
     if !manufacturer && s.monitorMode == .obd29 {
-      if s.activeMonitor != nil {
-        return "Isolated bench only · Readings are provisional until scales and masks are rechecked."
-      }
       return "Isolated bench only · up to 42 requests · 60 s polling budget · hardware unverified"
     }
     return manufacturer
       ? "Isolated bench only · requires a matching VIN reply · hardware and routes unverified"
-      : "Isolated bench only · up to 36 reads · hardware unverified"
+      : "Isolated bench only · up to 37 requests including scale checks · hardware unverified"
   }
 
   @ViewBuilder private var choices: some View {
@@ -1769,7 +1773,7 @@ struct TelemetryView: View {
       if !isRecording { SessionBar(s: s) }
       MonitorPanel(s: s)
       if !isRecording && s.unverifiedMode01Read {
-        Text("Incomplete or unverified 29-bit read. Check the adapter output before using these readings.")
+        Text("Incomplete or unverified OBD read. Check the adapter output before using these readings.")
           .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
       }
       if let current {

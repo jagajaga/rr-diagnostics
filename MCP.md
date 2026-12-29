@@ -143,8 +143,9 @@ Choose **Ask in app** and turn on the listener. On an isolated bench, call `requ
 
 Inspect the result in **Telemetry** and approve **Share snapshot** separately. A stopped or incomplete run, a different open recording or a change of profile or transport cannot satisfy this request. Wait for the matching code and `ready` state. Read `diagnose_session.obd_telemetry`, then release with `request_session` and `{"action":"release"}`.
 
-- `windows` counts the 36 data requests. One request may yield two samples.
-- `sources` records each address, its support mask and the monitored PIDs it advertised. The requested, answered and missing counts cover only those PIDs.
+- `windows` counts the 36 requests after the first support mask, including follow-up masks, scales and rechecks. One measurement request may yield two samples.
+- `sources` records each address, its first support mask and the monitored PIDs it advertised. Optional `mask20`, `mask40`, `scale4f` and `scale50` fields preserve rechecked four-byte words in hex. Null means no word collected for that source. The requested, answered and missing counts cover measurements only.
+- MAP and MAF values already include any [verified per-source scaling](TECHNICAL.md#obd-monitor). Keep the tagged file. An incomplete recording cannot satisfy a telemetry request.
 - `samples` contains sequential readings with adapter receipt times in seconds. Keep sources separate. Channels sampled at different times can reflect different operating conditions.
 
 For saved logs, `analyze_capture` returns the same field. A null result means the sequence could not be established. A plausible sequence alone cannot prove vehicle identity, physical origin or a failed component.

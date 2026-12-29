@@ -58,13 +58,13 @@ impl Window {
                     || !matches!(&packet[24..28], [0, 0, 7, 0xe8 | 0xe9])
                     || !(1..=7).contains(&packet[28])
                 {
-                    return Err("Unexpected OBD freeze frame envelope".into());
+                    return Err("Unexpected single-frame OBD envelope".into());
                 }
                 *count += 1;
                 Ok(())
             }
             (_, 9 | 10) => {
-                Err("Unexpected traffic or confirmation during freeze frame read".into())
+                Err("Unexpected traffic or confirmation during single-frame OBD read".into())
             }
             _ => Ok(()),
         }

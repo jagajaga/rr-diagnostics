@@ -474,7 +474,13 @@ pub fn monitor_capture(
             log: String::new(),
         };
     }
-    capture(Mode::Monitor(control), serial)
+    let mut result = capture(Mode::Monitor(control.clone()), serial);
+    if control.check().is_err() && !result.note.contains("Stopped by operator") {
+        result
+            .note
+            .insert_str(0, "Incomplete session · Stopped by operator\n");
+    }
+    result
 }
 #[uniffi::export]
 pub fn gateway_capture(

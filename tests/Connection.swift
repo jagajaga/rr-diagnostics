@@ -638,6 +638,8 @@ func testConnection() throws {
       }
     } else {
       precondition(telemetryLog(log: log) && !telemetryLog(log: survey) && !telemetry29Log(log: log))
+      let warning = action.warning(.hs11, serial: true)
+      precondition(warning.contains("37 Mode 01") && warning.contains("MAP (4F)") && warning.contains("MAF (50)"))
       precondition(analysis.samples.count == 36 && analysis.telemetrySources.count == 1)
       precondition(analysis.telemetrySources.first?.advertisedPids == ["0C", "05"])
       precondition(monitorCapture(serial: false, confirmed: false, control: MonitorControl()).log.isEmpty)
@@ -728,11 +730,12 @@ func testConnection() throws {
     run(short, { _, _ in
       VehicleCapture(note: telemetry29Only ? "37 received frames" : "36 received frames\n" + rows.dropLast().joined(), log: partial)
     })
-    if telemetry29Only { s.pendingReadings = analysis.samples }
+    s.pendingReadings = analysis.samples
     finish()
     waitFor("closed")
     precondition(!s.canShare && s.capture?.telemetrySources.isEmpty == true)
-    precondition(s.unverifiedMode01Read == telemetry29Only)
+    if !telemetry29Only { precondition(s.capture?.samples.count == 35) }
+    precondition(s.unverifiedMode01Read)
     if telemetry29Only {
       precondition(s.capture?.samples.count == 18)
       precondition(s.capture?.samples == analysis.samples.filter { $0.signal == "RPM" })

@@ -2082,6 +2082,26 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
                     assert peer.recv(1) == b""
             wait_board("idle" if flags == 2 else "closed")
             assert "No operator-selected log" in call("diagnose_session")
+        scaled = Path("tests/fixtures/scale11.log").read_bytes()
+        with ask_board("telemetry") as peer:
+            reply_board(peer, scaled, 2)
+            assert wait_board("ready", capture=True)["synthetic"]
+            result = json.loads(call("diagnose_session"))["obd_telemetry"]
+            primary, secondary = result["sources"]
+            assert primary["mask20"] == "00000001" and primary["mask40"] == "00030000"
+            assert primary["scale4f"] == "0102034D" and primary["scale50"] == "64000000"
+            assert secondary["scale4f"] is None and secondary["scale50"] is None
+            assert primary["requested"] == secondary["answered"] == 27
+            values = [s["value"] for s in result["samples"]]
+            assert len(values) == 54 and values[:4] == [127 * 770 / 255, 127, 58000 * 1000 / 65535, 580]
+            release_board()
+        for bad in [scaled.replace(b"4F0102034D", b"4F01020300", 1),
+                    scaled.replace(b"5064000000", b"5064000001"), b"\n".join(scaled.splitlines()[:-1])]:
+            with ask_board("telemetry") as peer:
+                reply_board(peer, bad, 2)
+                wait_board("closed")
+            result = json.loads(call("analyze_capture", log=bad.decode()))
+            assert not result["obd_telemetry"] and not result["channels_count_min_max"]
         for flags, body in [
             (1, telemetry), (3, telemetry), (0, b"\xff"), (2, short_run),
             (0, Path("tests/fixtures/obd-freeze.log").read_bytes()),

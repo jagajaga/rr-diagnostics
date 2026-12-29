@@ -149,7 +149,7 @@ enum AdapterAction: String, CaseIterable {
         + plan + " Recheck scales and masks in reverse. Up to eight 18DAF1xx responders. No VIN query or writes."
     case .monitor:
       return
-        "Check 01 00, then poll advertised 01 PIDs 0C, 05, 0D, 04, 0B, 0F and 10 on 7DF. Up to 36 reads. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
+        "Send up to 37 Mode 01 requests to 7DF. Poll supported PIDs 0C, 05, 0D, 04, 0B, 0F and 10. Check masks 00, 20 and 40 as needed. Recheck advertised MAP (4F) and MAF (50) scales and their masks. Flow control on 7E0 and 7E1 for 7E8 and 7E9. No writes."
     case .cal29:
       return
         "Send up to five requests to 18DB33F1, up to 12 seconds each. Check 09 00 before and after advertised IDs (09 04) and verification numbers (09 06). Repeat 09 04 when used. Up to eight 18DAF1xx responders and 24 ISO-TP flow controls on 18DAxxF1. No VIN query or writes."
@@ -627,7 +627,12 @@ struct TimelineShare: Identifiable {
     else { return nil }
     return action
   }
-  var unverifiedMode01Read: Bool { mode01Read != nil && !completeMode01Read }
+  var unverifiedMode01Read: Bool {
+    if !raw, let capture, capture.scanOutcome?.operation == "monitor" {
+      return capture.telemetrySources.isEmpty
+    }
+    return mode01Read != nil && !completeMode01Read
+  }
   var completeMode01Read: Bool {
     guard let action = mode01Read, let originalLog, originalLog.utf8.count <= 16_384 else { return false }
     return action == .obd29 ? emissionsLog(log: originalLog) : telemetry29Log(log: originalLog)
@@ -1205,9 +1210,9 @@ struct TimelineShare: Identifiable {
           notice = "The open session changed. The recording was discarded."
           return
         }
-        // A 29-bit recording only confirms MAP and MAF after the final scale
+        // An OBD recording only confirms MAP and MAF after the final scale
         // and mask checks. Keep the replay result even if the live queue is fuller.
-        if let recording, action != .telemetry29 {
+        if let recording, !obdMonitor {
           pendingReadings.append(contentsOf: recording.drain())
           result.samples = pendingReadings
         }

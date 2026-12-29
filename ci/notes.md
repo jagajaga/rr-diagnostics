@@ -2,6 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
+**11-bit OBD telemetry** checks pressure and airflow scales per responder within 37 requests. A failed scale check withholds both values from the saved analysis. Verified with synthetic replies and Mac virtual serial ports.
+
 **Check the Mac connection before plugging in.** Restart RR Diagnostics and your AI client after installing. Enable **Allow until quit** in **AI connection**. The copied USB request now calls [check_connection](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#check-the-open-app-before-inserting-the-cable) to confirm the running helper reaches a matching app version. This check does not touch USB, open a review or read vehicle data.
 
 For a first cable check, start the 90-second USB watch before plugging the adapter into the Mac. MCP requires two matching observations and rechecks USB identity before forwarding one board request within 60 seconds. A new watch or release cancels the previous observation. Serial and direct USB operations check for one matching adapter and recheck its identity and configuration before starting the handshake.

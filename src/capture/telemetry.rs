@@ -1,18 +1,20 @@
 //! Recheck a bounded Mode 01 recording before a dedicated MCP grant.
 //! Window masks keep consecutive polls of a single PID unambiguous. Neither
 //! the header nor a valid response sequence authenticates the vehicle.
-use super::{Analysis, analyze, parse};
-use crate::wire::monitor::{MAX_READS, allowed, supports};
-use std::collections::BTreeMap;
+use super::{analyze, parse};
+use crate::wire::monitor::{MAX_READS, Poll, SOURCES, allowed};
 
 // One support bitmap window and 36 Mode 01 polls, each with at most two responses.
 pub(crate) const TELEMETRY_LIMIT: usize = 8192;
-const SOURCES: [&str; 2] = ["hs0 7E8", "hs0 7E9"];
 
 #[derive(Debug, serde::Serialize, uniffi::Record)]
 pub struct TelemetrySource {
     pub source: String,
     pub mask: String,
+    pub mask20: Option<String>,
+    pub mask40: Option<String>,
+    pub scale4f: Option<String>,
+    pub scale50: Option<String>,
     pub advertised_pids: Vec<String>,
     pub requested: u32,
     pub answered: u32,
@@ -43,124 +45,79 @@ pub fn telemetry_log(log: String) -> bool {
     log.len() <= TELEMETRY_LIMIT && !analyze(log).telemetry_sources.is_empty()
 }
 
-pub(super) fn summarize(log: &str, a: &mut Analysis) {
-    if !a
-        .scan_outcome
-        .as_ref()
-        .is_some_and(|m| m.operation == "monitor")
-    {
-        return;
-    }
-    if let Some(sources) = verify(log, a) {
-        a.telemetry_sources = sources;
-    } else {
-        a.events.push(
-            "OBD telemetry sequence unconfirmed. Treat individual responses as unverified.".into(),
-        );
-    }
-}
-
-fn verify(log: &str, a: &Analysis) -> Option<Vec<TelemetrySource>> {
-    let meta = a.scan_outcome.as_ref()?;
+// Validate the entire sequence before decoding any scaled samples. A failed
+// closing recheck must not leave the original default values in charts or MCP.
+pub(super) fn verify(log: &str, meta: &super::ScanOutcome) -> Option<(Poll, Vec<TelemetrySource>)> {
     if log.len() > TELEMETRY_LIMIT
         || meta.incomplete
         || meta.cleanup_uncertain
-        || a.truncated
-        || a.damaged != 0
-        || a.skipped != 0
         || meta.obd_windows.len() != MAX_READS + 1
-        || log.lines().count() != a.packets.len() + 1
     {
         return None;
     }
-    // Require one classic CAN single frame per packet. Multi-frame data,
-    // unrelated logs and embedded comments are outside this approval.
-    for row in log.lines().skip(1) {
-        let (_, _, b) = parse(row)?;
-        if !matches!(b.as_slice(), [3 | 4 | 6, 0x41, ..]) {
+    let mut poll = Poll::default();
+    let mut lines = log.lines().skip(1);
+    let mut missed = [0u8; 2];
+    let mut counts = [(0, 0); 2];
+    for &expected in &meta.obd_windows {
+        let pid = poll.next()?;
+        let mut packets = vec![];
+        for _ in 0..expected.count_ones() {
+            let (time, source, frame) = parse(lines.next()?)?;
+            let &len = frame.first()?;
+            if !matches!(len, 3 | 4 | 6) {
+                return None;
+            }
+            let bytes = frame.get(1..=usize::from(len))?.to_vec();
+            packets.push(super::Packet {
+                source,
+                time,
+                bytes,
+                description: None,
+            });
+        }
+        let seen = poll.accept(&packets).ok()?;
+        if expected != seen {
             return None;
         }
-    }
-    let mut packets = a.packets.iter();
-    let mut masks = BTreeMap::new();
-    let mut plan = vec![];
-    let mut last = None;
-    let mut missed = [0u8; 2];
-    let mut sources = BTreeMap::new();
-    let mut total_samples = 0;
-    for (index, &expected) in meta.obd_windows.iter().enumerate() {
-        let pid = if index == 0 {
-            0
-        } else {
-            plan[(index - 1) % plan.len()]
-        };
-        let mut seen = 0u8;
-        let mut window_end = last;
-        for _ in 0..expected.count_ones() {
-            let p = packets.next()?;
-            let i = SOURCES.iter().position(|&s| s == p.source)?;
-            let bit = 1u8 << i;
-            if seen & bit != 0
-                || expected & bit == 0
-                || p.description.is_none()
-                || !p.bytes.starts_with(&[0x41, pid])
-                || last.is_some_and(|previous| p.time <= previous)
-                || window_end.is_some_and(|t| p.time < t)
-            {
-                return None;
-            }
-            seen |= bit;
-            window_end = Some(p.time);
-            if index == 0 {
-                let mask = u32::from_be_bytes(p.bytes[2..].try_into().ok()?);
-                masks.insert(i, mask);
-                sources.insert(
-                    i,
-                    TelemetrySource {
-                        source: p.source.clone(),
-                        mask: format!("{mask:08X}"),
-                        advertised_pids: allowed(mask)
-                            .iter()
-                            .map(|pid| format!("{pid:02X}"))
-                            .collect(),
-                        requested: 0,
-                        answered: 0,
-                        missing: 0,
-                    },
-                );
-            } else {
-                if !supports(*masks.get(&i)?, pid) {
-                    return None;
-                }
-                sources.get_mut(&i)?.answered += 1;
-                total_samples += 1;
-            }
-        }
-        last = window_end;
-        for (i, count) in missed.iter_mut().enumerate() {
-            *count += u8::from(seen & (1 << i) == 0);
-        }
-        if index == 0 {
-            plan = allowed(masks.values().fold(0, |a, b| a | b));
-            if plan.is_empty() {
-                return None;
-            }
-        } else {
-            for (&i, source) in &mut sources {
-                if supports(masks[&i], pid) {
-                    source.requested += 1;
-                    if seen & (1 << i) == 0 {
-                        source.missing += 1;
-                    }
-                }
+        for (i, (requested, answered)) in counts.iter_mut().enumerate() {
+            let present = seen & (1 << i) != 0;
+            missed[i] += u8::from(!present);
+            if (1..=16).contains(&pid) && poll.advertises(i, pid) {
+                *requested += 1;
+                *answered += u32::from(present);
             }
         }
     }
-    if packets.next().is_some()
-        || a.samples.len() != total_samples
+    if poll.next().is_some()
+        || lines.next().is_some()
         || missed != [meta.missing_primary, meta.missing_secondary]
     {
         return None;
     }
-    Some(sources.into_values().collect())
+    let sources = SOURCES
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &source)| {
+            let mask = poll.word(i, 0)?;
+            let word = |pid| poll.word(i, pid).map(|w| format!("{w:08X}"));
+            let (requested, answered) = counts[i];
+            Some(TelemetrySource {
+                source: source.to_string(),
+                mask: format!("{mask:08X}"),
+                mask20: word(0x20),
+                mask40: word(0x40),
+                scale4f: word(0x4f),
+                scale50: word(0x50),
+                advertised_pids: allowed(mask)
+                    .iter()
+                    .map(|pid| format!("{pid:02X}"))
+                    .collect(),
+                requested,
+                answered,
+                missing: requested - answered,
+            })
+        })
+        .collect();
+    Some((poll, sources))
 }

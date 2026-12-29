@@ -171,6 +171,29 @@ import SwiftUI
       session.page = .signals
       print("29-bit OBD · packaged time series and report verified")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_SCALE11_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let partial = ProcessInfo.processInfo.environment["RR_SCALE11_PARTIAL"] == "1"
+      let text = partial ? log.split(separator: "\n").dropLast().joined(separator: "\n") + "\n" : log
+      let a = analyze(log: text)
+      session.adopt(a, rawMode: false, synthetic: true, sourceText: text)
+      guard !session.canShare, session.unverifiedMode01Read == partial,
+        telemetryLog(log: text) == !partial, !telemetry29Log(log: text)
+      else { exit(1) }
+      if partial {
+        guard a.samples.isEmpty, a.telemetrySources.isEmpty else { exit(1) }
+      } else {
+        guard a.samples.count == 54, a.telemetrySources.count == 2,
+          abs(a.samples[0].value - 127.0 * 770 / 255) < 0.000001, a.samples[1].value == 127,
+          abs(a.samples[2].value - 58000.0 * 1000 / 65535) < 0.000001, a.samples[3].value == 580,
+          session.diagnosticReport.contains("MAP scale 4F · 0102034D · rechecked"),
+          session.diagnosticReport.contains("MAF scale 50 · 64000000 · rechecked"),
+          session.diagnosticReport.contains("27 requested · 27 answered · 0 missing")
+        else { exit(1) }
+      }
+      session.page = .signals
+      print("11-bit OBD · scale and replay checks passed")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_TELEMETRY_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = analyze(log: log)

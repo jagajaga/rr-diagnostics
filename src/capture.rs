@@ -138,7 +138,7 @@ fn pid(data: &[u8]) -> Option<(&'static str, f64)> {
 
 // Service 01 only. A recorded reply cannot extend the on-wire poll list
 // or establish a Service 02 freeze-frame layout.
-fn current_pid(data: &[u8]) -> Option<(&'static str, f64)> {
+pub(crate) fn current_pid(data: &[u8]) -> Option<(&'static str, f64)> {
     match data {
         [0x0f, x] => Some(("Intake air °C", f64::from(*x) - 40.)),
         [0x21, a, b] => Some((
@@ -163,6 +163,7 @@ enum Conversion {
     Standard,
     Observed(HashMap<String, u8>),
     Extended(Scales),
+    Monitor(Box<crate::wire::monitor::Poll>),
     Unverified,
 }
 
@@ -271,13 +272,14 @@ fn decode(
         [0x41, pid @ (0x4f | 0x50), _, _, _, _] => {
             let name = if *pid == 0x4f { "MAP" } else { "MAF" };
             let state = match conversion {
-                Conversion::Extended(_) => "rechecked",
+                Conversion::Extended(_) | Conversion::Monitor(_) => "rechecked",
                 _ => "unverified",
             };
             Some(format!("OBD PID {pid:02X} · {name} scale · {state}"))
         }
         [0x41, data @ ..] => {
             let (signal, value) = match (conversion, data.first()) {
+                (Conversion::Monitor(poll), _) => poll.reading(source, data)?,
                 (Conversion::Extended(scales), Some(11 | 16)) => scales.reading(source, data)?,
                 (state, Some(11 | 16)) => {
                     let (name, flag) = if data[0] == 11 {
@@ -921,9 +923,19 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
                     conversion = verified_scales(&log, meta.operation == "telemetry29")
                         .map_or(Conversion::Unverified, Conversion::Extended);
                 }
+                if meta.operation == "monitor" {
+                    conversion = if let Some((poll, sources)) = telemetry::verify(&log, &meta) {
+                        out.telemetry_sources = sources;
+                        Conversion::Monitor(Box::new(poll))
+                    } else {
+                        Conversion::Unverified
+                    };
+                }
                 out.events.push(meta.description());
                 out.scan_outcome = Some(meta);
             } else {
+                // Never fall back to default MAP/MAF scaling on a damaged scan header.
+                conversion = Conversion::Unverified;
                 out.damaged += 1;
             }
             continue;
@@ -1083,7 +1095,27 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         }
         parts::mark_conflicts(&mut out);
         obd::summarize(&mut out);
-        telemetry::summarize(&log, &mut out);
+        if out
+            .scan_outcome
+            .as_ref()
+            .is_some_and(|s| s.operation == "monitor")
+            && (out.truncated
+                || out.damaged != 0
+                || out.skipped != 0
+                || out.telemetry_sources.is_empty()
+                || out.samples.len()
+                    != out
+                        .telemetry_sources
+                        .iter()
+                        .map(|s| s.answered as usize)
+                        .sum::<usize>())
+        {
+            out.telemetry_sources.clear();
+            out.events.push(
+                "OBD telemetry sequence unconfirmed. Treat individual responses as unverified."
+                    .into(),
+            );
+        }
         calibration::summarize(&log, &mut out);
         if out
             .scan_outcome
