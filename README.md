@@ -134,6 +134,8 @@ For a **2010 CAN recording**, open raw CAN and use **View channels** on a matche
 
 ## Cluster and I-bus
 
+For a recording of a diagnostic tool, open **Session → Open raw CAN…** and review [recorded exchanges](docs/recorded-exchanges.md). Pair requests with replies, compare an immediate readback and check the timing against a marker or possible clock change. This cannot identify a clock command on its own.
+
 For a message that may only appear when a setting changes, open a raw recording and choose **Signal explorer → Compare events…**. [Check time or driver display labels](docs/display-events.md) against visible events and a control interval. This searches the open recording only.
 
 The [2008 instrument pack report](reports/2008%20L322%20instrument%20pack%20protocols.md) distinguishes enabling the factory Time field from adjusting the hands and showing temporary diagnostic text. All three OBD operations remain unverified.

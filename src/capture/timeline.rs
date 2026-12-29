@@ -219,6 +219,7 @@ pub(crate) fn recording(log: &str) -> Option<Analysis> {
         compare(m, &a.packets);
     }
     super::time_evidence::detect(&mut a);
+    super::exchanges::detect(&mut a);
     super::broadcast::detect(&mut a);
     super::heater_can::detect(log, &mut a);
     Some(a)

@@ -175,6 +175,53 @@ extension ClockInput {
   }
 }
 
+extension ObservedExchange {
+  static let caution = "UDS candidates only. Timing and matching bytes cannot prove an effect. Never replay these frames."
+
+  var requestSource: String { bus + " " + requestId }
+  var replySource: String { bus + " " + replyId }
+  var routeLabel: String { requestSource + " → " + replyId }
+  var operationLabel: String {
+    let name: String
+    switch service {
+    case "22": name = "Data read"
+    case "2E": name = "Data write"
+    case "2F": name = "I/O control"
+    case "31": name = "Routine"
+    default: name = "Service"
+    }
+    let parameter = control.isEmpty ? "" : " · Control " + control
+    return name + " · " + service + " / " + identifier + parameter
+  }
+  var responseLabel: String {
+    var parts = [outcome]
+    if pending > 0 { parts.append("\(pending) pending") }
+    if !readback.isEmpty { parts.append("Readback · " + readback) }
+    return parts.joined(separator: " · ")
+  }
+  var spanLabel: String {
+    String(format: "%.6f → %.6f s", started, finished)
+  }
+  var nearby: String {
+    func when(_ delta: Double, _ event: String) -> String {
+      if delta == 0 { return "at " + event }
+      return String(format: "%.3f s", abs(delta)) + (delta < 0 ? " before " : " after ") + event
+    }
+    var parts = [String]()
+    if let marker, let delta = markerDelta {
+      parts.append("Request " + when(delta, "marker #\(marker)"))
+    }
+    if let calendarSource, let delta = calendarDelta {
+      parts.append("Time jump on " + calendarSource + " " + when(delta, "final reply"))
+    }
+    return parts.joined(separator: " · ")
+  }
+  var evidence: String {
+    [spanLabel, routeLabel, operationLabel, responseLabel, nearby]
+      .filter { !$0.isEmpty }.joined(separator: " · ")
+  }
+}
+
 extension CalendarStep {
   static let caution = "The link to the dashboard clock and the setting method are unverified."
   var shiftLabel: String { String(format: "%+lld s", shiftSeconds) }
@@ -416,6 +463,10 @@ extension Analysis {
       lines += [step.timing, step.frameSummary]
     }
     if !calendarSteps.isEmpty { lines.append(CalendarStep.caution) }
+    if !exchanges.isEmpty {
+      lines += ["Recorded exchanges · \(exchanges.count) of \(exchangeCount) candidates", ObservedExchange.caution]
+      lines += exchanges.map(\.evidence)
+    }
     return lines
   }
 }

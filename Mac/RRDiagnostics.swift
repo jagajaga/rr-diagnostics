@@ -213,6 +213,20 @@ import SwiftUI
       session.page = .reader
       print("Calendar candidate checked against recorded elapsed time")
     }
+    if let file = ProcessInfo.processInfo.environment["RR_EXCHANGES_FIXTURE"] {
+      let clip = try String(contentsOfFile: file, encoding: .utf8)
+      let a = inspectLog(log: clip, raw: true)
+      session.adopt(
+        a, rawMode: true, url: URL(fileURLWithPath: file), synthetic: true, sourceText: clip)
+      guard a.exchangeCount == 3, a.exchanges.count == 3, let first = a.exchanges.first,
+        first.readback == "Matched", first.marker == 1, first.calendarSource == "ms0 321",
+        session.diagnosticReport.contains(first.evidence),
+        session.diagnosticReport.contains(ObservedExchange.caution),
+        a.faults.isEmpty, !session.canShare, !session.adapterActive
+      else { exit(1) }
+      session.page = .reader
+      print("Recorded exchanges · synthetic paired CAN traffic verified")
+    }
     if let file = ProcessInfo.processInfo.environment["RR_CLOCK_STEP_FIXTURE"] {
       let clip = try String(contentsOfFile: file, encoding: .utf8)
       let a = inspectLog(log: clip, raw: true)

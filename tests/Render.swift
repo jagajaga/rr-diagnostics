@@ -3,6 +3,10 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--exchanges") {
+      try testRecordedExchanges()
+      if CommandLine.arguments.contains("--exchanges") { return }
+    }
     if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--archives") {
       try testRecordFiles()
       try testArchives()
@@ -744,6 +748,46 @@ import SwiftUI
   s.sdd = nil
   precondition(s.monitorKeys.isEmpty && s.measurementReview() == nil)
   print("SDD · grouped selection, ordered consent, stale and mixed-module recording checks passed")
+}
+
+@MainActor private func testRecordedExchanges() throws {
+  let s = Session(loadLibrary: false)
+  let clip = try String(contentsOfFile: "tests/fixtures/exchanges.csv", encoding: .utf8)
+  let a = inspectLog(log: clip, raw: true)
+  s.adopt(a, rawMode: true, synthetic: true, sourceText: clip)
+  precondition(a.exchangeCount == 3 && a.exchanges.count == 3)
+  let first = a.exchanges[0]
+  precondition(first.routeLabel == "ms0 18DA60F1 → 18DAF160")
+  precondition(first.operationLabel == "Data write · 2E / A123")
+  precondition(first.responseLabel == "Positive · 1 pending · Readback · Matched")
+  precondition(first.nearby.contains("Request 0.010 s after marker #1"))
+  precondition(first.nearby.contains("Time jump on ms0 321 0.350 s after final reply"))
+  precondition(a.exchanges[1].operationLabel == "Data read · 22 / A123")
+  let last = a.exchanges[2]
+  precondition(last.routeLabel == "hs0 720 → 728")
+  precondition(last.operationLabel == "Routine · 31 / B987 · Control 01")
+  precondition(last.responseLabel == "Negative 31")
+  let report = s.diagnosticReport
+  for phrase in [ObservedExchange.caution, "Recorded exchanges · 3 of 3 candidates",
+    first.evidence, a.exchanges[1].evidence, last.evidence, "Possible time jump"] {
+    precondition(report.contains(phrase))
+    precondition(a.calendarLines.contains { $0.contains(phrase) })
+  }
+  for source in [first.requestSource, first.replySource, last.requestSource, last.replySource] {
+    precondition(s.counts[source] != nil)
+    s.inspect(source)
+    precondition(s.page == .explore && s.selectedSource == source)
+  }
+  let earlier = clip.replacingOccurrences(of: "13500000,,mark,1,,\n", with: "")
+    .replacingOccurrences(of: "14000000,14000000", with: "13900000,,mark,1,,\n14000000,14000000")
+  let reversed = inspectLog(log: earlier, raw: true)
+  precondition(reversed.exchanges.first?.nearby.contains("0.390 s before marker #1") == true)
+  let broken = clip.replacingOccurrences(of: ",end,elapsed,", with: ",end,partial,")
+  let partial = inspectLog(log: broken, raw: true)
+  s.adopt(partial, rawMode: true, synthetic: true, sourceText: broken)
+  precondition(partial.exchanges.isEmpty && !s.diagnosticReport.contains("Recorded exchanges"))
+  precondition(!s.canShare && s.unsavedLog == nil)
+  print("Recorded exchanges · timing, routes, readback, export and partial capture isolation passed")
 }
 
 @MainActor private func testClockStep(_ clip: String) {

@@ -26,6 +26,7 @@ for command in [
     ["cargo", "test", "--locked", "--lib", "capture::calibration::"],
     ["cargo", "test", "--locked", "--lib", "capture::module_read::"],
     ["cargo", "test", "--locked", "--lib", "capture::display::tests::"],
+    ["cargo", "test", "--locked", "--lib", "--", "capture::exchanges::", "capture::timeline::"],
     ["cargo", "test", "--locked", "--features", "mcp", "--bin", "rr-mcp", "network::tests::"],
     ["cargo", "test", "--locked", "--lib", "--", "suspension::", "capture::events::"],
     ["cargo", "test", "--locked", "--lib", "wire::cal29::"],

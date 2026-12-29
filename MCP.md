@@ -181,6 +181,16 @@ Share one raw recording or clip through the app or launch with `--raw` and an op
 
 Use at least three different minute values. Repeat with negative controls and changed hours. A match cannot authorize replay or clock correction. Only the operator can start a recording. The helper cannot send a clock command.
 
+### Compare recorded diagnostic exchanges
+
+On an approved raw CAN session, check `diagnose_session.observed_exchanges` alongside `calendar_steps` and `event_markers`. This works with `--raw`, an approved raw `current` recording or a shared `timeline`. Inline `analyze_capture` handles response logs only. No extra connection or vehicle request occurs.
+
+- `count` gives the number of candidate exchanges. `selected_20` lists up to 20 in request order. When the list fills, exchanges near markers or calendar steps take priority. Within each group, non-read services take priority over reads, then closer times win. Each row gives the bus, CAN IDs, service, identifier, control where applicable, start and finish times in seconds, number of pending replies and final outcome. The rows omit payload bytes. If the section is absent, no pair was reported. Traffic may be incomplete or use another format.
+- `marker_delta` is request start minus marker time. `calendar_delta` is the candidate calendar step time minus final reply time. Both use a two-second window on either side. Check `calendar_source` independently because a step can occur on a different bus. A positive `marker_delta` places the request after the marker. A positive `calendar_delta` places the step after the reply.
+- `readback` compares the recorded value in a positive service 2E exchange with the very next exchange on that route. It must be a positive service 22 reply for the same identifier within five seconds. Intervening frames on that route break the link unless they belong to the read itself. `Matched` and `Different` describe byte equality only. An empty field leaves the comparison unknown.
+
+The [synthetic recording](tests/fixtures/exchanges.csv) includes a marker, a calendar shift, matching readback and a negative reply. None of its addresses or identifiers establishes a clock function. Compare independent observations, repeat with an unchanged control and check whether any visible correction persists. Timing and byte equality cannot identify a controller, establish causation or authorize replay.
+
 ### Compare labels on the driver display
 
 For a shared timeline, saved raw CAN clip or candump log, record which text you independently saw between the gauges and when. Use a synchronized video or notes with the recording’s timestamp scale. Supply an empty label for a control period when none of the labels was visible. Repeat a label after another one. This synthetic example uses three short labels.
@@ -395,7 +405,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
 | request_session | action of current, identify, [vin29](#request-a-29-bit-obd-vin), survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), [telemetry](#request-obd-telemetry), [telemetry29](#request-29-bit-obd-telemetry), timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
-| diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
+| diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges, [observed raw exchanges](#compare-recorded-diagnostic-exchanges) and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |
 | read_events | offset to a page of interpreted records, potentially including VINs |
 | analyze_capture | log as inline UTF-8 response data up to 256 KiB |

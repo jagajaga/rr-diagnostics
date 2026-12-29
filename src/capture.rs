@@ -15,6 +15,8 @@ pub use events::{
 };
 mod display;
 pub use display::{match_display, match_ibus_display};
+mod exchanges;
+pub use exchanges::ObservedExchange;
 mod time_evidence;
 pub use time_evidence::{CalendarCandidate, CalendarStep, match_clock, match_ibus_clock};
 pub(crate) mod ds2;
@@ -73,6 +75,8 @@ pub struct Analysis {
     pub body_memory: Option<BodyMemory>,
     pub heater_faults: Vec<HeaterFault>,
     pub heater_traces: Vec<HeaterTrace>,
+    pub exchanges: Vec<ObservedExchange>,
+    pub exchange_count: u32,
     pub calendar_steps: Vec<CalendarStep>,
     pub calendar_candidates: Vec<CalendarCandidate>,
     pub scan_outcome: Option<ScanOutcome>,
@@ -846,6 +850,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     if raw && log.lines().next() == Some(timeline::HEADER) {
         let mut clip = timeline::read(&log);
         time_evidence::detect(&mut clip);
+        exchanges::detect(&mut clip);
         broadcast::detect(&mut clip);
         heater_can::detect(&log, &mut clip);
         return clip;
@@ -1076,6 +1081,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         ibus::compare(&mut out, &[]);
     } else {
         time_evidence::detect(&mut out);
+        exchanges::detect(&mut out);
         broadcast::detect(&mut out);
         heater_can::detect(&log, &mut out);
     }

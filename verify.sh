@@ -81,6 +81,7 @@ for ext in pcap pcapng; do
 done
 RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+RR_EXCHANGES_FIXTURE="$PWD/tests/fixtures/exchanges.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 for operation in freeze29 vin29 cal29 fault29 obd29 calibration media address inspection identify pin8 parking heater body timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" "$app/Contents/MacOS/RRDiagnostics" --verify-package

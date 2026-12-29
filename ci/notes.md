@@ -2,11 +2,10 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Keep a private copy of the original files.** Use **Archives** to encrypt an open session log, SDD summary or both. Pairing checks the full VIN. Each save creates a new file.
+**See which diagnostic requests got replies.** Open a complete two-way CAN recording in **Session → Open raw CAN…**. [Recorded exchanges](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/recorded-exchanges.md) links the request and reply frames, identifies matching readbacks and compares their timing with event markers and possible clock changes.
 
-- Keep your password separately. Unlock the archive and test extraction into a private folder. The extracted files are unencrypted.
-- The [archive guide](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/archives.md) explains verification, independent file recovery and what a 2008 L322 would need for rollback.
-- Tested with synthetic inputs. These files preserve evidence for comparison. They cannot restore ECU software or vehicle settings.
+- The Mac app and approved MCP reports give priority to exchanges near events in long recordings.
+- The clock example uses synthetic traffic. A separate 2010 heater recording excerpt yielded 72 read pairs. There is no verified 2008 clock-setting command. The reader sends nothing and provides no replay action.
 
 For a first cable check, start the 90-second USB watch before plugging the adapter into the Mac. MCP requires two matching observations and rechecks USB identity before forwarding one board request within 60 seconds. A new watch or release cancels the previous observation. Serial and direct USB operations check for one matching adapter and recheck its identity and configuration before starting the handshake.
 

@@ -1162,6 +1162,69 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         rejected("request_session", action="board")
         wait_board("idle")
 
+    # Exchanges start
+    exchange_path = Path("tests/fixtures/exchanges.csv")
+    exchange_bytes = exchange_path.read_bytes()
+
+    def check_exchanges(result):
+        assert result["raw_can"] and result["clip_status"] == "elapsed"
+        assert not result["fault_count"] and not result["uds_sources"] and not result["candidate_ids"]
+        evidence = result["observed_exchanges"]
+        assert evidence["count"] == 3 and "Never replay" in evidence["limits"]
+        assert "A1B2C3" not in json.dumps(evidence).upper()
+        write, read, routine = evidence["selected_20"]
+        assert set(write) == {"bus", "request_id", "reply_id", "service", "identifier",
+                              "control", "started", "finished", "outcome", "pending", "marker",
+                              "marker_delta", "calendar_source", "calendar_delta", "readback"}
+        assert write["bus"] == "ms0" and write["request_id"] == "18DA60F1" and write["reply_id"] == "18DAF160"
+        assert write["identifier"] == read["identifier"] == "A123"
+        assert write["service"] == "2E" and read["service"] == "22"
+        assert write["outcome"] == read["outcome"] == "Positive" and write["pending"] == 1
+        assert write["readback"] == "Matched" and not read["readback"]
+        assert write["marker"] == 1 and abs(write["marker_delta"] - 0.01) < 1e-6
+        assert write["calendar_source"] == "ms0 321" and abs(write["calendar_delta"] - 0.35) < 1e-6
+        assert write["started"] == 13.51 and write["finished"] == 13.65
+        assert routine["bus"] == "hs0" and routine["request_id"] == "720" and routine["reply_id"] == "728"
+        assert routine["service"] == "31" and routine["outcome"] == "Negative 31"
+        return evidence
+
+    with subprocess.Popen([helper, "--raw", str(exchange_path)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        initialize_board()
+        observed = check_exchanges(json.loads(call("diagnose_session")))
+        # Inline tools only interpret responses. Passing the same CSV inline
+        # must neither invoke raw exchange detection nor replace a shared log.
+        inline = json.loads(call("analyze_capture", log=exchange_bytes.decode()))
+        assert "observed_exchanges" not in inline
+        rejected("analyze_capture", log=exchange_bytes.decode(), raw=True)
+        assert observed == check_exchanges(json.loads(call("diagnose_session")))
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        with ask_board("timeline") as peer:
+            assert "No operator-selected log" in call("diagnose_session")
+            reply_board(peer, exchange_bytes, 1)
+            wait_board("ready", capture=True, raw=True)
+            assert observed == check_exchanges(json.loads(call("diagnose_session")))
+            release_board()
+            assert "No operator-selected log" in call("diagnose_session")
+            assert peer.recv(1) == b""
+        with ask_board("current") as peer:
+            # Exercise the report cap with repeated synthetic routine replies.
+            rows = [exchange_bytes.splitlines(keepends=True)[0]]
+            for i in range(25):
+                for ms, frame in [(1, "720,00000000,043101B987"), (2, "728,00000000,037F3131")]:
+                    us = i * 1000000 + ms * 1000
+                    rows.append(f"{us},{us},hs0,{frame}\n".encode())
+            reply_board(peer, b"".join(rows) + b"25000000,,end,stopped,,\n", 1)
+            wait_board("ready", capture=True, raw=True)
+            evidence = json.loads(call("diagnose_session"))["observed_exchanges"]
+            assert evidence["count"] == 25 and len(evidence["selected_20"]) == 20
+            assert evidence["selected_20"][-1]["started"] == 19.001
+            release_board()
+    print("MCP raw exchange timing, readback, timeline approval, revocation and report cap passed")
+    # Exchanges end
+
     # Vin29 start
     vin29_path = Path("tests/fixtures/vin29.log")
     vin29_body = vin29_path.read_bytes()

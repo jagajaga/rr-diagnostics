@@ -287,6 +287,9 @@ struct Desk: View {
             }
             if let memory = a.bodyMemory { BodyEvidence(s: s, memory: memory) }
             HeaterEvidence(s: s, a: a)
+            if s.raw && !a.exchanges.isEmpty {
+              ExchangeEvidence(s: s, analysis: a).id(s.captureRevision)
+            }
             CalendarEvidence(s: s, analysis: a)
             if let status = a.clipStatus {
               ClipEvents(analysis: a, status: status).id(s.captureRevision)
@@ -921,6 +924,58 @@ struct TimelinePanel: View {
       Text(
         "Save up to 2 million frames in CSV clips. Mark events to compare one second on each side."
       ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+private struct ExchangeEvidence: View {
+  @ObservedObject var s: Session
+  let analysis: Analysis
+  @State private var index = 0
+
+  var body: some View {
+    let rows = analysis.exchanges
+    if rows.indices.contains(index) {
+      let row = rows[index]
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Text("Recorded exchanges").font(.headline)
+          Text(row.routeLabel).tagText()
+          Spacer()
+          Button { index -= 1 } label: { Image(systemName: "chevron.left") }
+            .disabled(index == 0).accessibilityLabel("Previous exchange")
+          Menu {
+            ForEach(rows.indices, id: \.self) { i in
+              let item = rows[i]
+              Button("\(i + 1) · " + item.operationLabel + " · " + item.routeLabel) { index = i }
+            }
+          } label: {
+            Text("\(index + 1) of \(rows.count)")
+          }.fixedSize().accessibilityLabel("Choose recorded exchange")
+          Button { index += 1 } label: { Image(systemName: "chevron.right") }
+            .disabled(index + 1 >= rows.count).accessibilityLabel("Next exchange")
+        }
+        HStack {
+          Text(row.operationLabel).fontWeight(.medium)
+          Spacer()
+          Text(row.responseLabel)
+            .foregroundStyle(row.outcome == "Positive" && row.readback != "Different" ? mint : amber)
+        }
+        HStack {
+          Text(row.spanLabel).font(.body.monospaced()).textSelection(.enabled)
+          Spacer()
+          Button("Request frames") { s.inspect(row.requestSource) }
+          Button("Reply frames") { s.inspect(row.replySource) }
+        }
+        if !row.nearby.isEmpty {
+          Text(row.nearby).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        }
+        if analysis.exchangeCount > rows.count {
+          Text("Showing \(rows.count) of \(analysis.exchangeCount) candidates. Exchanges near events take priority.").foregroundStyle(amber)
+        }
+        Text(ObservedExchange.caution).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }.card()
     }
   }
 }

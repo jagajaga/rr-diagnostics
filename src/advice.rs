@@ -272,7 +272,7 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     "scan_outcome":a.scan_outcome,
     "scan_outcome_limits":"Untrusted log metadata only. Null means unavailable. Missing primary and secondary count 7E8 and 7E9 windows without a decoded reply. Unanswered windows count UDS timeouts. Routes name candidate reply sources. A route heading cannot confirm transmission. No completeness or vehicle health guarantee.",
     "uds_source_count":a.uds_sources.len(),"route_candidates":routes,
-    "uds_limits":"Candidate routes only. No request history. Zero means an explicit empty 59 02 response under its filter. Null means no decoded fault reply. Counts use the last valid positive response. Negative replies include pending responses. Confirm module identity separately.",
+    "uds_limits":"Candidate routes only. uds_sources summarizes replies only. Zero means an explicit empty 59 02 response under its filter. Null means no decoded fault reply. Counts use the last valid positive response. Negative replies include pending responses. Confirm module identity separately.",
     "obd_last_reported_counts":replies.into_iter().take(100).collect::<BTreeMap<_,_>>(),"obd_limits":"Missing categories or sources are unknown. Counts reflect the last decoded reply in capture order.","scope":SCOPE,"packet_count":a.packets.len(),"source_count":by_source.len(),"packets_by_source":by_source.into_iter().take(100).collect::<BTreeMap<_,_>>(),"profile_candidates":profiles,"responder_count":a.responders.len(),"candidate_ids":a.responders.iter().take(100).collect::<Vec<_>>(),
  "fault_count":a.faults.len(),"faults":a.faults.iter().take(100).collect::<Vec<_>>(),"sequence_gaps":a.sequence_gaps,"malformed":a.damaged,"unsupported":a.skipped,"truncated":a.truncated,
  "channels_count_min_max":groups.into_iter().take(100).collect::<BTreeMap<_,_>>(),"next_checks":next,"list_limit":100});
@@ -306,6 +306,13 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
     "timeline":timeline,"calendar_steps":a.calendar_steps,"step_limits":"Up to 20 changes between stable calendar runs. Approximate shift excludes elapsed host time. A marker within two seconds is a timing comparison only. No cause, dashboard association or command inferred.",
     "configuration_broadcasts":a.configuration_broadcasts,"broadcast_limits":"Raw CAN hypotheses only. Profile from repeated VIN fragments, no authentication. Slots start at 1. Consecutive numbered runs do not establish atomicity. Gaps are unknown. No setting, ownership or write inferred.",
     "calendar_candidates":a.calendar_candidates,"calendar_limits":"Binary YY MM DD hh mm ss hypothesis at offsets 2 through 7 in raw data. At most 20 sources. Sequence gaps remain unknown. Cannot determine direction, clock ownership or a setting operation.","clip_status":a.clip_status,"event_markers":a.markers,"marker_limits":"Host observation times. Stable bit differences within one second either side, with at least two samples per side. First 20 sources per marker. No causal inference.","first_50_pin8_windows":windows,"parking_aid_candidates":pam,"display_time_candidates":{"first":first,"last":last,"limits":"BMW reference only. These display updates establish neither an L322 clock command nor a diagnostic route."}});
+    if a.exchange_count > 0 {
+        report["observed_exchanges"] = json!({
+            "count": a.exchange_count,
+            "selected_20": a.selected_exchanges(),
+            "limits": "Raw CAN hypotheses only. Prefer event proximity, then non-read services, then closest time. Times in seconds. marker_delta is request start minus marker time. calendar_delta is calendar step minus final reply time. Readback compares recorded bytes only. No proof of device identity, effect, persistence or clock control. Never replay."
+        });
+    }
     if a.clock_input_count > 0 {
         report["ibus_clock_inputs"] = json!({
             "count": a.clock_input_count,
