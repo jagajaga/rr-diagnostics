@@ -3,6 +3,7 @@
 <plist version="1.0"><dict>
 <key>Label</key><string>io.github.jagajaga.rr-sign</string>
 <key>UserName</key><string>serokell-deploy</string>
+<key>SessionCreate</key><true/>
 <key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>-I</string><string>/Library/RRDiagnostics/Signing/sign_release.py</string></array>
 <key>EnvironmentVariables</key><dict>
 <key>HOME</key><string>/Users/serokell-deploy</string>
