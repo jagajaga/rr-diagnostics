@@ -12,7 +12,9 @@ The [2008 TDV8 network report](reports/2008%20TDV8%20network%20diagnostics.md) c
 
 ## Install
 
-On Apple Silicon with macOS 14 or newer, expand RRDiagnostics-arm64.zip and drag RRDiagnostics.app into Applications. This build has an ad hoc signature and no Apple notarization. Gatekeeper may block downloaded copies. Building from reviewed source is an option. No background service, kernel extension or Windows runtime is needed.
+On Apple Silicon with macOS 14 or newer, [download the latest release](https://github.com/jagajaga/rr-diagnostics/releases/latest/download/RRDiagnostics-arm64.zip), expand the ZIP and drag RRDiagnostics.app into Applications. Launch it there before setting up the AI client. Versions up to 0.3.71 require this one-time manual upgrade. Run the client setup again if it was pointing to a copy in Downloads or AppTranslocation.
+
+Choose **RR Diagnostics → Check for Updates…** to install a newer [signed release](docs/updates.md) from the app. **Automatically Check for Updates** enables daily checks. You decide when to install. Finish active operations, end shared AI requests and save any unsaved recording first.
 
 Before connecting the adapter, [check the running app and helper](MCP.md#check-the-open-app-before-inserting-the-cable) from your AI client. After updating, restart both apps. Keep both ends unplugged until your chat confirms the Mac has saved its [starting USB list](MCP.md#prepare-a-usb-watch). Then connect the USB end alone.
 

@@ -10,4 +10,11 @@
 <key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>SUFeedURL</key><string>https://github.com/jagajaga/rr-diagnostics/releases/latest/download/appcast.xml</string>
+<key>SUPublicEDKey</key><string>yMSrxHdptoSeZwWzlCvmEwLiT9het93yLQtFsjWOPts=</string>
+<key>SURequireSignedFeed</key><true/>
+<key>SURequireFeedBundleIdentifier</key><true/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>
+<key>SUAllowsAutomaticUpdates</key><false/>
+<key>SUScheduledCheckInterval</key><integer>86400</integer>
 </dict></plist>

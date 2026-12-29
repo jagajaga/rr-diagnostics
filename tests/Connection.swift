@@ -86,6 +86,22 @@ func testConnection() throws {
   try fm.createDirectory(at: root, withIntermediateDirectories: false)
   defer { try? fm.removeItem(at: root) }
   let s = Session(loadLibrary: false)
+  if linkOnly {
+    precondition(s.updateHold == nil)
+    s.busy = true
+    precondition(s.updateHold != nil)
+    s.busy = false
+    s.importing = true
+    precondition(s.updateHold != nil)
+    s.importing = false
+    s.adapterActive = true
+    precondition(s.updateHold != nil)
+    s.adapterActive = false
+    s.unsavedLog = "unsaved"
+    precondition(s.updateHold != nil)
+    s.unsavedLog = nil
+    precondition(s.updateHold == nil)
+  }
   let p = Process()
   let bundled = fm.currentDirectoryPath + "/out/RRDiagnostics.app/Contents/Helpers/rr-mcp"
   p.executableURL = URL(
@@ -1731,6 +1747,7 @@ func testConnection() throws {
     precondition(!s.boardRequestCurrent(id, serial: false))
     precondition(s.boardRequestCurrent(id, serial: true))
     try testBoardReview(s, id: id)
+    precondition(s.updateHold != nil)
     s.busy = true
     precondition(!s.boardRequestCurrent(id, serial: true))
     s.busy = false

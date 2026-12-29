@@ -11,7 +11,7 @@ jobs:
   publish:
     if: github.repository == 'jagajaga/rr-diagnostics'
     runs-on: [self-hosted, macOS, ARM64, rr-release]
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_TARGET_DIR: /opt/rr-ci/build-cache
     steps:
@@ -26,6 +26,10 @@ jobs:
           mkdir -p "$CARGO_TARGET_DIR"
           ln -s "$CARGO_TARGET_DIR" target
           /usr/bin/python3 ci/build.py
+      - name: Sign, notarize and verify the app and Sparkle feed
+        run: |
+          /usr/bin/python3 ci/request-signing.py
+          ./ci/verify-release.sh
       - name: Publish verified archive
         env:
           GH_TOKEN: ${{ github.token }}

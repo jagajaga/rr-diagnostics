@@ -829,12 +829,23 @@ import SwiftUI
 }
 
 struct RRDiagnostics: App {
-  @StateObject private var session = Session()
+  private let session: Session
+  private let updates: ReleaseUpdates
+
+  init() {
+    let model = Session()
+    session = model
+    updates = ReleaseUpdates(session: model)
+  }
+
   var body: some Scene {
     Window("RR Diagnostics  /  L322", id: "desk") {
       Desk(s: session).onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) {
-        _ in session.tick()
+        _ in
+        session.tick()
+        updates.resumeIfReady()
       }
     }.defaultSize(width: 1120, height: 740)
+      .commands { UpdateCommands(updates: updates, session: session) }
   }
 }

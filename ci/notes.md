@@ -1,6 +1,8 @@
-Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app into Applications before connecting an AI client. This build is ad hoc signed and has no Apple notarization.
+Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app into Applications before connecting an AI client. This release is signed with Developer ID, notarized by Apple and includes the notarization ticket.
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
+
+**In-app updates** are available under RR Diagnostics → Check for Updates… Enable daily checks if desired. Installation requires confirmation. Versions through 0.3.71 need one manual upgrade. Quit the old app and open the new copy from Applications. If the helper was in a temporary location, set up your AI client again and restart it.
 
 **Board review** now shows the USB check, any inspection error and the confirmation inside the AI connection panel. Select **USB serial** for a matching callout, then **Review board check…**. Check the code and transport before selecting **Read and share**. Changing the transport or cancelling clears the approval. Keep the vehicle unplugged. The confirmation flow was tested with a synthetic adapter.
 

@@ -1,4 +1,4 @@
-"""Publish a draft only after both uploads match their expected hashes."""
+"""Publish a draft only after all uploads match their expected hashes."""
 import hashlib
 import json
 import os
@@ -21,6 +21,8 @@ def request(endpoint, data=None, method=None):
     headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
                "Content-Type": "application/octet-stream" if binary else "application/json",
                "Accept": "application/vnd.github+json"}
+    if binary and data.startswith(b"<?xml"):
+        headers["Content-Type"] = "application/xml"
     req = urllib.request.Request(endpoint, data=payload, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=90) as response:
         return json.loads(response.read() or b"null")
@@ -48,7 +50,7 @@ release = request(api + "/releases", {
     "name": "RR Diagnostics " + version,
     "body": Path("ci/notes.md").read_text() + "\n\nSource commit " + sha,
 })
-for path in [archive, checksum]:
+for path in [archive, checksum, Path("out/appcast.xml")]:
     data = path.read_bytes()
     target = release["upload_url"].split("{")[0] + "?name=" + path.name
     asset = request(target, data)

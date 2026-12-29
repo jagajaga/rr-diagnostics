@@ -838,6 +838,12 @@ struct TimelineShare: Identifiable {
     0
   ]
   .appendingPathComponent("RRDiagnostics/SDD169.json")
+  var updateHold: String? {
+    if busy || adapterActive || importing { return "Finish the current operation before updating." }
+    if unsavedLog != nil { return "Save or discard the recording before updating." }
+    if request != nil { return "End the AI request before updating." }
+    return nil
+  }
   @Published var busy = false
   private var input = ""
   var title: String { "\(profile.year)  ·  \(profile.engine)" }
