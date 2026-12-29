@@ -5,13 +5,23 @@
 1. Move RRDiagnostics.app to Applications and open **AI connection → Claude-Persist**. Keep **Ask in app** selected. Turn on **Allow USB identification on request**. Close Claude Code before changing its settings.
 2. Choose **Set up Claude-Persist** and review the permission. This registers `rr-diagnostics-persist` under `mcpServers` in `~/.claude.json`. Claude Code can also use this server. Existing `rr-diagnostics` entries are separate.
 3. Turn on **Allow until quit** for board requests. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run [`check_connection`](#check-the-open-app-before-inserting-the-cable) before `collect_usb`. Keep both ends unplugged during this first check. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
-4. When the chat starts the 90-second watch, **plug only the cable into the Mac**. Leave the vehicle end disconnected. Approve a macOS accessory prompt if shown. No Terminal commands or manual log transfer are needed. An unknown device that was already present can be missed. Repeat with it unplugged at the start.
+4. Wait for the chat to confirm that the Mac has saved its starting USB list. Then **plug only the USB end into the Mac**. Leave the vehicle end disconnected. Approve a macOS accessory prompt if shown. No Terminal commands or manual log transfer are needed. An unknown device that was already present can be missed. Repeat with it unplugged at the start.
+
+### Prepare a USB watch
+
+The copied request handles these two calls. The client should keep the same helper running throughout.
+
+1. With both ends unplugged, require `check_connection` to return `ready` and `usb_identification` to be true. Call `collect_usb` with `{"arm":true,"wait_seconds":90}`. The Mac saves the initial USB list in memory and rejects preparation if a possible adapter is already present. The response omits device details.
+2. Wait for `state` to be `armed` and a `watch_id` to be present. Only now tell the operator to insert the USB end. Immediately call `collect_usb` with `{"watch_id":"<returned ID>","wait_seconds":90}`. This compares against the saved list even if insertion happened between the two calls. Keep the cable connected and the vehicle end disconnected.
+3. Both calls share **one 90-second window** from the initial inventory. Each ID works once. A new watch, release, invalid ID or helper restart discards the prepared state. If interrupted or expired, disconnect the USB end before preparing another watch. A prepared list alone can never authorize a board request.
+
+Clients that pass only `wait_seconds` start a separate watch from the time of that call. An unfamiliar device already connected at that point can be missed.
 
 The helper returns numeric USB details of a possible adapter or one new USB device. It omits names, serial numbers and port paths. It can report an unrelated device if that is what changed. Multiple candidates produce an ambiguous result. Only 18E1:0104 is opened to inspect the active configuration. Even a matching endpoint layout leaves firmware, pins and vehicle support unverified. No interfaces are claimed, no serial port is opened and no vendor or CAN commands are sent. The metadata check ends there.
 
 If `metadata.status` is `different_layout`, stop at identification. Read `metadata.layout_issue` alongside `metadata.configuration` and `metadata.endpoints`. The latter includes alternate settings, transfer attributes, intervals and both the decoded and raw maximum packet fields. An unknown link speed appears as `null`. These details help compare a new revision without sending a board query. More than 64 endpoints produces `too_many_endpoints` and no review.
 
-A single snapshot or a watch that expires on first detection cannot establish stability. Repeat with `wait_seconds` set to 90 if the status is `unstable_observation`. Board advice requires two successive samples matching the device ID, vendor, product, release and candidate classification. During board review the Mac compares the USB connection, release and active configuration with the watch. This comparison stays local. The native app independently checks the selected device and configuration again after opening the serial callout or claiming USB interfaces.
+A single snapshot or a watch that expires on first detection cannot establish stability. If the status is `unstable_observation`, disconnect and prepare a fresh watch. Board advice requires two successive samples matching the device ID, vendor, product, release and candidate classification. During board review the Mac compares the USB connection, release and active configuration with the watch. This comparison stays local. The native app independently checks the selected device and configuration again after opening the serial callout or claiming USB interfaces.
 
 ### Check the open app before inserting the cable
 
@@ -437,7 +447,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | check_connection | No arguments. Tests the running app and helper versions without opening USB or requesting data. |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
-| collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
+| collect_usb | With --app --usb, [prepare and finish](#prepare-a-usb-watch) using arm or watch_id and wait_seconds 90. Passing only wait_seconds from 0 to 90 starts a separate watch. Zero checks immediately. |
 | request_session | action of current, identify, [vin29](#request-a-29-bit-obd-vin), survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [readiness29](#request-29-bit-readiness), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), [telemetry](#request-obd-telemetry), [telemetry29](#request-29-bit-obd-telemetry), timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges, [observed raw exchanges](#compare-recorded-diagnostic-exchanges) and next checks |

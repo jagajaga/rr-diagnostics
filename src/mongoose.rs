@@ -10,7 +10,9 @@ pub(crate) use board::review_board;
 pub use board::{BoardCheck, BoardReport};
 pub(crate) use collection::BoardMatch;
 mod serial;
-pub use collection::{BoardObservation, collect_usb, watch_usb};
+pub use collection::{
+    BoardObservation, UsbBaseline, collect_usb, prepare_usb, watch_usb, watch_usb_until,
+};
 #[cfg(test)]
 pub(crate) use serial::serial_survey_test;
 pub(crate) fn serial_status() -> String {

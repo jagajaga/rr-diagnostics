@@ -47,7 +47,8 @@ pub fn freeze_log(log: String) -> bool {
 }
 
 pub use mongoose::{
-    BoardCheck, BoardObservation, BoardReport, collect_usb, mongoose_bench, watch_usb,
+    BoardCheck, BoardObservation, BoardReport, UsbBaseline, collect_usb, mongoose_bench,
+    prepare_usb, watch_usb, watch_usb_until,
 };
 pub use mongoose::{
     VehicleCapture, address_capture, inspection_capture, jlr_capture, jlr_targets, media_capture,

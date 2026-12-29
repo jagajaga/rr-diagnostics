@@ -233,29 +233,103 @@ pub fn collect_usb(wait_seconds: u8) -> Result<String, String> {
 }
 
 pub fn watch_usb(wait_seconds: u8) -> Result<(String, Option<BoardObservation>), String> {
-    if wait_seconds > 90 {
-        return Err("Wait must be 0 to 90 seconds".into());
+    watch_usb_until(wait_seconds, None, || false)
+}
+
+// Keep only enumeration keys, numeric identifiers and candidate flags here.
+// The interval starts when the initial inventory finishes, before the owner
+// is told to insert anything. A second call cannot extend the window.
+pub struct UsbBaseline {
+    items: Vec<Item<nusb::DeviceId>>,
+    started: Instant,
+}
+
+fn empty_of_candidates<K>(items: &[Item<K>]) -> Result<(), String> {
+    if items.iter().any(|item| item.candidate) {
+        return Err(
+            "Possible adapter already present. Keep both ends unplugged and prepare a new watch."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn prepare_usb() -> Result<UsbBaseline, String> {
+    let _guard = WATCH
+        .try_lock()
+        .map_err(|_| "A USB watch is already running")?;
+    let items = scan()?
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect::<Vec<_>>();
+    empty_of_candidates(&items)?;
+    Ok(UsbBaseline {
+        items,
+        started: Instant::now(),
+    })
+}
+
+fn check_window(armed: bool, elapsed: Duration, cancelled: bool) -> Result<(), String> {
+    if cancelled {
+        return Err("USB watch superseded or released. Run collect_usb again.".into());
+    }
+    if armed && elapsed >= Duration::from_secs(90) {
+        return Err("USB watch expired. Unplug the cable and prepare a new watch.".into());
+    }
+    Ok(())
+}
+
+struct Samples<K> {
+    baseline: Option<Vec<Item<K>>>,
+    last: Vec<Item<K>>,
+}
+
+impl<K: Eq + Clone> Samples<K> {
+    fn new(baseline: Option<Vec<Item<K>>>) -> Self {
+        Self {
+            baseline,
+            last: Vec::new(),
+        }
+    }
+
+    fn observe<'a>(&mut self, now: &'a [Item<K>]) -> (Vec<&'a Item<K>>, bool) {
+        let baseline = self.baseline.get_or_insert_with(|| now.to_vec());
+        let selected = select(baseline, now);
+        let keys: Vec<_> = selected.iter().copied().cloned().collect();
+        let stable = !selected.is_empty() && self.last == keys;
+        self.last = keys;
+        (selected, stable)
+    }
+}
+
+pub fn watch_usb_until(
+    wait_seconds: u8,
+    prepared: Option<UsbBaseline>,
+    cancelled: impl Fn() -> bool,
+) -> Result<(String, Option<BoardObservation>), String> {
+    let armed = prepared.is_some();
+    if wait_seconds > 90 || (armed && wait_seconds != 90) {
+        return Err("Wait must be 0 to 90 seconds, or 90 for a prepared watch".into());
     }
     let _guard = WATCH
         .try_lock()
         .map_err(|_| "A USB watch is already running")?;
-    let start = Instant::now();
-    let mut rows = scan()?;
-    let baseline = rows
-        .iter()
-        .map(|(item, _)| item.clone())
-        .collect::<Vec<_>>();
-    let mut last = None;
+    let start = prepared
+        .as_ref()
+        .map(|p| p.started)
+        .unwrap_or_else(Instant::now);
+    let check = || check_window(armed, start.elapsed(), cancelled());
+    let mut samples = Samples::new(prepared.map(|p| p.items));
     loop {
+        check()?;
+        let rows = scan()?;
+        check()?;
         let now = rows
             .iter()
             .map(|(item, _)| item.clone())
             .collect::<Vec<_>>();
-        let selected = select(&baseline, &now);
+        let (selected, stable) = samples.observe(&now);
         let expired = start.elapsed() >= Duration::from_secs(wait_seconds.into());
-        let keys = selected.iter().copied().cloned().collect::<Vec<_>>();
-        // Let the device settle for two consecutive samples unless asked for an immediate snapshot.
-        let stable = !selected.is_empty() && last.as_ref() == Some(&keys);
         if expired || stable {
             let mut report = describe(&selected);
             report["elapsed_ms"] = json!(start.elapsed().as_millis());
@@ -276,11 +350,10 @@ pub fn watch_usb(wait_seconds: u8) -> Result<(String, Option<BoardObservation>),
                     });
                 }
             }
+            check()?;
             return Ok((report.to_string(), observation));
         }
-        last = Some(keys);
         std::thread::sleep(Duration::from_millis(500));
-        rows = scan()?;
     }
 }
 
@@ -364,6 +437,64 @@ mod tests {
                 recommend
             );
         }
+    }
+
+    #[test]
+    fn prepared_watch_has_one_deadline_and_obeys_release_before_scanning() {
+        assert!(check_window(true, Duration::from_millis(89_999), false).is_ok());
+        assert!(check_window(true, Duration::from_secs(90), false).is_err());
+        assert!(check_window(false, Duration::ZERO, true).is_err());
+        assert!(check_window(true, Duration::ZERO, true).is_err());
+        let old = UsbBaseline {
+            items: vec![],
+            started: Instant::now() - Duration::from_secs(91),
+        };
+        let expired = watch_usb_until(90, Some(old), || false);
+        assert!(matches!(expired, Err(reason) if reason.contains("expired")));
+        let cancelled = watch_usb_until(90, None, || true);
+        assert!(matches!(cancelled, Err(reason) if reason.contains("released")));
+    }
+
+    #[test]
+    fn preparation_excludes_present_candidates_and_preserves_a_new_unknown_device() {
+        let other = Item {
+            key: 1u32,
+            vid: 1,
+            pid: 2,
+            revision: 1,
+            candidate: false,
+        };
+        let unknown = Item {
+            key: 2,
+            ..other.clone()
+        };
+        let known = Item {
+            key: 3,
+            vid: 0x18e1,
+            pid: 0x0104,
+            candidate: true,
+            ..other.clone()
+        };
+        let before = vec![other.clone()];
+        assert!(empty_of_candidates(&before).is_ok());
+        assert!(empty_of_candidates(&[other.clone(), known]).is_err());
+        // An unknown cable can be inserted before the follow-up call starts.
+        let after = vec![other, unknown];
+        let mut prepared = Samples::new(Some(before.clone()));
+        let (found, stable) = prepared.observe(&after);
+        assert!(!stable);
+        assert_eq!(describe(&found)["state"], "unidentified_insertion");
+        assert!(!prepared.observe(&before).1);
+        assert!(!prepared.observe(&after).1);
+        let (found, stable) = prepared.observe(&after);
+        assert!(stable);
+        assert_eq!(describe(&found)["usb_id"], "0001:0002");
+        let mut unprepared = Samples::new(None);
+        assert_eq!(
+            describe(&unprepared.observe(&after).0)["state"],
+            "no_candidate"
+        );
+        assert!(!unprepared.observe(&after).1);
     }
 
     #[test]

@@ -139,6 +139,9 @@ def check_catalog():
     assert sorted(t['name'] for t in tools) == sorted(read_only | requests)
     for t in tools:
         assert t['annotations']['readOnlyHint'] is (t['name'] in read_only), t['name']
+    watch, = [t["inputSchema"] for t in tools if t["name"] == "collect_usb"]
+    assert watch["required"] == ["wait_seconds"]
+    assert set(watch["properties"]) == {"wait_seconds", "arm", "watch_id"}
     comparison, = [t['inputSchema'] for t in tools if t['name'] == 'compare_configurations']
     assert set(comparison['required']) == set(comparison['properties']) == {'query', 'offset'}
     services, = [t['inputSchema'] for t in tools if t['name'] == 'list_services']
@@ -1190,6 +1193,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         initialize_board()
         rejected("request_session", action="board")
         wait_board("idle")
+
+        rejected("collect_usb", wait_seconds=90, arm=True)
 
     # Connection check start
     from concurrent.futures import ThreadPoolExecutor
@@ -2543,6 +2548,9 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
 
         rejected("request_session", action="board")
         rejected("collect_usb", wait_seconds=91)
+        rejected("collect_usb", wait_seconds=0, arm=True)
+        rejected("collect_usb", wait_seconds=90, watch_id="missing")
+        rejected("collect_usb", wait_seconds=90, arm=True, watch_id="missing")
         rejected("request_session", action="board")
         wait_board("idle")
         for action in ["current", "survey", "identify", "vin29", "inspection", "address", "media", "freeze", "freeze29", "calibration", "obd29", "readiness29", "fault29", "cal29",
@@ -2560,6 +2568,40 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     with launch_board_helper("--usb", executable=usb_peer) as proc:
         initialize_board()
         rejected("request_session", action="board")
+        def arm_usb():
+            armed = json.loads(call("collect_usb", wait_seconds=90, arm=True))
+            assert set(armed) == {"watch_id", "state", "active_commands", "vehicle_verified", "window_seconds", "next"}
+            assert armed["state"] == "armed" and armed["window_seconds"] == 90
+            assert not armed["active_commands"] and not armed["vehicle_verified"]
+            assert len(armed["watch_id"]) == 32 and len(bytes.fromhex(armed["watch_id"])) == 16
+            return armed["watch_id"]
+
+        first = arm_usb()
+        rejected("request_session", action="board")
+        second = arm_usb()
+        assert second != first
+        rejected("collect_usb", wait_seconds=90, watch_id=first)
+        rejected("collect_usb", wait_seconds=90, watch_id=second)
+        armed = arm_usb()
+        release_board()
+        rejected("collect_usb", wait_seconds=90, watch_id=armed)
+        armed = arm_usb()
+        rejected("collect_usb", wait_seconds=89, watch_id=armed)
+        rejected("collect_usb", wait_seconds=90, watch_id=armed)
+        armed = arm_usb()
+        call("collect_usb", wait_seconds=0)
+        rejected("collect_usb", wait_seconds=90, watch_id=armed)
+        armed = arm_usb()
+        done = json.loads(call("collect_usb", wait_seconds=90, watch_id=armed))
+        assert done["prepared"] and done["synthetic"]
+        rejected("collect_usb", wait_seconds=90, watch_id=armed)
+        rejected("request_session", action="board")
+        call("collect_usb", wait_seconds=90)
+        arm_usb()
+        rejected("request_session", action="board")
+        release_board()
+        print("USB preparation, single use, expiry bounds and invalidation passed")
+
         # Race release against a real stdio request with a delayed test inventory.
         counter += 1
         delayed = counter
@@ -2571,6 +2613,10 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             assert time.monotonic() < deadline
             time.sleep(.01)
         release_board()
+        deadline = time.monotonic() + 3
+        while not (Path(home) / "watch-cancelled").exists():
+            assert time.monotonic() < deadline
+            time.sleep(.01)
         (Path(home) / "finish-watch").touch()
         late = json.loads(proc.stdout.readline())
         assert late["id"] == delayed and ("error" in late or late["result"].get("isError"))

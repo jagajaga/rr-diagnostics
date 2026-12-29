@@ -50,8 +50,10 @@ struct Connection {
     intro
       + ". With both ends unplugged, call check_connection first. Stop unless status is ready and usb_identification is true. "
       + "If unavailable, explain how to restore the connection. Never release another request. "
-      + "Tell me to wait five seconds for the watch to start, then plug only the Mongoose USB cable into the Mac with the vehicle end disconnected. "
-      + "Immediately call collect_usb with wait_seconds 90. Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. "
+      + "While unplugged call collect_usb with arm true and wait_seconds 90. Stop unless state is armed and watch_id is present. "
+      + "Only then tell me to plug the Mongoose USB end into the Mac with the vehicle end disconnected. "
+      + "Immediately call collect_usb with the returned watch_id and wait_seconds 90, omitting arm. Both calls share one 90-second window. "
+      + "Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. "
       + "Stop unless metadata.status is reference_layout_only. Only with me present and the vehicle end still disconnected, call request_session with action board within 60 seconds of the result. Stop if the watch expires, the device changes or the request fails. "
       + "Show me the code. Wait for my approval in RR Diagnostics. Read coverage.app_session.board only when that code is ready. "
       + "Report any mismatch or uncertainty. Release only this request with request_session action release. Do not request vehicle access or repeat the test."

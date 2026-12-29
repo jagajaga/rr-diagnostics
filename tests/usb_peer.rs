@@ -26,13 +26,24 @@ mod peer {
         }
     }
 
-    fn watch_usb(seconds: u8) -> Result<(String, Option<BoardObservation>), String> {
+    struct UsbBaseline;
+    fn prepare_usb() -> Result<UsbBaseline, String> {
+        Ok(UsbBaseline)
+    }
+    fn watch_usb_until(
+        seconds: u8,
+        baseline: Option<UsbBaseline>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(String, Option<BoardObservation>), String> {
         // The parent releases the session while this watch is in flight.
         if seconds == 4 {
             let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
             std::fs::write(home.join("watch-started"), "").unwrap();
             let start = std::time::Instant::now();
             while !home.join("finish-watch").exists() {
+                if cancelled() {
+                    std::fs::write(home.join("watch-cancelled"), "").unwrap();
+                }
                 if start.elapsed().as_secs() >= 5 {
                     return Err("Test watch timed out".into());
                 }
@@ -49,7 +60,8 @@ mod peer {
         let observation =
             (status == "reference_layout_only").then_some(BoardObservation(seconds != 3));
         Ok((
-            json!({"synthetic":true, "metadata":{"status":status}}).to_string(),
+            json!({"synthetic":true, "prepared":baseline.is_some(), "metadata":{"status":status}})
+                .to_string(),
             observation,
         ))
     }

@@ -1698,7 +1698,7 @@ func testConnection() throws {
   }
   if boardOnly {
     let prompt = Connection(client: .persist, helper: bundled, args: ["--app", "--usb"]).usbPrompt
-    for term in ["check_connection", "usb_identification", "reference_layout_only", "within 60 seconds", "vehicle end", "action board", "coverage.app_session.board"] {
+    for term in ["check_connection", "usb_identification", "arm true", "watch_id", "state is armed", "reference_layout_only", "within 60 seconds", "vehicle end", "action board", "coverage.app_session.board"] {
       precondition(prompt.contains(term))
     }
     for client in Client.allCases where client != .persist {
@@ -1711,7 +1711,11 @@ func testConnection() throws {
     let originalUSB = s.usb
     _ = call("request_session", ["action": "board", "serial": true], reject: true)
     _ = call("request_session", ["action": "board"], reject: true)
-    precondition(call("collect_usb", ["wait_seconds": 90])["synthetic"] as? Bool == true)
+    let armed = call("collect_usb", ["arm": true, "wait_seconds": 90])
+    precondition(armed["state"] as? String == "armed" && armed["metadata"] == nil)
+    _ = call("request_session", ["action": "board"], reject: true)
+    let collected = call("collect_usb", ["watch_id": armed["watch_id"] as! String, "wait_seconds": 90])
+    precondition(collected["synthetic"] as? Bool == true && collected["prepared"] as? Bool == true)
     let id = ask("board")
     precondition(call("check_connection")["status"] as? String == "busy")
     precondition(s.request?.id == id && s.request?.shared == false)
