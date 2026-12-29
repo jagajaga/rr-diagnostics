@@ -430,6 +430,7 @@ pub fn preview_field(field: Field, packets: Vec<crate::Packet>) -> Vec<crate::Re
         .unwrap_or_default()
         .into_iter()
         .map(|(time, value)| crate::Reading {
+            state: None,
             source: field.source.clone(),
             signal: "Unverified field".into(),
             time,

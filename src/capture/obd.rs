@@ -94,6 +94,7 @@ impl Group {
                 }
                 self.seen.push(id);
                 frame.readings.push(Reading {
+                    state: None,
                     time,
                     source: frame.source.clone(),
                     signal: name.into(),

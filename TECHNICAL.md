@@ -372,6 +372,20 @@ This is an isolated bench experiment. The design combines [UDS ReadDataByIdentif
 
 With `RR_SDD_TEST_INDEX` pointing to the private verified cache, run `cargo test --locked --lib measurement -- --ignored --nocapture` on the build Mac. Across the individual years, the software peer exercised 655 profile and route choices, 19,650 polls and 29,010 synthetic samples. It compares all reopened sample times, labels, sources and values with the stream. Unit tests omit the poll delay. A separate [synthetic paired recording](tests/fixtures/interleaved.log) exercises PCM 0504 and 0505 on the 2008 TDV8 profile. The private SDD 169 MY07 V8DIESEL snapshot definitions give a two-byte count and a factor of 0.36 kg/h per count for both banks. This still needs comparison with a known-good live reference. The shared horizontal axis uses elapsed time from the first measurement reply. Separate vertical scales allow different units. CSV rows retain the device clock and response order without interpolation. [The synthetic log](tests/fixtures/measurement.log) is an offline regression fixture.
 
+### Switches and operating states
+
+The private SDD 169 MY07 snapshot definitions and their referenced converters give candidate state names for 25 of the 45 routed fields on the 2008 3.6 TDV8. These span nine module candidates. Another 17 fields have numeric conversions only and three are unscaled counts. These figures describe the catalogue. A vehicle must still confirm each layout, response address and interpretation.
+
+| Identifier | Candidate modules | Fields with labels |
+| --- | --- | ---: |
+| 128D | PCM | 6 of 7 switch bits |
+| DD03 | PCM, ACM, ATCM, PBM, RDCM, RLM, VIM and TPM | 15 engine running or cranking indicators across the eight modules |
+| DD06 | ATCM and RCM | 4 power mode and quality fields |
+
+The decoder uses the state name only when exactly one converter range matches the converted value. The PCM water-in-fuel bit has no state name in this table. It stays numeric. Some DD06 quality codes share a name, so a change in either the value or the name counts as a change. Stored fault values retain their own record context.
+
+In **Telemetry**, choose **Single** for the first observation and subsequent changes. Each dot represents an actual sample. The time marks the observed reply. The physical change may have happened between polls. CSV exports keep all samples and append a quoted `state` column only when a label exists in that export. The [synthetic switch recording](tests/fixtures/switches.log) exercises seven replies with seven fields each. It adds no requests or polling routes. To include both switch views in package verification on the Mac, set `RR_SWITCH_TEST_INDEX` to the verified private cache path when running `./verify.sh`.
+
 ### Unscaled monitor readings
 
 The English SDD 169 `gradex/Snapshot/Fully Qualified DID Formatting.xml` and the referenced files in `gradex/Converters` establish the payload sizes below. To check a candidate, match the module, L322 year group and engine restrictions before looking up the converter. The generic D906 bit entry and the module-only TCCM D118 entry describe other contexts. A DID on its own cannot identify the signal.

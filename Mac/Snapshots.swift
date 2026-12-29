@@ -198,7 +198,9 @@ extension Session {
       if i < 20 {
         let readings = storedReadings(frame)
         if readings.isEmpty { lines.append("Stored values unknown") }
-        lines += readings.map { "SDD candidate · \($0.signal) · \($0.value)" }
+        lines += readings.map { r in
+          "SDD candidate · \(r.signal) · \(r.value)" + (r.state.map { " · " + $0 } ?? "")
+        }
       }
     }
     if frames.count > 20 { lines.append("Conversions limited to the first 20 records.") }
@@ -211,7 +213,12 @@ private struct StoredReadings: View {
   var body: some View {
     ForEach(readings.indices, id: \.self) { i in
       HStack(alignment: .firstTextBaseline, spacing: 12) {
-        Text(readings[i].signal).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(readings[i].signal).fixedSize(horizontal: false, vertical: true)
+          if let state = readings[i].state {
+            Text(state).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+          }
+        }
         Spacer()
         Text(readings[i].value, format: .number.precision(.significantDigits(1...7)))
           .font(.headline.monospacedDigit()).foregroundStyle(mint).fixedSize()

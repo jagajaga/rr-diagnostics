@@ -150,6 +150,7 @@ impl Selection {
                     format!(" {}", m.unit)
                 };
                 Ok(Reading {
+                    state: point.state.clone(),
                     time: packet.time,
                     source: packet.source.clone(),
                     signal: format!("{} {} · {}{unit}", m.module, m.identifier, self.label(m)),

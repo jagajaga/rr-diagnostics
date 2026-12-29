@@ -401,7 +401,7 @@ impl Diagnostics {
                 .is_some_and(|s| s.operation == "measurement")
             {
                 let values = db.recorded_monitor(a);
-                result["monitor"] = json!({"note":"Candidate snapshot layouts. Signals marked raw count are unsigned, unscaled values with no physical unit. Complete, single-source recordings only. Different identifiers are sampled sequentially. Check time stamps before comparing. No verified physical reading.","samples":values});
+                result["monitor"] = json!({"note":"Candidate snapshot layouts. An optional state is a unique SDD range label for that value. Compare time, source, signal and value. Different values can have the same label. Signals marked raw count are unsigned, unscaled values with no physical unit. Complete, single-source recordings only. Different identifiers are sampled sequentially. Check time stamps before comparing. No verified physical reading.","samples":values});
             }
             result["sdd_note"] = json!(
                 "Requires one recognized VIN. First 25 distinct source and code pairs, up to 8 candidates each. Confirm module and suffix. No cause proven."

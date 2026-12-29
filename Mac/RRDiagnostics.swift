@@ -320,7 +320,12 @@ import SwiftUI
     if let path = ProcessInfo.processInfo.environment["RR_MONITOR_LOG"], let db = session.sdd {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let result = db.reopenMeasurement(log: log)
-      if URL(fileURLWithPath: path).lastPathComponent == "unscaled.log" {
+      let fixture = URL(fileURLWithPath: path).lastPathComponent
+      if fixture == "switches.log" {
+        guard result.samples.count == 49, result.samples.compactMap(\.state).count == 42,
+          result.samples.first?.state == "Inactive", result.samples[7].state == "Active"
+        else { exit(1) }
+      } else if fixture == "unscaled.log" {
         guard result.samples.map(\.value) == [32767, 32768, 65535],
           result.samples.allSatisfy({ $0.signal.contains("D906 · raw count") && $0.source == "hs0 18DAF119" })
         else { exit(1) }

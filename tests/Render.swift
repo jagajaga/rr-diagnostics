@@ -3,6 +3,10 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--states") {
+      try testStateHistory()
+      if CommandLine.arguments.contains("--states") { return }
+    }
     if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--board") {
       try testRelay(linkOnly: true)
       if CommandLine.arguments.contains("--board") {
@@ -201,8 +205,8 @@ import SwiftUI
     monitor.useSddMonitor = true
     precondition(monitor.monitorOptions.isEmpty && monitor.measurementReview() == nil)
     let names = [
-      Reading(time: 1, source: "hs0 701", signal: "Channel, \"left\"", value: 12),
-      Reading(time: 1, source: "hs0 701", signal: "Channel, right", value: 15),
+      Reading(state: nil, time: 1, source: "hs0 701", signal: "Channel, \"left\"", value: 12),
+      Reading(state: nil, time: 1, source: "hs0 701", signal: "Channel, right", value: 15),
     ]
     let channels = SignalSeries.group(names)
     precondition(channels.count == 2 && channels[0].csv.contains("\"Channel, \"\"left\"\"\""))
@@ -1622,4 +1626,44 @@ import SwiftUI
   precondition(s.diagnosticReport.contains(ReadinessSource.incomplete))
   precondition(!s.diagnosticReport.contains("MIL on") && !s.diagnosticReport.contains("warm-ups"))
   print("Readiness · approval, per-source monitors, counters and incomplete report checks passed")
+}
+
+@MainActor private func testStateHistory() throws {
+  let label = "OK, \"on\""
+  func row(_ time: Double, _ value: Double, _ state: String?) -> Reading {
+    Reading(state: state, time: time, source: "hs0 701", signal: "Switch", value: value)
+  }
+  let values = [row(0, 3, label), row(1, 3, label), row(2, 6, label), row(3, 6, nil)]
+  let history = StateHistory(values)!
+  precondition(history.latest == "Unlabelled" && history.changes == 2)
+  precondition(history.observations.map(\.time) == [0, 2, 3])
+  precondition(history.report.last == "3.000000 s · 6 · Unlabelled")
+  let csv = SignalSeries.csv(values)
+  precondition(csv.hasPrefix("time_seconds,source,signal,value,state\n"))
+  precondition(csv.contains("3.0,\"OK, \"\"on\"\"\"") && csv.hasSuffix("6.0,\"\""))
+  let numeric = [values[3]]
+  precondition(StateHistory(numeric) == nil)
+  precondition(SignalSeries.csv(numeric) == "time_seconds,source,signal,value\n3.0,\"hs0 701\",\"Switch\",6.0")
+  print("Switch transitions, unknown states and CSV checked")
+  guard let path = ProcessInfo.processInfo.environment["RR_SDD_TEST_INDEX"] else { return }
+  let db = Sdd.open(path: path)
+  let log = try String(contentsOfFile: "tests/fixtures/switches.log", encoding: .utf8)
+  let result = db.reopenMeasurement(log: log)
+  precondition(result.samples.count == 49 && result.samples.compactMap(\.state).count == 42)
+  let series = SignalSeries.group(result.samples)
+  precondition(series.count == 7)
+  func field(_ index: Int) -> [Reading] {
+    series.first { $0.signal == result.samples[index].signal }!.values
+  }
+  let brake = field(0)
+  precondition(brake.map(\.value) == [0, 1, 1, 0, 0, 1, 1])
+  precondition(field(6).map(\.value) == [0, 0, 0, 1, 1, 1, 0])
+  precondition(field(1).map(\.value) == [0, 0, 1, 0, 0, 0, 0] && StateHistory(field(1)) == nil)
+  precondition(StateHistory(brake)!.observations.map(\.time) == [0.35, 0.65, 1.25, 1.85])
+  let s = Session(loadLibrary: false)
+  s.sdd = db
+  s.adopt(result, rawMode: false, synthetic: true, sourceText: log)
+  precondition(s.useSddMonitor && s.diagnosticReport.contains("SDD states · 3 changes"))
+  precondition(s.diagnosticReport.contains("0.650000 s · 1 · Active"))
+  print("TDV8 switch replay, report and timestamps checked")
 }

@@ -94,3 +94,12 @@ RR_SDD_MONITOR="" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_FIXTURE="$PWD/tests/fixtures/obd-telemetry.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 RR_TELEMETRY_FIXTURE="$PWD/tests/sample.log" "$app/Contents/MacOS/RRDiagnostics" --verify-package
 shasum -a 256 out/RRDiagnostics-arm64.zip
+
+# This optional check needs a private verified SDD cache on the build Mac.
+if [[ -n "${RR_SWITCH_TEST_INDEX:-}" ]]; then
+  for single in 0 1; do
+    mkdir -p "$dest/switches-$single"
+    RR_SDD_TEST_INDEX="$RR_SWITCH_TEST_INDEX" RR_MONITOR_SINGLE="$single" RR_MONITOR_LOG="$PWD/tests/fixtures/switches.log" \
+      RR_DIAGNOSTICS_SCREENSHOTS="$dest/switches-$single" "$app/Contents/MacOS/RRDiagnostics" --verify-package
+  done
+fi

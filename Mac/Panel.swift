@@ -17,22 +17,24 @@ extension View {
 struct Trace: View {
   let samples: [Double]
   var positions: [Double]? = nil
+  var discrete = false
   var body: some View {
     Canvas { c, size in
       let low = samples.min() ?? 0
       let high = samples.max() ?? 0
       let span = high > low ? high - low : 1
-      let inset: CGFloat = positions == nil ? 0 : 4
+      let inset: CGFloat = positions == nil && !discrete ? 0 : 4
       let width = max(size.width - 2 * inset, 0)
       var curve = Path()
       for (i, v) in samples.enumerated() {
         let fraction = positions?[i] ?? Double(i) / Double(max(samples.count - 1, 1))
         let x = inset + fraction * width
-        let ratio = positions != nil && low == high ? 0.5 : (v - low) / span
+        let ratio = (positions != nil || discrete) && low == high ? 0.5 : (v - low) / span
         let y = (size.height - 12) * (0.94 - 0.88 * ratio) + 6
-        if positions != nil {
+        if positions != nil || discrete {
           c.fill(Path(ellipseIn: CGRect(x: x - 2.5, y: y - 2.5, width: 5, height: 5)), with: .color(mint))
         }
+        if discrete { continue }
         if i == 0 {
           curve.move(to: CGPoint(x: x, y: y))
         } else {
@@ -840,14 +842,16 @@ struct Explorer: View {
           }
           Button("Export CSV") {
             s.save(
-              (["time,value"] + series.map { "\($0.time),\($0.value)" }).joined(separator: "\n"),
+              ReadingCSV.export(series, header: "time,value", state: \.state) { "\($0.time),\($0.value)" },
               "Signal.csv")
           }.disabled(series.isEmpty)
         }
         if !series.isEmpty {
           VStack(alignment: .leading, spacing: 6) {
             Text(custom ? result : channel).foregroundStyle(custom ? amber : mint)
-            Trace(samples: series.suffix(3000).map { $0.value }).frame(height: 88)
+            let history = StateHistory(series)
+            if let history { StateSummary(history: history) }
+            Trace(samples: series.suffix(3000).map { $0.value }, discrete: history != nil).frame(height: 88)
             Text(
               "Last \(min(series.count,3000)) of \(series.count) samples · latest \(String(format:"%.4g",series.last!.value))"
             ).font(.caption.monospaced())

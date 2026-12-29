@@ -447,6 +447,7 @@ fn all_catalogue_monitor_routes() {
     assert!(db.problem().is_empty());
     let mut total = 0;
     let mut channels = 0;
+    let mut named = std::collections::BTreeMap::new();
     for p in crate::profiles().into_iter().filter(|p| p.year >= 2007) {
         let engine = match p.engine.as_str() {
             "3.6 TDV8" => "7",
@@ -508,12 +509,22 @@ fn all_catalogue_monitor_routes() {
                     assert_eq!(sample.value, ((i + 1) * step) as f64);
                 }
             }
+            if p.year == 2008 && p.engine == "3.6 TDV8" {
+                for sample in &fresh {
+                    if sample.state.is_some() {
+                        named
+                            .entry(opt.module.clone())
+                            .or_insert_with(std::collections::BTreeSet::new)
+                            .insert(sample.signal.clone());
+                    }
+                }
+            }
             let replay = db.reopen_measurement(recording);
             assert_eq!(fresh.len(), replay.samples.len());
             for (a, b) in fresh.iter().zip(replay.samples) {
                 assert_eq!(
-                    (a.time, a.value, &a.source, &a.signal),
-                    (b.time, b.value, &b.source, &b.signal)
+                    (a.time, a.value, &a.source, &a.signal, &a.state),
+                    (b.time, b.value, &b.source, &b.signal, &b.state)
                 );
             }
             total += 1;
@@ -524,9 +535,126 @@ fn all_catalogue_monitor_routes() {
         "{total} profile and route choices · {} polls · {channels} samples",
         total * 30
     );
+    assert_eq!(named.len(), 9);
+    assert_eq!(named.values().map(|s| s.len()).sum::<usize>(), 25);
     assert_eq!(total, 3 * (30 + 43 + 44) + 27 + 2 * 32 + 3 * (35 + 36));
     assert_eq!(
         channels,
         30 * (3 * (45 + 62 + 63) + 40 + 2 * 45 + 3 * (54 + 55))
     );
+}
+
+#[test]
+fn unique_states_follow_a_sample_through_live_replay_and_snapshot() {
+    let db = crate::Sdd::test_state_library();
+    let (note, log, peer) = run_group(db.clone(), 2008, "3.6 TDV8", &[0], &[0x0504], "");
+    let tagged = crate::annotate_scan(log, note, "measurement".into(), 2008);
+    let live = peer.control.drain();
+    let replay = db.reopen_measurement(tagged.clone()).samples;
+    assert_eq!(live.len(), 30);
+    assert_eq!(replay.len(), 30);
+    for (i, (a, b)) in live.iter().zip(replay).enumerate() {
+        let label = match i {
+            0 => Some("First"),
+            1 => Some("Second"),
+            _ => None,
+        };
+        assert_eq!(a.state.as_deref(), label);
+        assert_eq!((a.time, a.value, &a.state), (b.time, b.value, &b.state));
+        let json = serde_json::to_value(a).unwrap();
+        assert_eq!(json.get("state").is_some(), label.is_some());
+        assert_eq!(json["state"].as_str(), label);
+    }
+    let frame = crate::FreezeFrame {
+        source: live[0].source.clone(),
+        code: "P0000-00".into(),
+        time: 1.,
+        status: 9,
+        record: 1,
+        count: 1,
+        data: vec![5, 4, 1, 54],
+    };
+    let stored = db.freeze_values("SALLMAM738A123456".into(), frame);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].state.as_deref(), Some("First"));
+    assert_eq!(stored[0].value, 31.);
+    assert!(
+        db.reopen_measurement(tagged.replace("hs0", "ms0"))
+            .samples
+            .is_empty()
+    );
+}
+
+#[test]
+#[ignore = "requires the private SDD 169 index"]
+fn tdv8_states_are_bound_to_identifiers_and_bits() {
+    let db = crate::Sdd::open(std::env::var("RR_SDD_TEST_INDEX").unwrap());
+    assert!(db.problem().is_empty());
+    let log = include_str!("../../../tests/fixtures/switches.log");
+    let a = db.reopen_measurement(log.into());
+    assert_eq!(a.samples.len(), 49);
+    for (group, bits) in
+        a.samples
+            .chunks_exact(7)
+            .zip([(0, 0), (1, 0), (3, 0), (0, 1), (8, 1), (9, 1), (1, 0)])
+    {
+        for (i, bit) in [0, 1, 3, 4, 5, 6, 8].into_iter().enumerate() {
+            let code = if bit == 8 {
+                bits.1
+            } else {
+                (bits.0 >> bit) & 1
+            };
+            let label = if bit == 1 {
+                None
+            } else if code == 1 {
+                Some("Active")
+            } else {
+                Some("Inactive")
+            };
+            assert_eq!(group[i].value, f64::from(code));
+            assert_eq!(group[i].state.as_deref(), label);
+        }
+    }
+    let snapshot = |id: u16, data: &[u8], source: &str| {
+        let mut bytes = id.to_be_bytes().to_vec();
+        bytes.extend(data);
+        db.freeze_values(
+            "SALLMAM738A123456".into(),
+            crate::FreezeFrame {
+                source: source.into(),
+                code: "P0000-00".into(),
+                time: 0.1,
+                status: 9,
+                record: 1,
+                count: 1,
+                data: bytes,
+            },
+        )
+    };
+    for (v, code) in [(0x66, 3.), (0xc6, 6.), (0x86, 4.)] {
+        let sample = snapshot(0xdd06, &[v], "hs0 18DAF11C");
+        assert_eq!(sample.len(), 2);
+        assert_eq!(sample[0].value, 6.);
+        assert_eq!(sample[0].state.as_deref(), Some("Ignition on"));
+        assert_eq!(sample[1].value, code);
+        assert_eq!(
+            sample[1].state.as_deref(),
+            Some(if code == 4. {
+                "Invalid"
+            } else {
+                "Power mode OK."
+            })
+        );
+    }
+    for (v, states) in [(1, ["Yes", "No"]), (2, ["No", "Yes"])] {
+        let sample = snapshot(0xdd03, &[v], "hs0 18DAF110");
+        assert_eq!(
+            sample
+                .iter()
+                .map(|r| r.state.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            states
+        );
+    }
+    assert!(snapshot(0x128d, &[0x7b, 1], "hs0 18DAF11C").is_empty());
 }

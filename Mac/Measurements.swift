@@ -152,16 +152,16 @@ struct RecordedMeasurements: View {
           if let state = last.state { Text(state).foregroundStyle(mint) }
         }
         if samples.count > 1 {
-          Trace(samples: samples.suffix(3000).map { $0.value ?? Double($0.raw) }).frame(height: 82)
+          Trace(samples: samples.suffix(3000).map { $0.value ?? Double($0.raw) },
+            discrete: samples.contains { $0.state != nil }).frame(height: 82)
         }
         Text("Last \(min(samples.count,3000)) of \(samples.count) samples · capture order").font(
           .caption
         ).foregroundStyle(.secondary)
         Button("Export samples…") {
-          let file =
-            (["time,raw,value"]
-            + samples.map { p in "\(p.time),\(p.raw)," + (p.value.map { String($0) } ?? "") })
-            .joined(separator: "\n")
+          let file = ReadingCSV.export(samples, header: "time,raw,value", state: \.state) { p in
+            "\(p.time),\(p.raw)," + (p.value.map { String($0) } ?? "")
+          }
           s.save(file, "DID-\(m.identifier)-\(m.key).csv")
         }
       }

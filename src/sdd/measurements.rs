@@ -699,3 +699,24 @@ impl Sdd {
         db
     }
 }
+
+#[cfg(test)]
+impl Sdd {
+    // Synthetic converter for the existing flow peer. Only converted values
+    // 31 and 32 are unique. Value 33 has two matches, 34 has none.
+    pub(crate) fn test_state_library() -> std::sync::Arc<Sdd> {
+        let mut db = test_monitor_library();
+        std::sync::Arc::get_mut(&mut db)
+            .unwrap()
+            .tables
+            .converters
+            .get_mut("fixture")
+            .unwrap()
+            .states = vec![
+            (31., 31., "First".into()),
+            (32., 33., "Second".into()),
+            (33., 33., "Conflict".into()),
+        ];
+        db
+    }
+}

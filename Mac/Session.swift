@@ -1371,6 +1371,9 @@ struct TimelineShare: Identifiable {
     if !rawMode, let operation = result.scanOutcome?.operation,
       operation == "telemetry29" || operation == "obd29" { monitorMode = .obd29 }
     if !rawMode, result.scanOutcome?.operation == "monitor" { monitorMode = .obd11 }
+    if !rawMode, result.scanOutcome?.operation == "measurement", sdd != nil, !result.samples.isEmpty {
+      monitorMode = .sdd
+    }
     fault29Coverage = nil
     if !rawMode, result.scanOutcome?.operation == "fault29" {
       let text = originalLog.flatMap { $0.utf8.count <= 131_072 ? fault29Summary(log: $0) : nil }

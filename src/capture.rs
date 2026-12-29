@@ -99,6 +99,9 @@ pub struct Analysis {
 }
 #[derive(uniffi::Record, Debug, serde::Serialize)]
 pub struct Reading {
+    /// Label of a unique SDD converter range, if one matched this sample.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     pub time: f64,
     pub source: String,
     pub signal: String,
@@ -181,6 +184,7 @@ pub(crate) fn telemetry29_sample(line: &str, scales: &Scales) -> Option<Reading>
         current_pid(data)?
     };
     Some(Reading {
+        state: None,
         time,
         source,
         signal: signal.into(),
@@ -297,6 +301,7 @@ fn decode(
                 _ => current_pid(data)?,
             };
             out.samples.push(Reading {
+                state: None,
                 time,
                 source: source.into(),
                 signal: signal.into(),

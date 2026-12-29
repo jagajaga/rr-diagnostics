@@ -136,6 +136,7 @@ pub(super) fn detect(log: &str, a: &mut Analysis) {
         }
         let mut sample = |signal: &str, value: u16| {
             a.samples.push(Reading {
+                state: None,
                 source: p.source.clone(),
                 time: p.time,
                 signal: signal.into(),

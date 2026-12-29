@@ -219,6 +219,7 @@ impl<T: Pipe> Link<'_, T> {
                     .map(|p| {
                         let (signal, value) = poll.reading(&p.source, &p.bytes[1..])?;
                         Some(Reading {
+                            state: None,
                             time: p.time,
                             source: p.source,
                             signal: signal.into(),

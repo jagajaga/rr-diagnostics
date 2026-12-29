@@ -838,9 +838,38 @@ with subprocess.Popen([helper, '--capture', 'tests/fixtures/measurement.log'] + 
         points=result['monitor']['samples']
         assert len(points)==7 and [points[0]['value'],points[-1]['value']]==[36,72]
         assert all(p['source']=='hs0 18DAF110' and '0504' in p['signal'] for p in points)
+        assert all('state' not in p for p in points)
     else:
         assert 'monitor' not in result
     print('Synthetic manufacturer log checked with library sharing',bool(index))
+
+
+switches = Path("tests/fixtures/switches.log")
+with subprocess.Popen([helper, "--capture", str(switches)] + (["--sdd", index] if index else []),
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    rpc("initialize", dict(protocolVersion="2025-11-25", capabilities={}, clientInfo=dict(name="rr-check", version="1")))
+    rpc("notifications/initialized", {}, True)
+    log = switches.read_text()
+    saved = json.loads(call("diagnose_session"))
+    inline = json.loads(call("analyze_capture", log=log))
+    if index:
+        points = saved["monitor"]["samples"]
+        assert points == inline["monitor"]["samples"] and len(points) == 49
+        assert sum("state" in p for p in points) == 42
+        assert [p["value"] for p in points[::7]] == [0, 1, 1, 0, 0, 1, 1]
+        assert [p["value"] for p in points[6::7]] == [0, 0, 0, 1, 1, 1, 0]
+        assert [p["value"] for p in points[1::7]] == [0, 0, 1, 0, 0, 0, 0]
+        for i, point in enumerate(points):
+            assert "128D" in point["signal"] and point["source"] == "hs0 18DAF110"
+            if i % 7 == 1:
+                assert "state" not in point
+            else:
+                assert point["state"] == ("Active" if point["value"] else "Inactive")
+        mixed = log.replace("18DAF110#0562", "18DAF111#0562", 1)
+        assert not json.loads(call("analyze_capture", log=mixed))["monitor"]["samples"]
+    else:
+        assert "monitor" not in saved and "monitor" not in inline
+    print("Manufacturer switch states checked with library sharing", bool(index))
 
 
 # An explicit process-level grant is independent of capture and library permissions.

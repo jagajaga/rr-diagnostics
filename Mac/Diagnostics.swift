@@ -681,6 +681,7 @@ extension Session {
     }
     for series in SignalSeries.group(a.samples) {
       lines.append(series.label + "   " + series.range)
+      if let history = StateHistory(series.values) { lines += history.report }
     }
     if !sessionJournal.isEmpty { lines += ["", "Adapter output", sessionJournal] }
     return lines.joined(separator: "\n")
@@ -1472,6 +1473,58 @@ struct FaultsView: View {
   }
 }
 
+// A code can change while its SDD label stays the same. Preserve both, and
+// never carry a label into a later sample outside its declared range.
+struct StateHistory {
+  let observations: [Reading]
+  var latest: String { observations.last!.state ?? "Unlabelled" }
+  var changes: Int { observations.count - 1 }
+  var summary: String { changes == 1 ? "1 change" : "\(changes) changes" }
+
+  init?(_ readings: [Reading]) {
+    guard readings.contains(where: { $0.state != nil }) else { return nil }
+    var rows = [Reading]()
+    for sample in readings {
+      if let previous = rows.last, previous.value == sample.value, previous.state == sample.state {
+        continue
+      }
+      rows.append(sample)
+    }
+    observations = rows
+  }
+
+  var report: [String] {
+    ["SDD states · " + summary + " · adapter receipt times"] + observations.map { reading in
+      String(format: "%.6f s · %.7g · ", reading.time, reading.value) + (reading.state ?? "Unlabelled")
+    }
+  }
+}
+
+struct StateSummary: View {
+  let history: StateHistory
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Text(history.latest).font(.headline).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 4)
+      Text(history.summary).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+    }
+  }
+}
+
+// Retain each existing numeric CSV schema unless the series contains a label.
+enum ReadingCSV {
+  static func quote(_ text: String) -> String {
+    "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+  }
+  static func export<T>(_ data: [T], header: String, state: KeyPath<T, String?>, row: (T) -> String) -> String {
+    let labels = data.contains { $0[keyPath: state] != nil }
+    let rows = data.map { sample in
+      row(sample) + (labels ? "," + quote(sample[keyPath: state] ?? "") : "")
+    }
+    return ([header + (labels ? ",state" : "")] + rows).joined(separator: "\n")
+  }
+}
+
 struct SignalSeries: Identifiable {
   let source: String
   let signal: String
@@ -1486,13 +1539,9 @@ struct SignalSeries: Identifiable {
   }
   var csv: String { Self.csv(values) }
   static func csv(_ readings: [Reading]) -> String {
-    func field(_ text: String) -> String {
-      "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    ReadingCSV.export(readings, header: "time_seconds,source,signal,value", state: \.state) { r in
+      "\(r.time),\(ReadingCSV.quote(r.source)),\(ReadingCSV.quote(r.signal)),\(r.value)"
     }
-    let rows = readings.map { r in
-      "\(r.time),\(field(r.source)),\(field(r.signal)),\(r.value)"
-    }
-    return (["time_seconds,source,signal,value"] + rows).joined(separator: "\n")
   }
   static func group(_ samples: [Reading]) -> [SignalSeries] {
     Dictionary(grouping: samples, by: { $0.source + " / " + $0.signal }).values.map {
@@ -1740,7 +1789,9 @@ private struct SequentialReadings: View {
               Text(line.range).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .fixedSize()
             }
-            Trace(samples: line.values.map(\.value), positions: window.positions(line))
+            let history = StateHistory(line.values)
+            if let history { StateSummary(history: history) }
+            Trace(samples: line.values.map(\.value), positions: window.positions(line), discrete: history != nil)
               .frame(height: 60)
             HStack {
               Text("0 s")
@@ -1758,13 +1809,14 @@ private struct SequentialReadings: View {
 struct TelemetryView: View {
   @ObservedObject var s: Session
   @State private var selected: String?
-  @State private var together = true
+  @State private var together = !(CommandLine.arguments.contains("--verify-package")
+    && ProcessInfo.processInfo.environment["RR_MONITOR_SINGLE"] == "1")
   var isRecording: Bool { s.activeMonitor != nil }
   var body: some View {
     let readings = isRecording ? s.pendingReadings : s.capture?.samples ?? []
     let grouped = isRecording
-      ? (s.activeMeasurement?.keys.count ?? 0) > 1 || (s.activeMeasurement == nil && s.monitorMode == .obd29)
-      : (s.capture?.scanOutcome?.monitorDids.count ?? 0) > 1 || s.capture?.scanOutcome?.operation == "telemetry29"
+      ? s.activeMeasurement != nil || s.monitorMode == .obd29
+      : s.capture?.scanOutcome?.operation == "measurement" || s.capture?.scanOutcome?.operation == "telemetry29"
     let series = SignalSeries.group(readings)
     let window = grouped && series.count > 1 ? ReadingWindow(readings) : nil
     let visible = series.filter { s.focusMeasurement == nil || $0.source == s.focusMeasurement }
@@ -1856,13 +1908,28 @@ struct TelemetryView: View {
         Spacer()
         Text(String(format: "%.6f s", last.time)).font(.callout.monospaced())
       }
+      let history = StateHistory(line.values)
+      if let history { StateSummary(history: history) }
       if line.values.count > 1 {
-        Trace(samples: line.values.suffix(3000).map(\.value)).frame(height: 106)
+        Trace(samples: line.values.suffix(3000).map(\.value), discrete: history != nil).frame(height: 106)
         Text(line.range).monospacedDigit()
         Text("Last \(min(3000,line.values.count)) samples in capture order").font(.caption)
           .foregroundStyle(.secondary)
       } else {
         Text("One recorded sample").font(.caption).foregroundStyle(.secondary)
+      }
+      if let history {
+        Divider()
+        Text("First sample and changes · adapter time").font(.caption).foregroundStyle(.secondary)
+        ForEach(history.observations.indices, id: \.self) { i in
+          let r = history.observations[i]
+          HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(String(format: "%.6f s", r.time)).font(.caption.monospaced()).foregroundStyle(.secondary)
+            Text(r.state ?? "Unlabelled").fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Text(String(format: "%.7g", r.value)).font(.callout.monospacedDigit())
+          }
+        }
       }
       if !isRecording { Button("Inspect packets") { s.inspect(line.source) } }
     }.card()
