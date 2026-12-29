@@ -8,7 +8,7 @@ pub use sdd::*;
 mod mongoose;
 pub use mongoose::{UsbTraceReview, inspect_usb_trace};
 mod wire;
-pub use mongoose::{cal29_capture, emissions_capture, fault29_capture};
+pub use mongoose::{cal29_capture, emissions_capture, fault29_capture, freeze29_capture};
 pub use wire::cal29::cal29_log;
 pub use wire::calibration::calibration_capture;
 pub use wire::emissions_log;
@@ -17,6 +17,24 @@ pub use wire::freeze::freeze_capture;
 #[uniffi::export]
 pub fn calibration_log(log: String) -> bool {
     capture::calibration_log(&log)
+}
+
+#[uniffi::export]
+pub fn freeze29_log(log: String) -> bool {
+    if log.len() > 4096 {
+        return false;
+    }
+    let Some((header, body)) = log.split_once('\n') else {
+        return false;
+    };
+    let clean = ScanOutcome {
+        operation: "freeze29".into(),
+        ..Default::default()
+    };
+    header
+        .strip_prefix("# rr-scan-v1 ")
+        .is_some_and(|json| serde_json::to_string(&clean).is_ok_and(|expected| json == expected))
+        && wire::freeze29::valid_rows(body)
 }
 
 #[uniffi::export]

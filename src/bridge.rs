@@ -137,6 +137,7 @@ pub struct RelayRequest {
     pub obd29: bool,
     pub fault29: bool,
     pub cal29: bool,
+    pub freeze29: bool,
     pub ds2: String,
     pub module_read: String,
     pub telemetry: bool,
@@ -189,7 +190,7 @@ impl Peer {
             let measurement = match self.header[0] {
                 _ if ds2.is_some() || module.is_some() => None,
                 b'C' | b'S' | BOARD_REQUEST | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E'
-                | b'J' | b'L' | b'P' | b'T' => None,
+                | b'J' | b'L' | b'Z' | b'P' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -217,6 +218,7 @@ impl Peer {
                 obd29: self.header[0] == b'E',
                 fault29: self.header[0] == b'J',
                 cal29: self.header[0] == b'L',
+                freeze29: self.header[0] == b'Z',
                 ds2: ds2.unwrap_or_default().into(),
                 module_read: module.unwrap_or_default().into(),
                 telemetry: self.header[0] == b'P',
@@ -445,6 +447,14 @@ impl AppRelay {
         {
             return false;
         }
+        if request.freeze29
+            && (!matches!(flags, 0 | 2)
+                || !(1..=FREEZE_LIMIT).contains(&bytes.len())
+                || !std::str::from_utf8(&bytes)
+                    .is_ok_and(|log| crate::freeze29_log(log.to_owned())))
+        {
+            return false;
+        }
         if request.cal29
             && (!matches!(flags, 0 | 2)
                 || !(1..=CAL29_LIMIT).contains(&bytes.len())
@@ -633,6 +643,16 @@ mod tests {
     }
 
     #[test]
+    fn freeze29_grant_requires_approval_and_complete_rechecked_read() {
+        check_emission_grant(
+            "freeze29",
+            b"Z1234",
+            include_str!("../tests/fixtures/freeze29.log"),
+            FREEZE_LIMIT,
+        );
+    }
+
+    #[test]
     fn cal29_grant_requires_approval_and_complete_rechecked_read() {
         check_emission_grant(
             "cal29",
@@ -677,6 +697,7 @@ mod tests {
             assert!(
                 req.obd29 == (name == "obd29")
                     && req.fault29 == (name == "fault29")
+                    && req.freeze29 == (name == "freeze29")
                     && req.cal29 == (name == "cal29")
                     && !req.calibration
                     && !req.freeze
@@ -709,7 +730,11 @@ mod tests {
                 log.replace(name, "obd"),
                 log.replace("18DAF110", "7E8"),
                 log.replacen(
-                    if name == "cal29" { "064900" } else { "064100" },
+                    match name {
+                        "cal29" => "064900",
+                        "freeze29" => "074200",
+                        _ => "064100",
+                    },
                     "0641FF",
                     1,
                 ),

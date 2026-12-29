@@ -108,7 +108,7 @@ Each `calibrations` entry retains its own `source`, support `mask`, `identifiers
 
 ## Request an OBD freeze frame
 
-With **Ask in app** and the listener enabled, call `request_session` with `{"action":"freeze"}`. This asks for a fresh [frame 00 read](TECHNICAL.md#obd-freeze-frames) on an isolated bench. The client cannot choose an address, PID, frame number or transport. The operator compares the displayed code, selects Direct USB or USB serial, reviews the request list and decides whether to start. A previous capture cannot satisfy this request.
+With **Ask in app** and the listener enabled, call `request_session` with `{"action":"freeze"}` for 11-bit CAN or `{"action":"freeze29"}` for 29-bit CAN. Each grant accepts only its own addressing format. This asks for a fresh [frame 00 read](TECHNICAL.md#obd-freeze-frames) on an isolated bench. The client cannot choose an address, PID, frame number or transport. The operator compares the displayed code, selects Direct USB or USB serial, reviews the request list and decides whether to start. A previous capture cannot satisfy this request.
 
 Review the result in **Session**. **Share snapshot** requires a second approval. The relay and client independently check the log size (4,096 bytes maximum), header, response sources, support masks, ordered replies, trigger recheck and missing response counts. Stopped, incomplete or mixed captures are ineligible for this grant. A clean explicit no-frame response can be shared. Revoke in the Mac app or use `request_session` with `{"action":"release"}` when done.
 
@@ -349,7 +349,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, address, inspection, [parts or archive](#request-one-module), media, freeze, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |

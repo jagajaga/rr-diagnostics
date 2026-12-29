@@ -4,6 +4,7 @@ pub(crate) mod cal29;
 pub(crate) mod calibration;
 pub(crate) mod fault29;
 pub(crate) mod freeze;
+pub(crate) mod freeze29;
 mod jlr;
 pub(crate) mod measurement;
 pub(crate) mod monitor;
@@ -84,6 +85,7 @@ pub(crate) enum Mode {
     Cal29(std::sync::Arc<SurveyControl>),
     Fault29(std::sync::Arc<SurveyControl>),
     Obd29(std::sync::Arc<SurveyControl>),
+    Freeze29(std::sync::Arc<SurveyControl>),
     Scan,
     Freeze(std::sync::Arc<SurveyControl>),
     Calibration(std::sync::Arc<SurveyControl>),
@@ -122,6 +124,7 @@ impl Mode {
             | Self::Cal29(c)
             | Self::Fault29(c)
             | Self::Obd29(c)
+            | Self::Freeze29(c)
             | Self::Freeze(c)
             | Self::Calibration(c) => c.check(),
         }
@@ -172,6 +175,7 @@ struct Link<'a, T: Pipe> {
     calibration: Option<calibration::Guard>,
     segmented: Option<segmented::Guard>,
     obd29: Option<obd29::Guard>,
+    freeze29: Option<freeze29::Guard>,
     journal: String,
     extended: bool,
     discovering: bool,
@@ -215,6 +219,9 @@ impl<T: Pipe> Link<'_, T> {
             return Err("Unexpected adapter reply outside the matching command".into());
         }
         if let Some(guard) = self.segmented.as_mut() {
+            guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
+        }
+        if let Some(guard) = self.freeze29.as_mut() {
             guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
         }
         if let Some(guard) = self.obd29.as_mut() {
@@ -515,6 +522,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Cal29(control) => self.read_cal29(&control)?,
             Mode::Fault29(control) => self.read_fault29(&control)?,
             Mode::Obd29(control) => self.read_obd29(&control)?,
+            Mode::Freeze29(control) => self.read_freeze29(&control)?,
             Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_) => {
                 if matches!(mode, Mode::Freeze(_)) {
                     self.freeze = Some(freeze::Window::Idle);
@@ -731,6 +739,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         calibration: None,
         segmented: None,
         obd29: None,
+        freeze29: None,
         journal: String::new(),
         extended: false,
         discovering: false,
@@ -753,7 +762,7 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     };
     link.ds2 = mode.ds2_control().cloned();
     let emissions = match &mode {
-        Mode::Cal29(c) | Mode::Fault29(c) | Mode::Obd29(c) => Some(c.clone()),
+        Mode::Cal29(c) | Mode::Fault29(c) | Mode::Obd29(c) | Mode::Freeze29(c) => Some(c.clone()),
         _ => None,
     };
     let mut result = emissions
@@ -803,6 +812,7 @@ mod tests {
     mod calibration_tests;
     mod fault29_tests;
     mod filter_trace;
+    mod freeze29_tests;
     mod freeze_tests;
     mod heater_tests;
     mod inspection_tests;

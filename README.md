@@ -88,7 +88,7 @@ Compare values with a trusted reference for the same ECU and vehicle. These numb
 
 Open an OBD Mode 02 response recording in **Session → Open responses**. In **Fault codes**, select **OBD freeze frames** if the recording also contains a fault list. **Systems** groups the saved readings by response source. The report keeps them separate from live values and UDS snapshots. You can try the [synthetic recording](tests/fixtures/obd-freeze.log) without a vehicle or an SDD import.
 
-On an isolated test bench, **USB devices → Read OBD freeze frame** checks what each responder supports and reads frame 00. The app rechecks the trigger code before linking it to the saved readings. An [AI client can request this read](MCP.md#request-an-obd-freeze-frame). Starting the read and sharing its result require separate approvals. The [driver](TECHNICAL.md#obd-freeze-frames) has been tested with software peers only.
+On an isolated test bench, open **USB devices** and choose **Read OBD freeze frame** for 11-bit CAN or **Read 29-bit freeze frame** for extended CAN. Each checks what the responders support and reads frame 00. The app rechecks the trigger code before linking it to the saved readings. An [AI client can request this read](MCP.md#request-an-obd-freeze-frame). Starting the read and sharing its result require separate approvals. The [driver](TECHNICAL.md#obd-freeze-frames) has been tested with software peers only.
 
 ## Diagnostic screens
 

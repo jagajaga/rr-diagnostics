@@ -8,6 +8,10 @@ import SwiftUI
     testHeightSheet()
     testEventReview()
     testExtendedObdReview()
+    if CommandLine.arguments.contains("--freeze29") {
+      try testRelay(freeze29Only: true)
+      return
+    }
     if CommandLine.arguments.contains("--cal29") {
       try testCalibration(extended: true)
       try testRelay(cal29Only: true)
@@ -110,6 +114,7 @@ import SwiftUI
     try testRelay(calibrationOnly: true)
     try testCalibration(extended: true)
     try testRelay(cal29Only: true)
+    try testRelay(freeze29Only: true)
     try testRelay(fault29Only: true)
     try testRelay(emissionsOnly: true)
     try testRelay(mediaOnly: true)
@@ -468,7 +473,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, ds2: "", moduleRead: "", telemetry: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =
@@ -1339,6 +1344,11 @@ import SwiftUI
     precondition(a.operation(route) == "fault29" && a.usesSurveyControl && a.usesCAN && !a.selectable)
     for serial in [false, true] {
       s.transportSerial = serial
+      let freeze = s.adapterReview(.freeze29, route: route)
+      precondition(freeze.serial == serial && AdapterAction.freeze29.operation(route) == "freeze29")
+      for term in ["18DB33F1", "02 00 00", "02 02 00", "29-bit", "500 kbit/s", "pins 6 and 14", "Isolated"] {
+        precondition(freeze.warning.contains(term), term)
+      }
       let info = s.adapterReview(a, route: route)
       precondition(info.serial == serial)
       for term in ["18DB33F1", "18DAF1xx", "18DAxxF1", "29-bit", "500 kbit/s", "pins 6 and 14",

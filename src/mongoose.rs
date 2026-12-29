@@ -335,6 +335,15 @@ pub fn jlr_capture(operation: String, confirmed: bool) -> VehicleCapture {
     capture(mode, serial.is_some())
 }
 #[uniffi::export]
+pub fn freeze29_capture(
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    guarded_emissions(serial, confirmed, control, Mode::Freeze29)
+}
+
+#[uniffi::export]
 pub fn cal29_capture(
     serial: bool,
     confirmed: bool,

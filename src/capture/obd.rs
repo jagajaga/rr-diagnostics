@@ -103,7 +103,7 @@ impl Group {
         }
     }
 
-    fn check(&self, frame: &ObdFrame, tagged: bool) -> Result<String, &'static str> {
+    fn check(&self, frame: &ObdFrame, tagged: Option<&str>) -> Result<String, &'static str> {
         if let Some(reason) = self.issue {
             return Err(reason);
         }
@@ -126,8 +126,12 @@ impl Group {
         }
         // A saved scan claims a specific read plan. The tag can disqualify a
         // sequence, but can never supply an unobserved reply.
-        if tagged {
-            if frame.number != 0 || !matches!(frame.source.as_str(), "hs0 7E8" | "hs0 7E9") {
+        if let Some(action) = tagged {
+            let expected_source = match action {
+                "freeze29" => frame.source.starts_with("hs0 18DAF1"),
+                _ => matches!(frame.source.as_str(), "hs0 7E8" | "hs0 7E9"),
+            };
+            if frame.number != 0 || !expected_source {
                 return Err("Unexpected frame number or source for this scan");
             }
             let mask = self.mask.ok_or("Missing support mask for this scan")?;
@@ -197,7 +201,8 @@ pub(super) fn summarize(a: &mut Analysis) {
     let tagged = a
         .scan_outcome
         .as_ref()
-        .is_some_and(|s| s.operation == "freeze");
+        .map(|s| s.operation.as_str())
+        .filter(|op| matches!(*op, "freeze" | "freeze29"));
     let incomplete = a.damaged != 0
         || a.skipped != 0
         || a.truncated

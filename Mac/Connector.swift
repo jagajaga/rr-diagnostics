@@ -200,7 +200,7 @@ struct ConnectionApproval: Identifiable {
     case .address: return "Address scan"
     case .inspection: return "Detailed scan"
     case .media: return "Media scan"
-    case .freeze, .calibration, .obd29, .fault29, .cal29, .monitor, .heater, .parking, .body: return scan.label
+    case .freeze, .calibration, .obd29, .fault29, .cal29, .freeze29, .monitor, .heater, .parking, .body: return scan.label
     default: return "Start test scan"
     }
   }
@@ -456,7 +456,7 @@ private struct AppRequests: View {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
             Text(s.raw ? "Raw CAN" : "Responses").tagText()
             Spacer()
-            Button("Inspect") { s.page = r.address || !r.moduleRead.isEmpty ? .systems : r.telemetry ? .signals : (r.freeze || r.fault29) ? .faults : .reader }
+            Button("Inspect") { s.page = r.address || !r.moduleRead.isEmpty ? .systems : r.telemetry ? .signals : (r.freeze || r.freeze29 || r.fault29) ? .faults : .reader }
             Button("Share snapshot…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
@@ -508,7 +508,9 @@ private struct AppRequests: View {
             .foregroundStyle(amber)
         } else if s.runningRequest(r.id) && s.activeSurvey != nil {
           HStack {
-            if r.cal29 {
+            if r.freeze29 {
+              Text("Reading 29-bit freeze frame 00…")
+            } else if r.cal29 {
               Text("Reading 29-bit calibration IDs…")
             } else if r.fault29 {
               Text("Reading 29-bit OBD faults…")

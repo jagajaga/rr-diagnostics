@@ -1058,7 +1058,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer, _ = listener.accept()
         peer.settimeout(3)
         expected = {"board": b"W", "current": b"C", "survey": b"S", "identify": b"V",
-                    "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "telemetry": b"P",
+                    "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "freeze29": b"Z", "telemetry": b"P",
                     "calibration": b"K", "obd29": b"E", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
@@ -1414,14 +1414,14 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     frozen = frozen_path.read_bytes()
     partial_freeze = b"\n".join(frozen.splitlines()[:-1])
 
-    def check_frozen(report):
-        assert report["scan_outcome"]["operation"] == "freeze"
+    def check_frozen(report, action="freeze", source="hs0 7E8"):
+        assert report["scan_outcome"]["operation"] == action
         assert report["obd_frame_count"] == 1 and not report["obd_last_reported_counts"]
         assert report["freeze_frame_count"] == report["fault_count"] == 0
         assert not report["channels_count_min_max"] and not report["uds_sources"]
         frame, = report["obd_frames"]
         assert frame["verified"] and not frame["issue"]
-        assert (frame["source"], frame["number"], frame["code"]) == ("hs0 7E8", 0, "P0234")
+        assert (frame["source"], frame["number"], frame["code"]) == (source, 0, "P0234")
         values = {row["signal"]: row["value"] for row in frame["readings"]}
         assert len(values) == 6 and values["RPM"] == 1800 and values["MAP kPa"] == 165
 
@@ -1478,6 +1478,28 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             peer.sendall(bytes([0]) + (4097).to_bytes(4, "big"))
             wait_board("closed")
     print("OBD freeze frame isolation, trigger recheck, fresh approval and release passed")
+    extended = Path("tests/fixtures/freeze29.log").read_bytes()
+    with launch_board_helper() as proc:
+        initialize_board()
+        rejected("request_session", action="freeze29", frame=1)
+        with ask_board("freeze29") as peer:
+            reply_board(peer, extended, 2)
+            state = wait_board("ready", capture=True)
+            assert state["action"] == "freeze29" and state["synthetic"]
+            check_frozen(json.loads(call("diagnose_session")), "freeze29", "hs0 18DAF110")
+            release_board()
+        for action, body in [
+            ("freeze", extended), ("freeze29", frozen),
+            ("freeze29", extended.replace(b"4202000234", b"4202000235", 1)),
+            ("freeze29", extended.replace(b"18DAF110", b"18DAF118", 1)),
+            ("freeze29", extended.replace(b"420C00", b"420C01")),
+            ("freeze29", extended.replace(b"04420B", b"04410B")),
+            ("freeze29", extended.rstrip()),
+        ]:
+            with ask_board(action) as peer:
+                reply_board(peer, body, 0)
+                wait_board("closed")
+    print("29-bit freeze frame grant and cross-protocol rejection passed")
     # OBD freeze end
 
     # OBD telemetry start
@@ -1952,7 +1974,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         rejected("collect_usb", wait_seconds=91)
         rejected("request_session", action="board")
         wait_board("idle")
-        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "calibration", "obd29", "fault29", "cal29",
+        for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "freeze29", "calibration", "obd29", "fault29", "cal29",
                        "telemetry", "timeline", "heater", "parking", "body"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)

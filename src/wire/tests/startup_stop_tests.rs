@@ -47,6 +47,7 @@ enum Operation {
     Monitor,
     Obd29,
     Cal29,
+    Freeze29,
     Fault29,
 }
 
@@ -58,6 +59,7 @@ fn interrupt(op: Operation, echo: bool, cold: bool, stop_at: usize, fail_close: 
         Operation::Monitor => Mode::Monitor(monitor.clone()),
         Operation::Obd29 => Mode::Obd29(survey.clone()),
         Operation::Cal29 => Mode::Cal29(survey.clone()),
+        Operation::Freeze29 => Mode::Freeze29(survey.clone()),
         Operation::Fault29 => Mode::Fault29(survey.clone()),
     };
     let mut peer = StartupPeer {
@@ -110,6 +112,7 @@ fn cold_stop_at_every_startup_reply() {
         Operation::Monitor,
         Operation::Obd29,
         Operation::Cal29,
+        Operation::Freeze29,
         Operation::Fault29,
     ] {
         for stop_at in 0..=7 {

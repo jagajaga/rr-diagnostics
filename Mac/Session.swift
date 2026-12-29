@@ -11,7 +11,7 @@ enum CanRoute: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, obd29, fault29, cal29, scan, freeze, calibration, monitor, parking, heater, body
+  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, obd29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -31,6 +31,7 @@ enum AdapterAction: String, CaseIterable {
     case .obd: return "Read OBD identity"
     case .obd29: return "Read 29-bit emissions"
     case .fault29: return "Read 29-bit OBD faults"
+    case .freeze29: return "Read 29-bit freeze frame"
     case .cal29: return "Read 29-bit calibration IDs"
     case .scan: return "Scan OBD responses"
     case .freeze: return "Read OBD freeze frame"
@@ -51,7 +52,7 @@ enum AdapterAction: String, CaseIterable {
       ? "Media scan requires a 2010–12 L322. Earlier gateway addresses are unverified."
       : "Two-bus scan available for 2007–12 only."
   }
-  var usesExtendedObd: Bool { self == .obd29 || self == .fault29 || self == .cal29 }
+  var usesExtendedObd: Bool { self == .obd29 || self == .fault29 || self == .cal29 || self == .freeze29 }
   var readsObd: Bool { self == .freeze || self == .calibration || usesExtendedObd }
   var usesSurveyControl: Bool { self == .identify || readsObd || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
@@ -125,6 +126,9 @@ enum AdapterAction: String, CaseIterable {
     case .calibration:
       return
         "Check support on 7DF (09 00). Read advertised calibration IDs (09 04) and verification numbers (09 06), then recheck supported IDs. Up to four response windows of 12 seconds each. ISO-TP flow control on 7E0 and 7E1 for 7E8 and 7E9. No writes."
+    case .freeze29:
+      return
+        "Send up to nine requests to 18DB33F1. Check frame 00 support (02 00 00), then read the trigger (02 02 00). For stored frames, read advertised PIDs 04, 05, 0B, 0C, 0D and 10 and recheck the trigger. No VIN query or writes."
     case .freeze:
       return
         "Check frame 00 support on 7DF (02 00 00). Read the trigger code (02 02 00) before and after supported readings (02 PIDs 04, 05, 0B, 0C, 0D, 10). Flow control on 7E0 and 7E1 for 7E8 and 7E9."
@@ -202,7 +206,7 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || address || calibration || obd29 || fault29 || cal29 || !ds2.isEmpty }
+  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || address || calibration || obd29 || fault29 || cal29 || freeze29 || !ds2.isEmpty }
   var scanAction: AdapterAction? {
     if !ds2.isEmpty {
       guard let action = AdapterAction(rawValue: ds2), action.usesDS2 else { return nil }
@@ -217,6 +221,7 @@ extension RelayRequest {
     if calibration { return .calibration }
     if obd29 { return .obd29 }
     if fault29 { return .fault29 }
+    if freeze29 { return .freeze29 }
     if cal29 { return .cal29 }
     if telemetry { return .monitor }
     return nil
@@ -971,6 +976,10 @@ struct TimelineShare: Identifiable {
       serial, control in
       cal29Capture(serial: serial, confirmed: true, control: control)
     },
+    runFreeze29: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
+      serial, control in
+      freeze29Capture(serial: serial, confirmed: true, control: control)
+    },
     runIdentification: @escaping @Sendable (Bool, SurveyControl) -> VehicleCapture = {
       serial, control in
       vehicleSearch(serial: serial, confirmed: true, control: control)
@@ -1088,6 +1097,7 @@ struct TimelineShare: Identifiable {
           if action == .calibration { return responses(runCalibration(serial, survey)) }
           if action == .obd29 { return responses(runEmissions(serial, survey)) }
           if action == .fault29 { return responses(runFault29(serial, survey)) }
+          if action == .freeze29 { return responses(runFreeze29(serial, survey)) }
           if action == .cal29 { return responses(runCal29(serial, survey)) }
           if action == .identify { return responses(runIdentification(serial, survey)) }
           if action == .address { return responses(runAddress(year, engine, serial, survey)) }
@@ -1164,7 +1174,7 @@ struct TimelineShare: Identifiable {
           if result.calibrations.isEmpty {
             notice = CalibrationSource.incomplete
           }
-        } else if action == .freeze {
+        } else if action == .freeze || action == .freeze29 {
           page = result.obdFrames.isEmpty ? .systems : .faults
           if result.obdFrames.isEmpty {
             notice = "No OBD freeze frame decoded. Check the packets and adapter output."
@@ -1216,6 +1226,8 @@ struct TimelineShare: Identifiable {
             if action == .cal29 {
               valid = serial == transportSerial && !result.calibrations.isEmpty
                 && cal29Log(log: savedLog)
+            } else if action == .freeze29 {
+              valid = serial == transportSerial && freeze29Log(log: savedLog)
             } else if action == .fault29 {
               valid = serial == transportSerial && fault29Log(log: savedLog)
             } else if action == .obd29 {

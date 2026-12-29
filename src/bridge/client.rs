@@ -54,7 +54,7 @@ fn receive(
         header[0] == 0 && (1..=DS2_LIMIT).contains(&size)
     } else if kind == b'T' {
         header[0] == 1 && (1..=TIMELINE_LIMIT).contains(&size)
-    } else if kind == b'F' {
+    } else if matches!(kind, b'F' | b'Z') {
         matches!(header[0], 0 | 2) && (1..=FREEZE_LIMIT).contains(&size)
     } else if kind == b'K' {
         matches!(header[0], 0 | 2) && (1..=CALIBRATION_LIMIT).contains(&size)
@@ -112,6 +112,11 @@ fn receive(
             ));
         }
         let lines = expected_plan.as_ref().map(|_| log.lines().count());
+        if kind == b'Z' && !crate::freeze29_log(log.clone()) {
+            return Err(io::Error::other(
+                "Expected complete 29-bit OBD freeze frame scan",
+            ));
+        }
         if kind == b'F' && !crate::capture::freeze_log(&log) {
             return Err(io::Error::other("Expected complete OBD freeze frame scan"));
         }
@@ -337,6 +342,7 @@ impl AppClient {
             "address" => b'D',
             "media" => b'A',
             "freeze" => b'F',
+            "freeze29" => b'Z',
             "calibration" => b'K',
             "obd29" => b'E',
             "fault29" => b'J',
@@ -352,7 +358,7 @@ impl AppClient {
                 .iter().chain(MODULE_ACTIONS.iter())
                 .find(|(_, name)| *name == other)
                 .map(|(kind, _)| *kind)
-                .ok_or("Expected current, identify, survey, inspection, parts, archive, address, media, freeze, calibration, obd29, fault29, cal29, telemetry, timeline, heater, parking, body, board or release")?,
+                .ok_or("Expected current, identify, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, fault29, cal29, telemetry, timeline, heater, parking, body, board or release")?,
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"
