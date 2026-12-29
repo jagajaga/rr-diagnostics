@@ -27,6 +27,7 @@ pub struct ConfigurationReport {
 pub struct ConfigurationSource {
     pub name: String,
     pub role: String,
+    pub source_type: String,
     pub validity: String,
     pub upload: String,
 }
@@ -65,10 +66,11 @@ pub fn read_configuration(path: String) -> ConfigurationReport {
     })
 }
 
-// Full VIN and the structured values never enter the exported summary.
+// The session label, full VIN and structured values never enter the exported summary.
 struct Snapshot {
     report: ConfigurationReport,
     vin: Option<String>,
+    session: Option<String>,
     values: std::collections::BTreeMap<String, Cell>,
 }
 
@@ -363,6 +365,13 @@ fn parse_snapshot(xml: &str) -> Result<Snapshot> {
         report.sources.push(ConfigurationSource {
             name: id,
             role: attribute(src, "role")?,
+            // SDD 169 CCF_SUMMARY.xslt distinguishes these exact literals.
+            source_type: match src.attribute("type") {
+                Some("module") => "module",
+                Some("file") => "file",
+                _ => "unknown",
+            }
+            .into(),
             validity: attribute(src, "validity")?,
             upload: attribute(src, "upload")?,
         });
@@ -434,7 +443,26 @@ fn parse_snapshot(xml: &str) -> Result<Snapshot> {
     {
         report.warnings.push("On 2005–09 Range Rovers, one setting can change several LCS or AZCS values. Check the individual setting before treating any difference as a fault.".into());
     }
+    match active.source_type.as_str() {
+        "module" => (),
+        "file" => report
+            .warnings
+            .push("The active source is a file. It cannot establish current ECU settings.".into()),
+        _ => report.warnings.push(
+            "Active source type unknown. Check the original session before comparing settings."
+                .into(),
+        ),
+    }
+    // Never return the value of system/session. A template can omit it.
+    let session = match one(root, "system")? {
+        Some(system) => one(system, "session")?
+            .map(content)
+            .transpose()?
+            .filter(|v| !v.is_empty()),
+        None => None,
+    };
     Ok(Snapshot {
+        session,
         report,
         vin: recognized_vin,
         values,
@@ -453,6 +481,8 @@ mod tests {
         assert_eq!((r.year, r.vehicle.as_str()), (2008, "SALLMAM738A••••••"));
         assert_eq!(r.active, "IPC_SYSTEM");
         assert_eq!(r.sources[1].role, "backup");
+        assert_eq!(r.sources[0].source_type, "module");
+        assert_eq!(r.sources[2].source_type, "file");
         assert_eq!(r.settings.len(), 3);
         assert_eq!(r.warnings.len(), 1);
         assert!(r.warnings[0].contains("Factory record"));

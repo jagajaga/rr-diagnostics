@@ -1,6 +1,8 @@
 //! Two approved XML summaries. File order is chosen by the operator.
 //! A changed export is evidence to review, never a programming instruction.
-use super::{ConfigurationReport, ConfigurationSetting, Result, Snapshot, snapshot};
+use super::{
+    ConfigurationReport, ConfigurationSetting, ConfigurationSource, Result, Snapshot, snapshot,
+};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,6 +12,9 @@ pub struct ConfigurationComparison {
     pub vehicle: String,
     pub year: u16,
     pub active: String,
+    pub source_type: String,
+    pub session_relation: String,
+    pub readback_note: String,
     pub warnings: Vec<String>,
     pub unchanged: u32,
     pub changes: Vec<ConfigurationChange>,
@@ -52,12 +57,11 @@ fn approved(path: &str, digest: &str) -> Result<Snapshot> {
     Ok(file)
 }
 
-fn active_role(report: &ConfigurationReport) -> Result<&str> {
+fn active_source(report: &ConfigurationReport) -> Result<&ConfigurationSource> {
     report
         .sources
         .iter()
         .find(|s| s.name == report.active && s.validity == "1" && s.upload == "1")
-        .map(|s| s.role.as_str())
         .ok_or("Both summaries need a valid, available active source. Review their source details.")
 }
 
@@ -117,18 +121,47 @@ fn compare(first: &Snapshot, second: &Snapshot) -> Result<ConfigurationCompariso
     }
     let a = &first.report;
     let b = &second.report;
-    if a.active != b.active || active_role(a)? != active_role(b)? {
+    let left_source = active_source(a)?;
+    let right_source = active_source(b)?;
+    if a.active != b.active || left_source.role != right_source.role {
         return Err(
             "Active source or role differs. Use two summaries from the same source and role.",
         );
     }
+    if left_source.source_type != right_source.source_type || left_source.source_type == "unknown" {
+        return Err(
+            "Both active sources must have the same known type. Check whether each SDD source is a module or a file.",
+        );
+    }
+    let (relation, note) = match (&first.session, &second.session) {
+        (Some(x), Some(y)) if x == y => (
+            "same",
+            "Same session label. SDD may be reusing saved readings. Start a new session to check the vehicle.",
+        ),
+        (Some(_), Some(_)) => (
+            "different",
+            "Different session labels. Confirm that each session read the vehicle independently.",
+        ),
+        _ => (
+            "unknown",
+            "Session labels missing or incomplete. Confirm that the second summary came from a fresh vehicle read.",
+        ),
+    };
     let mut out = ConfigurationComparison {
+        source_type: left_source.source_type.clone(),
+        session_relation: relation.into(),
+        readback_note: if left_source.source_type == "file" {
+            "Both active sources are files. This comparison cannot verify current ECU settings."
+                .into()
+        } else {
+            note.into()
+        },
         vehicle: a.vehicle.clone(),
         year: a.year,
         active: a.active.clone(),
         ..Default::default()
     };
-    if active_role(a)?.is_empty() {
+    if left_source.role.is_empty() {
         out.warnings
             .push("Neither file identifies the active source role.".into());
     }
@@ -143,13 +176,18 @@ fn compare(first: &Snapshot, second: &Snapshot) -> Result<ConfigurationCompariso
             .map(|s| {
                 (
                     s.name.clone(),
-                    (s.role.clone(), s.validity.clone(), s.upload.clone()),
+                    (
+                        s.role.clone(),
+                        s.source_type.clone(),
+                        s.validity.clone(),
+                        s.upload.clone(),
+                    ),
                 )
             })
             .collect::<BTreeMap<_, _>>()
     };
     if sources(a) != sources(b) {
-        out.warnings.push("The source list, roles or status codes differ. Check the original files before interpreting mismatches.".into());
+        out.warnings.push("The source list, types, roles or status codes differ. Check the original files before interpreting mismatches.".into());
     }
     if a.fingerprint == b.fingerprint && !a.fingerprint.is_empty() {
         out.warnings.push(
@@ -272,6 +310,61 @@ mod tests {
         assert!(compare(&parse_snapshot(XML).unwrap(), &other).is_err());
         let missing = parse_snapshot(&XML.replace("SALLMAM738A123456", "")).unwrap();
         assert!(compare(&missing, &missing).is_err());
+    }
+
+    #[test]
+    fn configuration_source_types_and_sessions_stay_distinct() {
+        for kind in ["file", "other", "", "Module", " module "] {
+            assert!(changed("type=\"module\"", &format!("type=\"{kind}\"")).is_err());
+        }
+        let source =
+            |kind: &str| parse_snapshot(&XML.replacen("type=\"module\"", kind, 1)).unwrap();
+        let file = source("type=\"file\"");
+        let missing = source("");
+        assert_eq!(missing.report.sources[0].source_type, "unknown");
+        assert!(compare(&missing, &missing).is_err());
+        let files = compare(&file, &file).unwrap();
+        assert_eq!(files.source_type, "file");
+        assert!(files.readback_note.contains("files"));
+        let backup = changed(
+            "role=\"backup\" type=\"module\"",
+            "role=\"backup\" type=\"file\"",
+        )
+        .unwrap();
+        assert!(backup.warnings.iter().any(|w| w.contains("types")));
+        let tagged = |tag: &str| {
+            parse_snapshot(&XML.replace(
+                "<ccf_summary>",
+                &format!("<ccf_summary><system><session>{tag}</session></system>"),
+            ))
+            .unwrap()
+        };
+        let first = tagged("private-session-A");
+        for (next, expected) in [
+            ("private-session-A", "same"),
+            ("private-session-B", "different"),
+            ("", "unknown"),
+        ] {
+            let comparison = compare(&first, &tagged(next)).unwrap();
+            assert_eq!(comparison.session_relation, expected);
+            assert!(
+                !serde_json::to_string(&comparison)
+                    .unwrap()
+                    .contains("private-session")
+            );
+        }
+        assert!(
+            !serde_json::to_string(&first.report)
+                .unwrap()
+                .contains("private-session")
+        );
+        assert!(
+            changed(
+                "<ccf_summary>",
+                "<ccf_summary><system><session/><session/></system>"
+            )
+            .is_err()
+        );
     }
 
     #[test]

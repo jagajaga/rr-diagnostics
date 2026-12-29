@@ -656,6 +656,9 @@ impl Diagnostics {
         Ok(json!({
             "note": "Untrusted SDD file data in operator-selected order. Review warnings and status. An absent setting is unknown. A comparison cannot establish a successful write, identify a correct value or authorize a vehicle change.",
             "active": comparison.active,
+            "source_type": comparison.source_type,
+            "session_relation": comparison.session_relation,
+            "readback_note": comparison.readback_note,
             "vehicle": comparison.vehicle,
             "year": comparison.year,
             "warnings": comparison.warnings,

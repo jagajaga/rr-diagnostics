@@ -24,7 +24,7 @@ struct ConfigurationPair {
   }
 }
 
-// The XML represents an independent SDD session. Keep it out of the capture and its sharing relay.
+// Keep SDD exports separate from the capture and its sharing relay.
 struct ConfigurationReview {
   let id = UUID()
   var loading = false
@@ -140,6 +140,14 @@ extension Session {
   }
 }
 
+private func sourceDescription(_ name: String, _ type: String) -> String {
+  switch type {
+  case "module": return name + " · Module"
+  case "file": return name + " · File"
+  default: return name + " · Unknown type"
+  }
+}
+
 struct ConfigurationView: View {
   @ObservedObject var s: Session
   var body: some View {
@@ -228,10 +236,11 @@ struct ConfigurationView: View {
     let vehicle = report.vehicle.isEmpty ? "VIN unavailable" : report.vehicle
     return VStack(alignment: .leading, spacing: 9) {
       HStack {
-        Text("From file · \(year) · \(vehicle)").fontWeight(.semibold)
+        Text("SDD summary · \(year) · \(vehicle)").fontWeight(.semibold)
         Spacer()
-        Text(report.active.isEmpty ? "Active source unknown" : "Active · " + report.active)
-          .tagText()
+        let type = report.sources.first { $0.name == report.active }?.sourceType ?? ""
+        Text("Active · " + sourceDescription(report.active, type))
+          .tagText(type == "module" ? mint : amber)
       }
       if s.configuration.yearMismatch(s.profile.year) {
         Text("The file year differs from the selected profile. These settings belong to the file.")
@@ -245,7 +254,7 @@ struct ConfigurationView: View {
         VStack(alignment: .leading, spacing: 8) {
           ForEach(report.sources, id: \.name) { source in
             HStack(alignment: .firstTextBaseline) {
-              Text(source.name).fontWeight(.medium)
+              Text(sourceDescription(source.name, source.sourceType)).fontWeight(.medium)
               Text(source.role).foregroundStyle(.secondary)
               Spacer()
               Text("Validity " + (source.validity.isEmpty ? "—" : source.validity))
@@ -303,8 +312,11 @@ private struct ConfigurationComparisonView: View {
               Image(systemName: "arrow.right").foregroundStyle(mint)
               fileLabel(pair.url)
             }
-            Text(String(result.year) + " · " + result.vehicle + " · " + result.active)
+            Text(String(result.year) + " · " + result.vehicle + " · " + sourceDescription(result.active, result.sourceType))
               .font(.callout).foregroundStyle(.secondary)
+            Text(result.readbackNote)
+              .foregroundStyle(result.sessionRelation == "same" || result.sourceType == "file" ? amber : Color.secondary)
+              .fixedSize(horizontal: false, vertical: true)
             if s.configuration.yearMismatch(s.profile.year) {
               Text("The file year differs from the selected profile.").foregroundStyle(amber)
             }

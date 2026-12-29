@@ -2,6 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
+**Configuration comparisons** now distinguish ECU and file sources. The app rejects mismatched or unknown active source types and flags possible reuse of a saved diagnostic session. See [what the session can establish](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/configuration.md#check-what-was-read). These checks use synthetic summaries. Vehicle writes and recovery remain unavailable.
+
 **Manufacturer switch states** appear alongside numeric values in telemetry, stored fault readings, reports, CSV and MCP when the shared or local SDD library gives one matching label. Choose **Single** in Telemetry to see when each change was first observed. Checked with synthetic recordings. Physical ECU support remains unverified.
 
 **11-bit OBD telemetry** checks pressure and airflow scales per responder within 37 requests. A failed scale check withholds both values from the saved analysis. Verified with synthetic replies and Mac virtual serial ports.

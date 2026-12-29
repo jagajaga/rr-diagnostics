@@ -3,16 +3,22 @@
 Open **Configuration → SDD summary → Open summary…** and select a populated SDD `ccf_summary` XML file from a trusted diagnostic session. No connection or SDD installation is required. The summary describes what the diagnostic session recorded. It cannot restore a module.
 
 1. Check the original VIN, date, session and vehicle outside the app. A recognized L322 VIN yields a model year and a masked identifier. The sidebar profile does not select or authenticate the source vehicle.
-2. Expand **Source details**. Check the active source, roles, upload and validity codes against SDD. Review warnings before comparing values. A source may be an ECU, an as-built file or another file.
+2. Expand **Source details**. Check the active source, source types, roles, upload and validity codes against SDD. Review warnings before comparing values. A source may be an ECU, an as-built file or another file.
 3. Filter by **Differences** or **Unavailable**. Search by group, scope, parameter name, source or value. A single setting can appear under both filters. A missing mismatch does not prove agreement. An empty value is unknown.
 4. Keep the original file. **Clear** discards the local view. Changing year or engine also closes it. Opening a configuration leaves the diagnostic recording separate. [MCP access](../MCP.md#review-a-configuration-summary) requires its own setup and remains independent of the view.
 
 ## Compare two session summaries
 
 1. Open the earlier summary first. Choose **Compare…** and select the later XML. The order follows your selection. Check the original session dates independently.
-2. Review **Source warnings** and the active source. Both files need one complete, recognized L322 VIN. The app compares all 17 characters locally even when the displayed prefixes match. It checks the source name and role and requires validity and upload codes of 1 in both files. A pair with no role in either file carries a warning.
+2. Review **Source warnings** and the active source. Both files need one complete, recognized L322 VIN. The app compares all 17 characters locally even when the displayed prefixes match. It checks the source name, type and role and requires validity and upload codes of 1 in both files. A pair with no role in either file carries a warning.
 3. Search the comparison by key, setting name, scope, status or value. A key listed in just one file establishes a difference in export coverage. Missing values and changes in data type, raw coverage or scope cannot confirm a change in the car. When raw data matches, a different displayed value is marked **Label changed**. When the file contains only text, the app cannot determine whether a difference comes from localization or a changed setting.
 4. **Clear comparison** returns to the first summary. **Clear** closes both. Replacing the first file or clearing a comparison discards any pending result. The app does not open a vehicle connection, write settings or create a recovery image. To let a client inspect differences, use the [separate comparison permission](../MCP.md#compare-two-configuration-summaries).
+
+### Check what was read
+
+SDD 169's current and legacy `CCF_SUMMARY.xslt` distinguish `module` and `file` using the source's `type` attribute. Both summaries must identify the same known active type. A file can be compared with another file, even though neither can verify the current state of a module. A missing or unrecognized type still allows a single summary to open. Check the original session for the source before comparing. The type cannot be inferred from a name such as `IPC_SYSTEM`.
+
+[JLR's 2008 configuration guide](https://www.jlridssddmongoose.com/index.php?attachment_id=99&dispatch=attachments.getfile#page=5) explains that resuming a session may use stored module data. Start a new diagnostic session to check changes. The app compares the two `system/session` labels from the SDD summary template locally when present. Matching labels flag possible reuse. Different labels alone cannot prove a fresh read. The app and helper omit the label values from the comparison.
 
 The comparison follows the `//full_vin` lookup in both current and legacy `CCF_SUMMARY.xslt` files in SDD 169. It aligns rows by parameter name and compares normalized XML values. Source details preserve changes in explicit mismatches and unavailable entries. A missing mismatch does not prove that modules agree. An unchanged count excludes unavailable items. Identical files produce a warning because a duplicate export cannot verify an independent readback.
 
@@ -59,7 +65,7 @@ Both `CURRENT_JLR_MCP_XML_XML/Xml` and `LEGACY_JLR_MCP_XML_XML/Xml` contain byte
 | Reference | What the reader uses |
 | --- | --- |
 | `CCF_SUMMARY_TEMPLATE.xml` | Root, session, source table, parameter table and validity sections. The empty template has no settings. |
-| `CCF_SUMMARY.xslt` | Active source, VIN, roles, status codes, validity messages, group and parameter titles, scope and active values. |
+| `CCF_SUMMARY.xslt` | Active source, VIN, source types, roles, status codes, validity messages, group and parameter titles, scope and active values. |
 | `CCF_PARAMETER_MISMATCH.xslt` | Explicit differences, unavailable sources and display of numeric, raw and text values. |
 
 An explicit mismatch identifies a source with a different value. In the absence of that mismatch, upload code 2 marks the whole source unavailable. Upload 0 alone leaves its state unknown. The reader also shows explicit per-parameter unavailability. Conflicting active sources, unknown sources, duplicated keys and contradictory row entries stop import. The app neither fetches referenced stylesheets nor executes XML instructions.

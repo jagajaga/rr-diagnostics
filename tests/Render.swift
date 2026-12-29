@@ -571,6 +571,16 @@ import SwiftUI
   let second = URL(fileURLWithPath: "tests/fixtures/ccf-after.xml")
   let report = readConfiguration(path: first.path)
   let pair = try ConfigurationPair.load(first: first, digest: report.fingerprint, second: second)
+  precondition(report.sources.map(\.sourceType) == ["module", "module", "file"])
+  precondition(pair.comparison.sourceType == "module" && pair.comparison.sessionRelation == "unknown")
+  precondition(pair.comparison.readbackNote.contains("fresh vehicle read"))
+  let other = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: other) }
+  let xml = try String(contentsOf: second, encoding: .utf8)
+  try xml.replacingOccurrences(of: "type=\"module\"", with: "type=\"file\"")
+    .write(to: other, atomically: true, encoding: .utf8)
+  let mixed = try? ConfigurationPair.load(first: first, digest: report.fingerprint, second: other)
+  precondition(mixed == nil)
   let s = Session(loadLibrary: false)
   s.configuration = ConfigurationReview(report: report, url: first, pair: pair)
   let original = s.configuration.id
@@ -581,6 +591,7 @@ import SwiftUI
   precondition(args(original, nil) == before && args(original, pair.id) == both)
   let prompt = Connection(client: .persist, helper: "", args: both).persistPrompt
   precondition(prompt.contains("compare_configurations") && prompt.contains("list_configuration"))
+  precondition(prompt.contains("readback_note"))
   precondition(pair.comparison.unchanged == 1 && s.configuration.visibleChanges.count == 2)
   for query in [" studio ", "conCERT", "test_audio", "personalisation"] {
     s.configuration.comparisonSearch = query

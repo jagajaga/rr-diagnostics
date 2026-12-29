@@ -898,6 +898,7 @@ with tempfile.TemporaryDirectory() as folder:
         assert full['settings_count']==full['total']==len(full['entries'])==3
         assert full['warnings'] and full['settings_with_differences']==1
         assert {s['role'] for s in full['sources']}=={'master','backup','as_built'}
+        assert [s['source_type'] for s in full['sources']] == ['module', 'module', 'file']
         assert full['settings_with_unavailable']==3 and settings(filter='unavailable')['total']==3
         assert settings('ipc_system')['total']==settings('as_built')['total']==3
         row, = settings(filter='differences')['entries']
@@ -982,6 +983,28 @@ with tempfile.TemporaryDirectory() as folder:
                 first + second[:-1] + ['']):
         result = subprocess.run([helper, *bad], capture_output=True, input=b'', timeout=5)
         assert result.returncode != 0 and not result.stdout
+    # A cached file can carry the same display name, role and status as an ECU.
+    for source_type in (b'type="file"', b'type="other"', b''):
+        after.write_bytes(original_after.replace(b'type="module"', source_type, 1))
+        result = subprocess.run([helper, *first, *grant('--ccf-after', after)], capture_output=True, input=b'', timeout=5)
+        assert result.returncode != 0 and not result.stdout and b'same known type' in result.stderr
+
+    def tagged(data, label):
+        return data.replace(b'<ccf_summary>', b'<ccf_summary><system><session>private-' + label + b'</session></system>')
+
+    for kind, token, match in [(b'module',b'A','same'), (b'module',b'B','different'), (b'file',b'B','different')]:
+        shared.write_bytes(tagged(ccf.read_bytes().replace(b'module',kind,1),b'A'))
+        after.write_bytes(tagged(original_after.replace(b'module',kind,1),token))
+        with subprocess.Popen([helper, *grant('--ccf', shared), *grant('--ccf-after', after)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            rpc('initialize', dict(protocolVersion='2025-11-25', capabilities={}, clientInfo=dict(name='rr-check', version='1')))
+            rpc('notifications/initialized', {}, True)
+            page = changes()
+            assert page['source_type'] == kind.decode() and page['session_relation'] == match
+            assert 'private-' not in json.dumps([page,settings()])
+            assert ('saved readings' in page['readback_note']) == (match == 'same')
+            assert ('files' in page['readback_note']) == (kind == b'file')
+    shared.write_bytes(ccf.read_bytes())
     # Same masked VIN but different serial, even with both updated digests.
     after.write_bytes(original_after.replace(b'SALLMAM738A123456', b'SALLMAM738A123457'))
     result = subprocess.run([helper, *first, *grant('--ccf-after', after)], capture_output=True, input=b'', timeout=5)
@@ -997,6 +1020,8 @@ with tempfile.TemporaryDirectory() as folder:
         after.unlink()
         page = changes()
         assert page['year'] == 2008 and page['active'] == 'IPC_SYSTEM'
+        assert page['source_type'] == 'module' and page['session_relation'] == 'unknown'
+        assert 'fresh vehicle read' in page['readback_note']
         assert page['total'] == page['changes_count'] == 2 and page['unchanged'] == 1
         assert page['next_offset'] is None
         for secret in ('SALLMAM738A123456', *first[1:], *second[1:]):
