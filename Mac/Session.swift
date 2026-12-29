@@ -429,11 +429,16 @@ struct MeasurementReview: Identifiable {
   }
 }
 
-struct BoardReview: Identifiable {
+enum BoardReviewState {
+  case idle, preparing, blocked(String), confirm(BoardReview)
+}
+
+struct BoardReview {
   let id: UInt64
   let code: String
   let serial: Bool
-  let check: BoardCheck
+  let check: BoardCheckProtocol
+  let deadline = ContinuousClock.now.advanced(by: .seconds(60))
 }
 
 // Only the Mac chooses the duration, transport and destination. The capture
@@ -564,7 +569,10 @@ struct TimelineShare: Identifiable {
   @Published var pendingReadings = [Reading]()
   @Published var transportSerial = false {
     didSet {
-      if oldValue != transportSerial { invalidateScanApproval() }
+      if oldValue != transportSerial {
+        boardReview = .idle
+        invalidateScanApproval()
+      }
     }
   }
   private func invalidateScanApproval() {
@@ -619,6 +627,7 @@ struct TimelineShare: Identifiable {
   @Published var request: RelayRequest?
   @Published private(set) var requestedCapture: UUID?
   @Published private(set) var sharedBoardSummary: String?
+  @Published private(set) var boardReview = BoardReviewState.idle
   private var originalLog: String?
   var archiveLog: String? { example ? nil : originalLog }
   var mode01Read: AdapterAction? {
@@ -683,6 +692,7 @@ struct TimelineShare: Identifiable {
       }
       clearTimelineShare()
       sharedBoardSummary = nil
+      boardReview = .idle
       requestedCapture =
         next?.board == false && next?.timeline == false && next?.scanAction == nil
           && next?.measurement == nil && next?.ds2.isEmpty == true && next?.moduleRead.isEmpty == true && originalLog != nil
@@ -706,26 +716,55 @@ struct TimelineShare: Identifiable {
     return r.id == id && r.board && !r.shared && r.scanAction == nil && r.measurement == nil
       && requestedCapture == nil && serial == transportSerial && !busy && !adapterActive
   }
-  func prepareBoard(_ id: UInt64) async -> BoardReview? {
+  func cancelBoardReview() { boardReview = .idle }
+
+  func prepareBoard(_ id: UInt64) async {
     let serial = transportSerial
-    guard boardRequestCurrent(id, serial: serial) else { return nil }
+    guard boardRequestCurrent(id, serial: serial) else {
+      if request?.id == id && !busy {
+        boardReview = .blocked("The board request is unavailable. Check the code and adapter activity.")
+      }
+      return
+    }
+    boardReview = .preparing
     busy = true
     let check = await Task.detached { [relay] in relay.reviewBoard(id: id, serial: serial) }.value
     busy = false
-    guard boardRequestCurrent(id, serial: serial), let r = request, let check else { return nil }
-    guard !check.warning().isEmpty else {
-      notice = check.issue()
-      return nil
-    }
-    return BoardReview(id: id, code: r.code, serial: serial, check: check)
+    finishBoardReview(id, serial: serial, check: check)
   }
+
+  func finishBoardReview(_ id: UInt64, serial: Bool, check: BoardCheckProtocol?) {
+    let current = boardRequestCurrent(id, serial: serial)
+    guard let r = request, r.id == id, r.board, !r.shared else { return }
+    guard current, let check else {
+      boardReview = .blocked("The request or transport changed. Check the code and review again.")
+      return
+    }
+    guard !check.warning().isEmpty else {
+      let issue = check.issue()
+      boardReview = .blocked(issue.isEmpty ? "USB inspection failed. Check the connection and try again." : issue)
+      return
+    }
+    boardReview = .confirm(BoardReview(id: id, code: r.code, serial: serial, check: check))
+  }
+
+  func expireBoardReview(_ review: BoardReview) {
+    guard case .confirm(let pending) = boardReview, pending.check === review.check else { return }
+    boardReview = .blocked("The one-minute approval expired. Review the board check again.")
+  }
+
   func readAndShareBoard(_ review: BoardReview) {
+    guard case .confirm(let pending) = boardReview, pending.check === review.check else { return }
+    guard ContinuousClock.now < review.deadline else { expireBoardReview(review); return }
     guard boardRequestCurrent(review.id, serial: review.serial), request?.code == review.code,
       !review.check.warning().isEmpty
     else {
-      notice = "The request or transport changed. Review the board check again."
+      if request?.id == review.id {
+        boardReview = .blocked("The request or transport changed. Review the board check again.")
+      }
       return
     }
+    boardReview = .idle
     busy = true
     adapterActive = true
     let read = Task.detached { review.check.run(confirmed: true) }

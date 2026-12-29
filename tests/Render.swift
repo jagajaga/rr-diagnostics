@@ -1678,3 +1678,70 @@ import SwiftUI
   precondition(s.diagnosticReport.contains("0.650000 s · 1 · Active"))
   print("TDV8 switch replay, report and timestamps checked")
 }
+
+// The synthetic peer supplies a real pending relay request. No USB device is opened.
+private final class BoardPreviewCheck: BoardCheckProtocol {
+  let problem: String
+  init(_ problem: String = "") { self.problem = problem }
+  func issue() -> String { problem }
+  func warning() -> String {
+    if !problem.isEmpty { return "" }
+    return """
+      18E1:0104 · USB revision 0110
+      USB serial · request board information once.
+
+      Disconnect the vehicle end and close other diagnostic tools. No vehicle channel will be opened.
+
+      Share the transport, USB revision, result, board type, status, firmware and bootloader versions with this client. It may send them to a provider. No serial number, port path or vehicle log. Approval expires in one minute.
+      """
+  }
+  func run(confirmed: Bool) -> BoardReport { fatalError("A preview must never run a board command") }
+}
+
+@MainActor func testBoardReview(_ s: Session, id: UInt64) throws {
+  let page = s.page
+  defer { s.page = page }
+  s.page = .assistant
+  func preview(_ label: String, _ width: Int) throws {
+    let host = NSHostingView(rootView: Desk(s: s, initialClient: .persist, initialUSB: true)
+      .frame(width: CGFloat(width), height: 740).environment(\.colorScheme, .dark))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 740),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .darkAqua)
+    window.contentView = host
+    defer { window.contentView = nil }
+    window.display()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.18))
+    host.layoutSubtreeIfNeeded()
+    let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+    host.cacheDisplay(in: host.bounds, to: rep)
+    precondition(Int(host.bounds.width) == width && Int(host.bounds.height) == 740)
+    try rep.representation(using: .png, properties: [:])!.write(
+      to: URL(fileURLWithPath: "out/board-\(label)-\(width).png"))
+  }
+  s.finishBoardReview(id, serial: true, check: nil)
+  guard case .blocked(let reason) = s.boardReview, !reason.isEmpty else { fatalError("Missing reason") }
+  s.finishBoardReview(id, serial: true, check: BoardPreviewCheck("Cannot inspect this USB adapter."))
+  guard case .blocked(let issue) = s.boardReview, issue == "Cannot inspect this USB adapter."
+  else { fatalError("Lost USB failure") }
+  for w in [960, 1380] { try preview("blocked", w) }
+  s.finishBoardReview(id, serial: true, check: BoardPreviewCheck())
+  guard case .confirm(let first) = s.boardReview, first.code == s.request?.code,
+    first.serial, first.id == id else { fatalError("Missing confirmation") }
+  for w in [960, 1380] { try preview("confirm", w) }
+  s.cancelBoardReview()
+  s.readAndShareBoard(first)
+  guard case .idle = s.boardReview, !s.busy else { fatalError("Cancel failed") }
+  s.finishBoardReview(id, serial: true, check: BoardPreviewCheck())
+  s.expireBoardReview(first)
+  guard case .confirm(let second) = s.boardReview else { fatalError("Stale timer expired a new check") }
+  s.expireBoardReview(second)
+  s.readAndShareBoard(second)
+  guard case .blocked = s.boardReview, !s.busy else { fatalError("Expired review accepted") }
+  s.finishBoardReview(id, serial: true, check: BoardPreviewCheck())
+  guard case .confirm(let third) = s.boardReview else { fatalError("Retry failed") }
+  s.transportSerial = false
+  s.readAndShareBoard(third)
+  guard case .idle = s.boardReview, !s.busy else { fatalError("Transport change kept approval") }
+  s.transportSerial = true
+}

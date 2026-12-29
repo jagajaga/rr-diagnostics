@@ -311,34 +311,66 @@ private struct ModuleRequest: View {
   }
 }
 
+private struct ConnectionButton: View {
+  let title: String
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      Text(title).fontWeight(.semibold).foregroundStyle(base)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(mint, in: RoundedRectangle(cornerRadius: 7))
+    }.buttonStyle(.plain)
+  }
+}
+
 private struct BoardRequest: View {
   @ObservedObject var s: Session
   let id: UInt64
-  @State private var review: BoardReview?
 
   var body: some View {
-    Text("Disconnect the cable from the vehicle. Leave USB connected to this Mac.")
-      .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
-    HStack {
-      Picker("Transport", selection: $s.transportSerial) {
-        Text("Direct USB").tag(false)
-        Text("USB serial").tag(true)
-      }.labelsHidden().pickerStyle(.segmented).frame(width: 210)
-      Spacer()
-      Button("Review board check…") {
-        Task { review = await s.prepareBoard(id) }
+    if s.adapterActive && s.busy {
+      Label("Reading board information… Keep USB connected.", systemImage: "cable.connector")
+    } else if case .confirm(let a) = s.boardReview, a.id == id {
+      VStack(alignment: .leading, spacing: 12) {
+        Text("Confirm board check · " + a.code).font(.headline)
+        Text(a.check.warning()).fixedSize(horizontal: false, vertical: true)
+        HStack {
+          Text("Compare the code with your chat.").foregroundStyle(amber)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer()
+          Button("Cancel") { s.cancelBoardReview() }
+          ConnectionButton(title: "Read and share") { s.readAndShareBoard(a) }
+            .disabled(s.busy || s.adapterActive)
+        }
+      }.task(id: a.deadline) {
+        do { try await Task.sleep(until: a.deadline, clock: .continuous) } catch { return }
+        s.expireBoardReview(a)
       }
-    }.disabled(s.busy || s.adapterActive)
-    Text("This request shares only the board result. It excludes any open recording.")
-      .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      .alert(item: $review) { a in
-        Alert(
-          title: Text("Read and share board info · " + a.code + "?"),
-          message: Text(
-            a.check.warning() + "\nCheck that the code matches your chat."),
-          primaryButton: .default(Text("Read and share")) { s.readAndShareBoard(a) },
-          secondaryButton: .cancel())
+    } else {
+      Text("Disconnect the cable from the vehicle. Leave USB connected to this Mac.")
+        .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      HStack {
+        Picker("Transport", selection: $s.transportSerial) {
+          Text("Direct USB").tag(false)
+          Text("USB serial").tag(true)
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 210)
+        Spacer()
+        if case .preparing = s.boardReview {
+          Text("Checking USB connection…")
+        } else {
+          Button("Review board check…") {
+            Task { await s.prepareBoard(id) }
+          }
+        }
+      }.disabled(s.busy || s.adapterActive)
+      if case .blocked(let issue) = s.boardReview {
+        Text(issue).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
+      } else {
+        Text("This request shares only the board result. It excludes any open recording.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
+    }
   }
 }
 
@@ -741,14 +773,10 @@ struct ConnectionView: View {
             ).foregroundStyle(amber)
           }
           HStack {
-            Button {
+            ConnectionButton(title: "Set up \(client.rawValue)…") {
               removing = false
               confirmation = true
-            } label: {
-              Text("Set up \(client.rawValue)…").fontWeight(.semibold).foregroundStyle(base)
-                .padding(.horizontal, 12).padding(.vertical, 6).background(
-                  mint, in: RoundedRectangle(cornerRadius: 7))
-            }.buttonStyle(.plain)
+            }
             Button("Test server") { run(checkOnly: true) }
             Spacer()
             Button("Remove…") {

@@ -1730,6 +1730,7 @@ func testConnection() throws {
     s.transportSerial = true
     precondition(!s.boardRequestCurrent(id, serial: false))
     precondition(s.boardRequestCurrent(id, serial: true))
+    try testBoardReview(s, id: id)
     s.busy = true
     precondition(!s.boardRequestCurrent(id, serial: true))
     s.busy = false
