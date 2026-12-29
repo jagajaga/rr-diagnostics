@@ -216,8 +216,8 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Extended records | [One selected fault](docs/snapshots.md#extended-fault-records) on a survey route, VIN, 19 02 AF, 19 06 for that DTC and a fault recheck | Up to 192 bytes following the DTC status, candidate counters and adapter journal |
 | Record SDD measurement | One candidate route, VIN check and individual 22 reads for one to six identifiers | Up to 30 replies total and all eligible fields in the selected identifiers |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
-| Record 29-bit OBD telemetry | [Repeated Mode 01 reads](docs/obd29.md#record-repeated-readings) at 18DB33F1 | Up to 36 data windows and six mask windows, up to eight sources |
-| Read 29-bit emissions | [Support and live values](docs/obd29.md) on raw 0501 to 18DB33F1 | Up to eight 18DAF1xx addresses, no flow control |
+| Record 29-bit OBD telemetry | [Repeated Mode 01 reads](docs/obd29.md#record-repeated-readings) at 18DB33F1 | Up to 36 data and scale windows plus six mask windows, up to eight sources |
+| Read 29-bit emissions | [Support and live values](docs/obd29.md) on raw 0501 to 18DB33F1 | Up to 22 requests with [scale rechecks](docs/obd29.md#pressure-and-airflow), eight 18DAF1xx addresses, no flow control |
 | Read 29-bit OBD faults | [Stored, pending and permanent](docs/fault29.md) on raw 0501 to 18DB33F1 | Physical flow control for validated first frames only |
 | Read 29-bit calibration IDs | [Service 09](#29-bit-emissions-software) on raw 0501 to 18DB33F1 | Rechecked identifiers and support masks, no VIN query |
 | Read OBD calibration IDs | [Service 09](#obd-calibration-identifiers) on 0601 to 7DF. Support, advertised identifiers and verification numbers, ID recheck. | 7E8 and 7E9, up to four requests |

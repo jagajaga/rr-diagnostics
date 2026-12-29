@@ -33,6 +33,7 @@ for command in [
     ["cargo", "test", "--locked", "--lib", "wire::fault29::"],
     ["cargo", "test", "--locked", "--lib", "wire::tests::fault29_tests::serial_stream", "--", "--ignored", "--exact"],
     ["cargo", "test", "--locked", "--lib", "wire::tests::obd29_tests::telemetry29_serial_stream", "--", "--ignored", "--exact"],
+    ["cargo", "test", "--locked", "--lib", "wire::tests::obd29_tests::scale29_serial_stream", "--", "--ignored", "--exact"],
     ["cargo", "test", "--locked", "--lib", "wire::tests::obd29_tests::serial_stream", "--", "--ignored", "--exact"],
     ["cargo", "test", "--locked", "--lib", "wire::tests::calibration_tests::serial_stream", "--", "--ignored", "--exact"],
     ["cargo", "test", "--locked", "--lib", "capture::ds2_result::"],

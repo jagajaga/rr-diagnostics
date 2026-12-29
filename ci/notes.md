@@ -2,11 +2,11 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
-**Record 29-bit OBD telemetry on an isolated bench.** Choose **Telemetry → OBD 29-bit** and review the plan on the Mac. The recorder asks for advertised signals in repeated rounds, plots each source separately and rechecks the support masks.
+**Check pressure and airflow scales for each ECU.** On an isolated bench, use **USB devices → Read 29-bit emissions** or **Telemetry → OBD 29-bit**. Both operations now read and recheck applicable scaling settings before accepting a result.
 
-- [Read plan and limits](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/obd29.md#record-repeated-readings) cover up to 36 data requests, export, incomplete recordings and pressure units.
-- [MCP clients](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#request-29-bit-obd-telemetry) can request this recording with `telemetry29`. Review the results before approving sharing. Restart the app and client after updating.
-- Tested with synthetic responses and a virtual Mac serial port. Addressing, timing, scales and supported signals on the 2008 TDV8 remain unverified.
+- [How the conversion works](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/obd29.md#pressure-and-airflow) explains the units and how to interpret incomplete recordings. A previous capture may lack the scale checks needed to recover pressure and airflow.
+- [MCP results](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/obd29-mcp.md#pressure-and-airflow-scales) distinguish default and ECU-specified scales. Graphs, CSV exports and MCP values include the conversion.
+- Tested with synthetic responses and a virtual Mac serial port. No actual scale settings or supported PIDs have been established for the target 2008 TDV8.
 
 For a first cable check, start the 90-second USB watch before plugging the adapter into the Mac. MCP requires two matching observations and rechecks USB identity before forwarding one board request within 60 seconds. A new watch or release cancels the previous observation. Serial and direct USB operations check for one matching adapter and recheck its identity and configuration before starting the handshake.
 

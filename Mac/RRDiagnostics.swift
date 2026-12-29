@@ -101,6 +101,22 @@ import SwiftUI
       session.page = .reader
       print("UDS · packaged two-bus example verified")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_SCALE29_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = analyze(log: log)
+      session.adopt(analysis, rawMode: false, url: URL(fileURLWithPath: path), synthetic: true, sourceText: log)
+      let report = session.diagnosticReport
+      guard session.mode01Read == .obd29, session.completeMode01Read,
+        session.obdRecordingReview?.action == .telemetry29, !session.canShare,
+        analysis.packets.count == 12, analysis.samples.count == 2,
+        abs(analysis.samples[0].value - 127.0 * 770 / 255) < 0.000001,
+        abs(analysis.samples[1].value - 58000.0 * 1000 / 65535) < 0.000001,
+        report.contains("hs0 18DAF110   MAP kPa (PID 4F)"),
+        report.contains("hs0 18DAF110   MAF g/s (PID 50)")
+      else { exit(1) }
+      session.page = .signals
+      print("29-bit OBD · packaged MAP and MAF scale review verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_TELEMETRY29_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = analyze(log: log)
@@ -115,11 +131,11 @@ import SwiftUI
       guard session.obdRecordingReview?.action == .telemetry29,
         session.diagnosticReport.contains("36 readings · Support masks rechecked"), !session.canShare
       else { exit(1) }
-      guard !session.unverifiedTelemetry29 else { exit(1) }
+      guard !session.unverifiedMode01Read else { exit(1) }
       if ProcessInfo.processInfo.environment["RR_TELEMETRY29_PARTIAL"] == "1" {
         let partial = log.split(separator: "\n").dropLast().joined(separator: "\n") + "\n"
         session.adopt(analyze(log: partial), rawMode: false, synthetic: true, sourceText: partial)
-        guard session.unverifiedTelemetry29, !session.canShare,
+        guard session.unverifiedMode01Read, !session.canShare,
           session.diagnosticReport.contains("incomplete or unverified")
         else { exit(1) }
       }

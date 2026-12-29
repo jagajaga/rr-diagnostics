@@ -8,8 +8,9 @@ In **USB devices** select **Read 29-bit emissions**, choose the transport and re
 
 1. Ask for the service 01 PID 00 support mask on `18DB33F1`. Record up to eight distinct physical responses of the form `18DAF1xx`. The last byte identifies a response source on this bus. Its ECU identity is unknown.
 2. If a source advertises PID 20, request that mask. Use the same rule for 40 within the 20 mask. Keep each range and source separate. A missing, empty or unexpected continuation mask stops the read.
-3. Ask once for each of the following PIDs that at least one source advertised, in this order. Each source that advertised a PID must answer exactly once in that window. Other sources must stay silent.
-4. Recheck every requested mask in reverse order, ending at 00. The sources and bitmaps must match the opening replies. A controller can report support masks without advertising any of the listed data fields.
+3. Read the advertised scaling information for pressure (4F), then airflow (50), when a single source advertises both that setting and its corresponding measurement. For each requested setting, every address advertising it must answer. Keep those responses separate even when another address supplies only the scaling information.
+4. Ask once for each of the following PIDs that at least one source advertised, in this order. Each source that advertised a PID must answer exactly once in that window. Other sources must stay silent.
+5. Recheck requested settings in reverse order and compare all four bytes per source. Recheck every requested mask in reverse order, ending at 00. The sources and bitmaps must match the opening replies. A controller can report support masks without advertising any of the listed data fields.
 
 | PID in hex | Reading | Default units |
 | --- | --- | --- |
@@ -26,13 +27,26 @@ In **USB devices** select **Read 29-bit emissions**, choose the transport and re
 | 42 | Control module voltage | V |
 | 59 | Absolute fuel rail pressure | kPa absolute |
 
-The conversions use the [default definitions in SAE J1979, May 2007, appendix B](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=122). **When higher PID ranges are advertised, MAP and MAF can require different scales.** The app does not fetch the optional configuration values at 4F and 50 in this read. Confirm the scale independently before using those values. See [tables B60 and B61](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=144). A single pressure or air flow sample cannot identify the condition of a particular turbocharger.
+## Pressure and airflow
+
+The [SAE J1979 data definitions](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=122) give a default conversion for each signal. [Tables B60 and B61, page 144](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=144) allow each responder to specify its own range. Use byte D for 4F as indicated by the field definition and equation. The narrative example on that page calls it A in one place.
+
+| Data field | Scale setting | Unsupported or zero | Nonzero setting |
+| --- | --- | --- | --- |
+| 0B, absolute pressure | 4F byte D | raw kPa | raw × D × 10 / 255 kPa |
+| 10, airflow | 50 byte A | raw / 100 g/s | raw × A × 10 / 65535 g/s |
+
+The [synthetic test capture](../tests/fixtures/scale29.log) uses a pressure byte of 127 and an airflow word of 58000. Selectors 77 and 100 yield 383.49 kPa and 885.02 g/s. The same bytes with zero selectors would give 127 kPa and 580 g/s. The numbers exercise the standard's examples. They are unrelated to the expected operating range of a TDV8.
+
+Live readings are provisional until the rechecks finish. The driver stops on a missing or changed setting, unexpected source, malformed reply or nonzero reserved bytes B–D of PID 50. For an incomplete or invalid tagged read the log reader retains the packets and withholds MAP and MAF values. This also applies to older logs that advertise a relevant scale without reading it. In an untagged log with a scale reply the reader withholds the affected signal for that source. Keep the original tagged log to allow verification.
+
+The conversions apply to current data from the two 29-bit Mode 01 operations. No scale is copied between sources, into stored freeze frames or across sessions. A single pressure or air flow sample cannot identify the condition of a particular turbocharger.
 
 [Photographs of another 2008 TDV8](https://www.pdsvehicleinspections.com.au/wp-content/uploads/2024/01/2008-Ranger-Rover-Premium-.pdf#page=34) show seven readings. The displayed rail pressure is consistent with both [23](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=128) and [59](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=148). The app scales the original two bytes by 10 and preserves the reference type. A zero distance at 21 cannot exclude previous faults. The [voltage at 42](https://yabb.autonerdz.com/yabbfiles/Attachments/1979v3.pdf#page=138) comes from an ECU and can differ from the adapter connector reading. No target ECU support follows from the photographs.
 
 ## Interpret the recording
 
-There are up to 18 broadcasts and up to 144 single-frame responses. The software allows 1.3 seconds of collection after each adapter transmit acknowledgement. Setup, confirmation, supply checks and cleanup add time. Values arrive sequentially. In **Telemetry**, keep each source separate and compare its timestamps. Open a saved log with **Session → Open responses**.
+There are up to 22 broadcasts and up to 176 single-frame responses. The software allows 1.3 seconds of collection after each adapter transmit acknowledgement. Setup, confirmation, supply checks and cleanup add time. Values arrive sequentially. In **Telemetry**, keep each source separate and compare its timestamps. Open a saved log with **Session → Open responses**.
 
 Read the USB journal before using the data. A repeated mask only confirms consistency of two observed responses. Missing, negative, contradictory or unexpected replies, a partial packet or a failed power check end the read. The driver attempts to release the filter, channel and device on error. Accepted earlier frames may remain available after an interruption. Preserve the journal with the log, since the incoming frames alone cannot establish successful cleanup or trustworthy physical origin.
 
@@ -40,7 +54,7 @@ Read the USB journal before using the data. A repeated mask only confirms consis
 
 In **Telemetry** choose **OBD 29-bit**, select the USB transport, and choose **Review recording…**. Check the request and approve it on the Mac. Use an isolated test bus. There is no automatic switch between address widths. This operation only reads current data. It cannot change a setting, read a VIN or confirm which engine or turbocharger is fitted.
 
-The recorder discovers the same masks and keeps the same per-source checks as the single read. It excludes the compliance category (1C) and the distance counter (21). For each remaining PID in the table, at least one source must advertise it before it enters the polling list. An empty list ends the operation. For a list of N signals, the recorder makes floor(36 / N) complete passes through the list. Two signals yield 18 passes. Ten signals yield three. It then verifies the support masks in reverse order.
+The recorder discovers the same masks and keeps the same per-source checks as the single read. It excludes the compliance category (1C) and the distance counter (21). For each remaining PID in the table, at least one source must advertise it before it enters the polling list. An empty list ends the operation. Each requested scale takes two windows, one to read and one to recheck. For N signals and S scale PIDs, the recorder makes floor((36 − 2 × S) / N) complete passes through the list. With two signals this gives 18 passes without scale reads or 16 with both settings. It then verifies the settings and support masks in reverse order.
 
 - A request has a 1.3 s response window. At most 42 requests, including masks, can yield 336 responses. The 60 s polling budget starts before channel setup. The current request can finish and the adapter still needs to close. The span between the first and last adapter timestamps must also be under 60 s.
 - Graphs update after each complete response window. **Together** places signals from one address on a common time axis with independent scales. If several addresses reply, choose each channel by source. MAP and RPM arrive at different times. Never treat a pressure observation as a commanded boost value.
@@ -53,7 +67,7 @@ The [synthetic recording](../tests/fixtures/telemetry29.log) contains 18 MAP and
 
 With [app requests enabled](../MCP.md), a client can call `request_session` with `{"action":"obd29"}`. Review the request locally, then approve sharing separately after the read. **Stop** allows a request already in progress to finish and prevents the next broadcast. A stop during cleanup also invalidates the result.
 
-The grant requires a clean `obd29` scan header and 2–144 canonical response lines, up to 16,384 bytes total. The validator checks timestamps, source addresses, the PID sequence, each advertised reply and matching final masks. Timestamps may tie within a response window and must advance between windows. The [synthetic test recording](../tests/fixtures/obd29.log) includes two sources and seven samples. Format checks alone cannot prove freshness. The app ties the new recording to the pending request.
+The grant requires a clean `obd29` scan header and 2–176 canonical response lines, up to 16,384 bytes total. The validator checks timestamps, source addresses, the PID sequence, each advertised reply and matching final settings and masks. Timestamps may tie within a response window and must advance between windows. The [synthetic test recording](../tests/fixtures/obd29.log) includes two sources and seven samples. Format checks alone cannot prove freshness. The app ties the new recording to the pending request.
 
 ## Evidence and limits
 

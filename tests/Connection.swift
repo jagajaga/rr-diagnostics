@@ -603,7 +603,9 @@ func testConnection() throws {
       for selected in CanRoute.allCases {
         let warning = action.warning(selected, serial: true)
         precondition(warning.contains("HS · 29-bit") && warning.contains("18DB33F1"))
-        precondition(warning.contains("36 data requests") && warning.contains("No VIN query or writes"))
+        precondition(warning.contains("36 requests including scale checks") && warning.contains("up to six mask reads"))
+        precondition(warning.contains("MAP (4F)") && warning.contains("MAF (50)"))
+        precondition(warning.contains("Recheck scales and masks") && warning.contains("No VIN query or writes"))
         precondition(!warning.contains("7DF") && !warning.contains("11-bit"))
         precondition(action.operation(selected) == name)
       }
@@ -655,7 +657,11 @@ func testConnection() throws {
     waitFor("closed")
     precondition(!s.canShare && s.capture?.scanOutcome?.operatorStop == true)
     precondition(s.activeMonitor == nil && !s.adapterActive)
-    precondition(s.diagnosticReport.contains("Polling skipped, incomplete or unverified"))
+    let interrupted = telemetry29Only ? "Read incomplete or unverified" : "Polling skipped, incomplete or unverified"
+    precondition(s.diagnosticReport.contains(interrupted))
+    if telemetry29Only {
+      precondition(s.unverifiedMode01Read && s.capture?.samples.allSatisfy { $0.signal == "RPM" } == true)
+    }
     let revoked = ask(name)
     precondition(review.currentScan(in: s, serial: true) == nil)
     run(revoked, blocked)
@@ -696,7 +702,7 @@ func testConnection() throws {
     finish()
     waitFor("closed")
     precondition(!s.canShare && s.capture?.telemetrySources.isEmpty == true)
-    precondition(s.unverifiedTelemetry29 == telemetry29Only)
+    precondition(s.unverifiedMode01Read == telemetry29Only)
     s.discardCapture()
     let failed = ask(name)
     run(failed, { _, _ in
@@ -729,8 +735,8 @@ func testConnection() throws {
     // Local recordings are independent of a waiting client, even with an identical log.
     run(nil, read)
     finish()
-    precondition(!s.unverifiedTelemetry29)
-    precondition(!s.canShare && (telemetry29Only ? s.completeTelemetry29 : s.capture?.telemetrySources.count == 1))
+    precondition(!s.unverifiedMode01Read)
+    precondition(!s.canShare && (telemetry29Only ? s.completeMode01Read : s.capture?.telemetrySources.count == 1))
     s.discardCapture()
     run(fresh, read)
     // Inject the same readings the hardware MonitorControl would deliver on its ticks.
@@ -741,6 +747,7 @@ func testConnection() throws {
     precondition(s.capture?.samples == analysis.samples && s.activeMonitor == nil)
     if telemetry29Only {
       precondition(s.diagnosticReport.contains("36 readings · Support masks rechecked"))
+      precondition(s.diagnosticReport.contains("MAP kPa (default scale)"))
       precondition(s.diagnosticReport.contains("hs0 18DAF110   RPM"))
     } else {
       precondition(s.diagnosticReport.contains("hs0 7E8 · Support mask 08100000"))
@@ -892,6 +899,9 @@ func testConnection() throws {
     } else if emissionsOnly {
       precondition(s.capture?.samples.count == 7 && s.capture?.responders.count == 2)
       precondition(s.capture?.samples.filter { $0.signal.contains("default scale") }.count == 2)
+      precondition(s.completeMode01Read && s.monitorMode == .obd29)
+      precondition(s.diagnosticReport.contains("7 readings · Support masks rechecked"))
+      precondition(s.diagnosticReport.contains("MAF g/s (default scale)"))
     } else { precondition(s.capture?.calibrations.count == 2) }
     _ = call("inspect_packets", ["offset": 0], reject: true)
     let share = ConnectionApproval(

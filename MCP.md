@@ -78,19 +78,20 @@ Use `request_session` with `{"action":"fault29"}` for the [isolated bench fault 
 
 ## Request 29-bit emissions
 
-Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac reviews a fixed plan, checks support before and after the readings and separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). For repeated readings use [29-bit OBD telemetry](#request-29-bit-obd-telemetry).
+Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac presents a fixed plan of up to 22 requests, rechecks support and any [pressure and airflow scales](docs/obd29-mcp.md#pressure-and-airflow-scales), then separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). For repeated readings use [29-bit OBD telemetry](#request-29-bit-obd-telemetry).
 
 ## Request 29-bit OBD telemetry
 
 On an isolated test bus, enable **Ask in app** and the listener. Call `request_session` with `{"action":"telemetry29"}`. Compare the review code on the Mac and select the transport there. Only the operator can approve the fixed plan. No SDD library is required. The helper accepts no PID, address, duration, transport or approval arguments.
 
-The Mac checks the Mode 01 support masks through range 40 where advertised. It polls up to 36 data requests in complete rounds, then repeats the support checks in reverse order. Stop or an incomplete reply sequence prevents sharing under this request. Review **Telemetry** before separately approving **Share snapshot**. Wait for the matching code and action with `coverage.app_session.state` set to `ready`. Call `diagnose_session`, then `request_session` with `{"action":"release"}` when done.
+The Mac checks the Mode 01 support masks through range 40 where advertised. It reserves two of the 36 polling requests for each relevant scale PID (4F or 50), one before sampling and one after. It polls the remaining data in complete rounds and rechecks the support masks in reverse order. With both scales and two data PIDs there are 16 rounds. Stop or an incomplete reply sequence prevents sharing under this request. Review **Telemetry** before separately approving **Share snapshot**. Wait for the matching code and action with `coverage.app_session.state` set to `ready`. Call `diagnose_session`, then `request_session` with `{"action":"release"}` when done.
 
 Use `diagnose_session.telemetry29` for the validated recording.
 
 - `sources` maps response addresses to their rechecked PID 00 masks. `support_masks` includes the other advertised ranges by source.
+- [`scales`](docs/obd29-mcp.md#pressure-and-airflow-scales) shows the basis for MAP and MAF by source and data PID. The sample values already include any ECU scale override.
 - `samples` contains sequential readings with source, receipt time in seconds, signal and value. `series` groups the same points by reply address and signal in `[time_seconds, value]` pairs.
-- In the [synthetic recording](tests/fixtures/telemetry29.log), `series["hs0 18DAF110"]["RPM"]` starts with `[4.2, 1800]`. The preceding MAP sample arrived at 2.8 seconds. Keep timestamps and sources separate. MAP and MAF use default scales. A reply address alone cannot identify an ECU.
+- In the [synthetic recording](tests/fixtures/telemetry29.log), `series["hs0 18DAF110"]["RPM"]` starts with `[4.2, 1800]`. The preceding MAP sample arrived at 2.8 seconds. This source uses the default pressure scale. Keep timestamps and sources separate. A reply address alone cannot identify an ECU.
 
 The [relay](src/bridge.rs) uses request byte `X` followed by the four-byte review code. Both endpoints check the complete log and accept 1–16,384 UTF-8 bytes with flags 0 or 2 (synthetic). A grant for `obd29` or `telemetry` cannot be used for this recording. Offline `analyze_capture`, `--capture` and a separately approved current response log expose the same field only when the [recording checks](src/wire/obd29.rs) pass. A raw log cannot qualify. The software tests cannot verify physical compatibility with a given V168 adapter or L322.
 

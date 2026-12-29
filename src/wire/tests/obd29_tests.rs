@@ -28,6 +28,82 @@ impl Peer {
             frames.push(b);
         };
         match self.case {
+            case if case.starts_with("scale ") => {
+                // Source 10 uses the J1979 B60/B61 examples. In mixed mode
+                // 18 reports zero selectors, 19 has selectors without the
+                // measurements and 1A measures both without selectors.
+                let mixed = case == "scale mixed";
+                let disjoint = case == "scale disjoint";
+                match pid {
+                    0 => {
+                        append(0x10, &[6, 0x41, 0, 0, 0x21, 0, u8::from(!disjoint)]);
+                        if mixed {
+                            append(0x18, &[6, 0x41, 0, 0, 0x21, 0, 1]);
+                            append(0x1a, &[6, 0x41, 0, 0, 0x21, 0, 0]);
+                        }
+                        if mixed || disjoint {
+                            append(0x19, &[6, 0x41, 0, 0, 0, 0, 1]);
+                        }
+                    }
+                    0x20 | 0x40 => {
+                        let mask = match (pid, case) {
+                            (0x20, _) => [0, 0, 0, 1],
+                            (_, "scale map") => [0, 2, 0, 0],
+                            (_, "scale maf") => [0, 1, 0, 0],
+                            _ => [0, 3, 0, 0],
+                        };
+                        let bytes = [6, 0x41, pid, mask[0], mask[1], mask[2], mask[3]];
+                        if !disjoint {
+                            append(0x10, &bytes);
+                        }
+                        if mixed {
+                            append(0x18, &bytes);
+                        }
+                        if mixed || disjoint {
+                            append(0x19, &bytes);
+                        }
+                    }
+                    0x4f | 0x50 => {
+                        assert!(!disjoint);
+                        if mixed {
+                            append(0x19, &[6, 0x41, pid, 15, 0, 0, 0]);
+                        }
+                        if pid == 0x4f {
+                            append(0x10, &[6, 0x41, pid, 0, 0, 0, 77]);
+                        } else {
+                            append(0x10, &[6, 0x41, pid, 100, 0, 0, 0]);
+                        }
+                        if mixed {
+                            append(0x18, &[6, 0x41, pid, 0, 0, 0, 0]);
+                        }
+                    }
+                    11 | 16 => {
+                        let data: &[u8] = if pid == 11 {
+                            &[3, 0x41, 11, 0x7f]
+                        } else {
+                            &[4, 0x41, 16, 0xe2, 0x90]
+                        };
+                        // Deliberately different order from the selector replies.
+                        if mixed {
+                            append(0x18, data);
+                            append(0x1a, data);
+                        }
+                        append(0x10, data);
+                    }
+                    _ => panic!("unexpected scale plan PID {pid:02X}"),
+                }
+                match (case, n) {
+                    ("scale short map", 4) | ("scale short maf", 5) => frames[0][32] = 5,
+                    ("scale wrong source", 4) => frames[0][31] = 0x18,
+                    ("scale missing", 5) => frames.clear(),
+                    ("scale reserved", 5) => frames[0][36] = 1,
+                    ("scale changed maf", 8 | 38) if pid == 0x50 => frames[0][35] ^= 1,
+                    ("scale changed map", 9 | 39) if pid == 0x4f => frames[0][38] ^= 1,
+                    ("scale changed other", 9 | 39) if pid == 0x4f => frames[0][35] ^= 1,
+                    _ => {}
+                }
+                return frames;
+            }
             "recording" | "recording overdue" => {
                 match pid {
                     0 => append(0x10, &[6, 0x41, 0, 0, 0x30, 0, 0]),
@@ -69,11 +145,14 @@ impl Peer {
             case if case.starts_with("ranges ") => {
                 // Independent byte fixtures. The 10 and 18 sources have different
                 // pressure references, 19 stops at 20, and 1A stops at 00.
-                let all = case == "ranges maximum";
+                let all = matches!(case, "ranges maximum" | "ranges scaled maximum");
                 let data: &[u8] = match pid {
                     0 => &[6, 0x41, 0, 0x18, 0x3b, 0, 0x11],
                     0x20 => &[6, 0x41, pid, 0xa0, 0, 0, 1],
+                    0x40 if case == "ranges scaled maximum" => &[6, 0x41, pid, 0x40, 3, 0, 0x80],
                     0x40 => &[6, 0x41, pid, 0x40, 0, 0, 0x80],
+                    0x4f if case == "ranges scaled maximum" => &[6, 0x41, pid, 0, 0, 0, 77],
+                    0x50 if case == "ranges scaled maximum" => &[6, 0x41, pid, 100, 0, 0, 0],
                     4 => &[3, 0x41, pid, 204],
                     5 => &[3, 0x41, pid, 120],
                     11 => &[3, 0x41, pid, 166],
@@ -1102,4 +1181,199 @@ fn telemetry29_elapsed_budget_prevents_another_request() {
         .unwrap_err();
     assert!(err.contains("time limit"));
     assert!(peer.fake.ops.is_empty() && c.drain().is_empty());
+}
+
+const SCALE_FIXTURE: &str = include_str!("../../../tests/fixtures/scale29.log");
+const SCALE_PLAN: [u8; 12] = [0, 0x20, 0x40, 0x4f, 0x50, 11, 16, 0x50, 0x4f, 0x40, 0x20, 0];
+
+fn check_scaled_pair(map: &crate::Reading, maf: &crate::Reading, pressure: bool, flow: bool) {
+    // Use the unrounded specification examples. 0xE290 is 58000.
+    let (label, value) = if pressure {
+        ("MAP kPa (PID 4F)", 127. * 770. / 255.)
+    } else {
+        ("MAP kPa (default scale)", 127.)
+    };
+    assert_eq!(map.signal, label);
+    assert!((map.value - value).abs() < 1e-9, "{} {label}", map.source);
+    let (label, value) = if flow {
+        ("MAF g/s (PID 50)", 58000. * 1000. / 65535.)
+    } else {
+        ("MAF g/s (default scale)", 580.)
+    };
+    assert_eq!(maf.signal, label);
+    assert!((maf.value - value).abs() < 1e-9, "{} {label}", maf.source);
+}
+
+fn check_scaled_snapshot((note, log, sent): (String, String, Vec<u8>)) {
+    assert_eq!(sent, SCALE_PLAN, "{note}");
+    let tagged = annotated(note, log);
+    assert_eq!(tagged, SCALE_FIXTURE);
+    assert!(emissions_log(tagged.clone()));
+    let a = crate::analyze(tagged);
+    assert_eq!(
+        (a.packets.len(), a.samples.len(), a.damaged, a.skipped),
+        (12, 2, 0, 0)
+    );
+    check_scaled_pair(&a.samples[0], &a.samples[1], true, true);
+}
+
+#[test]
+#[ignore = "Runs 12 real-time response windows on a virtual serial port"]
+fn scale29_serial_stream() {
+    check_scaled_snapshot(serial_exchange(
+        "scale both",
+        Mode::Obd29(Default::default()),
+    ));
+}
+
+#[test]
+fn scale29_snapshot_and_single_selector_rounds() {
+    check_scaled_snapshot(run("scale both"));
+    for (case, selectors) in [
+        ("scale map", vec![0x4f]),
+        ("scale maf", vec![0x50]),
+        ("scale disjoint", vec![]),
+    ] {
+        let (note, log, sent, samples) = record(case);
+        let mut plan = vec![0, 0x20, 0x40];
+        plan.extend_from_slice(&selectors);
+        plan.extend([11, 16].repeat(if selectors.is_empty() { 18 } else { 17 }));
+        plan.extend_from_slice(&selectors);
+        plan.extend([0x40, 0x20, 0]);
+        assert_eq!(sent, plan, "{case} {note}");
+        let tagged = recorded(note, log);
+        assert!(crate::telemetry29_log(tagged.clone()), "{case}");
+        let replay = crate::analyze(tagged);
+        assert_eq!(samples.len(), if selectors.is_empty() { 36 } else { 34 });
+        assert_eq!(samples.len(), replay.samples.len());
+        for rows in [&samples, &replay.samples] {
+            for pair in rows.chunks_exact(2) {
+                check_scaled_pair(&pair[0], &pair[1], case == "scale map", case == "scale maf");
+            }
+        }
+    }
+}
+
+#[test]
+fn scale29_mixed_source_stream_and_replay_stay_separate() {
+    let (note, log, sent, samples) = record("scale mixed");
+    assert_eq!(
+        sent,
+        [&SCALE_PLAN[..5], &[11, 16].repeat(16)[..], &SCALE_PLAN[7..]].concat(),
+        "{note}"
+    );
+    let tagged = recorded(note, log);
+    assert!(crate::telemetry29_log(tagged.clone()));
+    let replay = crate::analyze(tagged.clone());
+    assert_eq!((samples.len(), replay.samples.len()), (96, 96));
+    for (s, r) in samples.iter().zip(&replay.samples) {
+        assert_eq!(
+            (&s.source, &s.signal, s.value, s.time),
+            (&r.source, &r.signal, r.value, r.time)
+        );
+    }
+    for group in samples.chunks_exact(6) {
+        for (i, source) in ["hs0 18DAF118", "hs0 18DAF11A", "hs0 18DAF110"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(group[i].source, *source);
+            assert_eq!(group[i + 3].source, *source);
+            check_scaled_pair(&group[i], &group[i + 3], i == 2, i == 2);
+        }
+    }
+    // A selector-only source must still answer a functional selector request.
+    for prefix in ["18DAF119#06414F", "18DAF119#064150", "18DAF118#064150"] {
+        let missing: String = tagged
+            .split_inclusive('\n')
+            .filter(|l| !l.contains(prefix))
+            .collect();
+        assert_ne!(missing, tagged);
+        assert!(!crate::telemetry29_log(missing));
+        assert!(!crate::telemetry29_log(tagged.replacen(
+            prefix,
+            "18DAF11A#064150",
+            1
+        )));
+    }
+}
+
+#[test]
+fn scale29_invalid_window_stops_before_more_requests() {
+    for (case, window) in [
+        ("scale short map", 4),
+        ("scale wrong source", 4),
+        ("scale short maf", 5),
+        ("scale missing", 5),
+        ("scale reserved", 5),
+        ("scale changed maf", 8),
+        ("scale changed map", 9),
+        ("scale changed other", 9),
+    ] {
+        let (note, log, sent) = run(case);
+        assert!(note.contains("Incomplete session"), "{case} {note}");
+        assert_eq!(sent, &SCALE_PLAN[..window], "{case} {note}");
+        assert!(!emissions_log(annotated(note, log)));
+        let (note, log, sent, samples) = record(case);
+        assert!(note.contains("Incomplete session"), "{case} {note}");
+        assert_eq!(
+            sent.len(),
+            if window <= 5 { window } else { window + 30 },
+            "{case}"
+        );
+        assert_eq!(samples.len(), if window <= 5 { 0 } else { 32 }, "{case}");
+        assert!(!crate::telemetry29_log(recorded(note, log)));
+    }
+}
+
+#[test]
+fn scale29_replay_requires_consistent_advertised_configuration() {
+    for (from, to) in [
+        ("06414000030000", "06414000020000"),
+        ("06414000030000", "06414000010000"),
+        ("06414F", "05414F"),
+        ("064150", "074150"),
+        ("06415064000000", "06415064010000"),
+        ("06415064000000", "06415064000100"),
+        ("06415064000000", "06415064000001"),
+    ] {
+        assert_eq!(SCALE_FIXTURE.matches(from).count(), 2);
+        assert!(
+            !emissions_log(SCALE_FIXTURE.replace(from, to)),
+            "{from} -> {to}"
+        );
+    }
+    for (from, to) in [
+        ("06414F0000004D", "06414F0000004E"),
+        ("06414F0000004D", "06414F0100004D"),
+        ("06415064000000", "06415065000000"),
+    ] {
+        assert!(!emissions_log(SCALE_FIXTURE.replacen(from, to, 1)));
+    }
+    for pid in ["06414F", "064150"] {
+        let missing: String = SCALE_FIXTURE
+            .split_inclusive('\n')
+            .filter(|l| !l.contains(pid))
+            .collect();
+        assert!(!emissions_log(missing));
+    }
+}
+
+#[test]
+fn scale29_maximum_snapshot_response_count() {
+    let (note, log, sent) = run("ranges scaled maximum");
+    assert_eq!(
+        sent,
+        [&SCALE_PLAN[..5], &RANGE_PLAN[3..15], &SCALE_PLAN[7..]].concat(),
+        "{note}"
+    );
+    let tagged = annotated(note, log);
+    assert_eq!(tagged.lines().count(), 177);
+    assert!(emissions_log(tagged.clone()));
+    let a = crate::analyze(tagged.clone());
+    assert_eq!((a.packets.len(), a.samples.len()), (176, 88));
+    assert!(!emissions_log(format!(
+        "{tagged}{}\n",
+        tagged.lines().last().unwrap()
+    )));
 }

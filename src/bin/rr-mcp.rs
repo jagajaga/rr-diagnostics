@@ -211,6 +211,41 @@ fn workshop_code(code: &str) -> bool {
         )
         && hex(&base[1..])
 }
+// Only called after strict Mode 01 replay. The repeated scale bytes have
+// already matched. A functional scale request can also reach a source which
+// supplied no measurement, so retain that distinction in the evidence.
+fn mode01_scales(a: &Analysis) -> serde_json::Value {
+    use std::collections::BTreeMap;
+    let mut replies = BTreeMap::<(&str, u8), (bool, Option<u8>)>::new();
+    for p in &a.packets {
+        let source = p.source.as_str();
+        match p.bytes.as_slice() {
+            [0x41, pid @ (0x0b | 0x10), ..] => replies.entry((source, *pid)).or_default().0 = true,
+            [0x41, 0x4f, _, _, _, d] => replies.entry((source, 0x0b)).or_default().1 = Some(*d),
+            [0x41, 0x50, x, 0, 0, 0] => replies.entry((source, 0x10)).or_default().1 = Some(*x),
+            _ => {}
+        }
+    }
+    let mut scales = json!({});
+    for ((source, pid), (sampled, selector)) in replies {
+        let (data_pid, scale_pid, unit, default) = if pid == 0x0b {
+            ("0B", "4F", "kPa", 255.0)
+        } else {
+            ("10", "50", "g/s", 655.35)
+        };
+        let (basis, maximum) = match selector {
+            None => ("not_advertised", default),
+            Some(0) => ("zero_default", default),
+            Some(n) => ("override", f64::from(n) * 10.0),
+        };
+        scales[source][data_pid] = json!({
+            "scale_pid": scale_pid, "selector": selector, "basis": basis,
+            "maximum": maximum, "unit": unit, "sampled": sampled,
+        });
+    }
+    scales
+}
+
 impl Diagnostics {
     fn snapshot(&self) -> SessionView {
         match &self.app {
@@ -323,9 +358,9 @@ impl Diagnostics {
                 }
             }
             let mut evidence = json!({
-                "sources": sources, "support_masks":ranges,
+                "sources": sources, "support_masks":ranges, "scales":mode01_scales(a),
                 "samples": a.samples,
-                "limits": "Mode 01 only. A reply address cannot establish ECU identity. Sequential samples. MAP and MAF use default scales. No fault read or physical validation."
+                "limits": "Mode 01 only. A reply address cannot establish ECU identity. Sequential samples. See scales by source for MAP and MAF. Values already include any ECU scale override. No fault read or physical validation."
             });
             match read {
                 Mode01Evidence::Snapshot => {
@@ -894,7 +929,7 @@ impl Diagnostics {
         )
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a single module part inventory (parts) or fault and snapshot read (archive) for a saved 2007–12 scan with that module’s VIN on the Mac, a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 on 11-bit CAN (freeze) or 29-bit CAN (freeze29), a Mode 09 calibration ID and CVN read on 11-bit CAN (calibration) or 29-bit CAN (cal29), a 29-bit Mode 01 emissions read with per-source support masks through 40, rechecks, pressure, voltage and compliance where advertised (obd29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh Mode 01 OBD recording on 11-bit CAN (telemetry) or 29-bit CAN (telemetry29), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, within 60 seconds of a stable collect_usb result with reference_layout_only, board rechecks USB metadata once and asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release clears access and pending USB evidence. Only local approval permits board commands.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a single module part inventory (parts) or fault and snapshot read (archive) for a saved 2007–12 scan with that module’s VIN on the Mac, a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 on 11-bit CAN (freeze) or 29-bit CAN (freeze29), a Mode 09 calibration ID and CVN read on 11-bit CAN (calibration) or 29-bit CAN (cal29), a 29-bit Mode 01 emissions read with per-source support masks through 40, rechecks, pressure, voltage and compliance where advertised (obd29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh Mode 01 OBD recording on 11-bit CAN (telemetry) or 29-bit CAN (telemetry29), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Both 29-bit Mode 01 reads check relevant advertised MAP and MAF scales (4F and 50) before and after sampling. Telemetry allows up to 36 data and scale requests without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, within 60 seconds of a stable collect_usb result with reference_layout_only, board rechecks USB metadata once and asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release clears access and pending USB evidence. Only local approval permits board commands.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
@@ -977,7 +1012,7 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, shared_network_faults for exact U codes reported by multiple CAN responders, stored OBD conditions in obd_frames, Mode 09 emissions software observations for 11-bit and 29-bit replies in calibrations, 29-bit emissions observations in obd29, per-source emissions fault counts in fault29 (null means unavailable), sequential Mode 01 recordings in obd_telemetry (11-bit) or telemetry29 (29-bit, including series by source and signal), signal statistics, missing evidence and next checks. No full-car health verdict.",
+        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, shared_network_faults for exact U codes reported by multiple CAN responders, stored OBD conditions in obd_frames, Mode 09 emissions software observations for 11-bit and 29-bit replies in calibrations, 29-bit emissions observations in obd29, per-source MAP and MAF scale evidence in obd29.scales and telemetry29.scales, per-source emissions fault counts in fault29 (null means unavailable), sequential Mode 01 recordings in obd_telemetry (11-bit) or telemetry29 (29-bit, including series by source and signal), signal statistics, missing evidence and next checks. No full-car health verdict.",
         annotations(read_only_hint = true)
     )]
     fn diagnose_session(&self, Parameters(_): Parameters<NoArguments>) -> String {

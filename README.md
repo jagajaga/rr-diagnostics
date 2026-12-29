@@ -64,7 +64,7 @@ Save the response log and report. Reopen a complete log through **Session → Op
 
 ## Check 29-bit emissions responses
 
-**USB devices → Read 29-bit emissions** asks for advertised signals on an isolated bench. The [fixed read plan](docs/obd29.md) preserves up to eight 29-bit sources. It checks three ranges of support masks, reads up to 12 advertised parameters once and rechecks each mask. The scan distinguishes gauge and absolute rail pressure. MAP and MAF use default scales. This is separate from the 11-bit monitor and the manufacturer survey. A [29-bit MCP request](docs/obd29-mcp.md) requires local approval to read and then to share.
+**USB devices → Read 29-bit emissions** asks for advertised signals on an isolated bench. The [fixed read plan](docs/obd29.md) preserves up to eight 29-bit sources. It checks three ranges of support masks, reads up to 12 advertised parameters once and rechecks each mask. The scan distinguishes gauge and absolute rail pressure. Both 29-bit current-data reads [check MAP and MAF scales per responder](docs/obd29.md#pressure-and-airflow). This is separate from the 11-bit monitor and the manufacturer survey. A [29-bit MCP request](docs/obd29-mcp.md) requires local approval to read and then to share.
 
 **Telemetry → OBD 29-bit** [records repeated readings](docs/obd29.md#record-repeated-readings) on an isolated bench. Review the fixed request before running it. Compare signals over time, export CSV and save the original responses. [MCP recording](MCP.md#request-29-bit-obd-telemetry) has its own approval. Software tests use synthetic responses. The address width and supported signals on the target 2008 TDV8 remain unverified.
 

@@ -2239,3 +2239,53 @@ fn ibus_clock_matching_excludes_paired_replies_and_keeps_each_command_separate()
     assert!(check(csv.replace("2,ibus,", "0.5,ibus,")).is_err());
     assert!(check(include_str!("observations.log").into()).is_err());
 }
+
+#[test]
+fn scale29_invalid_replays_keep_frames_without_inventing_default_values() {
+    let log = include_str!("fixtures/scale29.log");
+    let bare = log.split_once('\n').unwrap().1;
+    for changed in [
+        log.replacen("414F0000004D", "414F0000004C", 1),
+        log.replace("\"cleanup_uncertain\":false", "\"cleanup_uncertain\":true"),
+        log.replace("06415064000000", "06415064010000"),
+        log.replace("obd29", "telemetry29"),
+        bare.to_lowercase(),
+    ] {
+        let a = analyze(changed);
+        assert!(a.samples.is_empty());
+        assert_eq!(a.packets.len(), 12);
+        assert_eq!(
+            a.events.iter().filter(|e| e.contains("withheld")).count(),
+            2
+        );
+    }
+    // A selector on one source should never suppress unrelated sensor data.
+    let mixed = "(1) hs0 18DAF110#06414F0000004DAA\n(2) hs0 18DAF110#03410B7FAAAAAAAA\n(3) hs0 18DAF110#044110E290AAAAAA\n(4) hs0 18DAF112#03410B7FAAAAAAAA\n";
+    let a = analyze(mixed.into());
+    assert_eq!(a.samples.len(), 2);
+    assert_eq!(
+        (&a.samples[0].source[..], a.samples[0].value),
+        ("hs0 18DAF110", 580.0)
+    );
+    assert_eq!(
+        (&a.samples[1].source[..], a.samples[1].value),
+        ("hs0 18DAF112", 127.0)
+    );
+}
+
+#[test]
+fn scale29_bounds_and_payload_byte_selection() {
+    let log = include_str!("fixtures/scale29.log")
+        .replace("414F0000004D", "414FFF00FE01")
+        .replace("415064000000", "4150FF000000")
+        .replace("03410B7F", "03410BFF")
+        .replace("044110E290", "044110FFFF");
+    assert!(emissions_log(log.clone()));
+    let a = analyze(log.clone());
+    assert_eq!((a.samples[0].value, a.samples[1].value), (10.0, 2550.0));
+    let zero = analyze(
+        log.replace("03410BFF", "03410B00")
+            .replace("044110FFFF", "0441100000"),
+    );
+    assert_eq!((zero.samples[0].value, zero.samples[1].value), (0.0, 0.0));
+}

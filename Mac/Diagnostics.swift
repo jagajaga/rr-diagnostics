@@ -496,12 +496,15 @@ extension Session {
     lines += snapshotLines(a.freezeFrames)
     lines += a.extendedLines
     lines += a.obdFrameLines
-    if a.scanOutcome?.operation == "telemetry29" {
-      lines += ["", "29-bit OBD telemetry · Mode 01"]
-      if completeTelemetry29 {
+    if let action = mode01Read {
+      lines += ["", action == .telemetry29 ? "29-bit OBD telemetry · Mode 01" : "29-bit OBD emissions · Mode 01"]
+      if completeMode01Read {
         lines.append("\(a.samples.count) readings · Support masks rechecked · Each address reported separately")
+        if a.samples.contains(where: { $0.signal.hasPrefix("MAP ") || $0.signal.hasPrefix("MAF ") }) {
+          lines.append("MAP (4F) and MAF (50) use rechecked scales per source when supplied. Zero or unsupported settings use the default scale.")
+        }
       } else {
-        lines.append("Polling skipped, incomplete or unverified. Check the adapter output.")
+        lines.append("Read incomplete or unverified. Review the adapter output before using these readings.")
       }
     }
     if a.scanOutcome?.operation == "monitor" {
@@ -1315,7 +1318,10 @@ struct SignalSeries: Identifiable {
   var label: String { source + "   " + signal }
   var minimum: Double { values.map(\.value).min()! }
   var maximum: Double { values.map(\.value).max()! }
-  var range: String { String(format: "%.5g … %.5g · %d samples", minimum, maximum, values.count) }
+  var range: String {
+    if values.count == 1 { return String(format: "%.6g · 1 sample", minimum) }
+    return String(format: "%.5g … %.5g · %d samples", minimum, maximum, values.count)
+  }
   var csv: String { Self.csv(values) }
   static func csv(_ readings: [Reading]) -> String {
     func field(_ text: String) -> String {
@@ -1472,7 +1478,10 @@ private struct MonitorPanel: View {
     }
     let manufacturer = s.activeMonitor == nil ? s.useSddMonitor : s.activeMeasurement != nil
     if !manufacturer && s.monitorMode == .obd29 {
-      return "Isolated bench only · up to 36 data reads · 60 s polling budget · hardware unverified"
+      if s.activeMonitor != nil {
+        return "Isolated bench only · Readings are provisional until scales and masks are rechecked."
+      }
+      return "Isolated bench only · up to 42 requests · 60 s polling budget · hardware unverified"
     }
     return manufacturer
       ? "Isolated bench only · requires a matching VIN reply · hardware and routes unverified"
@@ -1601,8 +1610,8 @@ struct TelemetryView: View {
     return VStack(alignment: .leading, spacing: 14) {
       if !isRecording { SessionBar(s: s) }
       MonitorPanel(s: s)
-      if !isRecording && s.unverifiedTelemetry29 {
-        Text("Incomplete or unverified 29-bit recording. Review the adapter output before using these readings.")
+      if !isRecording && s.unverifiedMode01Read {
+        Text("Incomplete or unverified 29-bit read. Check the adapter output before using these readings.")
           .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
       }
       if let current {
@@ -1687,10 +1696,12 @@ struct TelemetryView: View {
       }
       if line.values.count > 1 {
         Trace(samples: line.values.suffix(3000).map(\.value)).frame(height: 106)
+        Text(line.range).monospacedDigit()
+        Text("Last \(min(3000,line.values.count)) samples in capture order").font(.caption)
+          .foregroundStyle(.secondary)
+      } else {
+        Text("One recorded sample").font(.caption).foregroundStyle(.secondary)
       }
-      Text(line.range).monospacedDigit()
-      Text("Last \(min(3000,line.values.count)) samples in capture order").font(.caption)
-        .foregroundStyle(.secondary)
       if !isRecording { Button("Inspect packets") { s.inspect(line.source) } }
     }.card()
   }

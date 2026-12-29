@@ -150,25 +150,28 @@ fn current_pid(data: &[u8]) -> Option<(&'static str, f64)> {
     }
 }
 
-// The extended reads omit optional scaling PIDs 4F and 50. Use the same
-// label for streaming values and for the final annotated recording.
-fn scaled_pid(data: &[u8], extended: bool) -> Option<(&'static str, f64)> {
-    let (signal, value) = current_pid(data)?;
-    let label = match (extended, data.first()) {
-        (true, Some(11)) => "MAP kPa (default scale)",
-        (true, Some(16)) => "MAF g/s (default scale)",
-        _ => signal,
-    };
-    Some((label, value))
+use crate::wire::obd29::{Scales, verified_scales};
+
+enum Conversion {
+    Standard,
+    Observed(HashMap<String, u8>),
+    Extended(Scales),
+    Unverified,
 }
 
-// Only for a completed window after the live guard checked all frames.
-pub(crate) fn telemetry29_sample(line: &str) -> Option<Reading> {
+// Live windows are provisional until the closing scale and mask rechecks.
+// Replay uses the same conversion, only after validating the complete log.
+pub(crate) fn telemetry29_sample(line: &str, scales: &Scales) -> Option<Reading> {
     let (time, source, frame) = parse(line)?;
     let [len, 0x41, ..] = frame.as_slice() else {
         return None;
     };
-    let (signal, value) = scaled_pid(frame.get(2..=usize::from(*len))?, true)?;
+    let data = frame.get(2..=usize::from(*len))?;
+    let (signal, value) = if matches!(data.first(), Some(11 | 16)) {
+        scales.reading(&source, data)?
+    } else {
+        current_pid(data)?
+    };
     Some(Reading {
         time,
         source,
@@ -177,7 +180,13 @@ pub(crate) fn telemetry29_sample(line: &str) -> Option<Reading> {
     })
 }
 
-fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<String> {
+fn decode(
+    data: &[u8],
+    source: &str,
+    time: f64,
+    out: &mut Analysis,
+    conversion: &Conversion,
+) -> Option<String> {
     let records = match data {
         [0x43 | 0x47 | 0x4a, n, r @ ..] if r.len() == 2 * usize::from(*n) => Some((r, 2)),
         [0x58, n, r @ ..] if r.len() == 3 * usize::from(*n) => Some((r, 3)),
@@ -245,12 +254,32 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
             };
             Some(format!("OBD compliance · {name} ({category:02X})"))
         }
+        [0x41, pid @ (0x4f | 0x50), _, _, _, _] => {
+            let name = if *pid == 0x4f { "MAP" } else { "MAF" };
+            let state = match conversion {
+                Conversion::Extended(_) => "rechecked",
+                _ => "unverified",
+            };
+            Some(format!("OBD PID {pid:02X} · {name} scale · {state}"))
+        }
         [0x41, data @ ..] => {
-            let extended = out
-                .scan_outcome
-                .as_ref()
-                .is_some_and(|s| matches!(s.operation.as_str(), "obd29" | "telemetry29"));
-            let (signal, value) = scaled_pid(data, extended)?;
+            let (signal, value) = match (conversion, data.first()) {
+                (Conversion::Extended(scales), Some(11 | 16)) => scales.reading(source, data)?,
+                (state, Some(11 | 16)) => {
+                    let (name, flag) = if data[0] == 11 {
+                        ("MAP", 1)
+                    } else {
+                        ("MAF", 2)
+                    };
+                    if matches!(state, Conversion::Unverified)
+                        || matches!(state, Conversion::Observed(sources) if sources.get(source).is_some_and(|bits| bits & flag != 0))
+                    {
+                        return Some(format!("{name} withheld · scale unverified"));
+                    }
+                    current_pid(data)?
+                }
+                _ => current_pid(data)?,
+            };
             out.samples.push(Reading {
                 time,
                 source: source.into(),
@@ -419,17 +448,13 @@ fn retain(
     key: String,
     data: Vec<u8>,
     sources: &mut BTreeSet<String>,
-    raw: bool,
+    conversion: Option<&Conversion>,
 ) {
-    let description = if raw {
-        None
-    } else {
-        decode(&data, &key, t, out)
-    };
+    let description = conversion.and_then(|c| decode(&data, &key, t, out, c));
     if let Some(msg) = &description {
         out.events.push(format!("{t:.3}  {key}  {msg}"));
         sources.insert(key.clone());
-    } else if !raw {
+    } else if conversion.is_some() {
         out.skipped += 1
     }
     out.packets.push(Packet {
@@ -838,6 +863,27 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
     let mut pending = HashMap::<String, Pending>::new();
     let mut sources = BTreeSet::new();
     let logger = raw && log.lines().next() == Some("epoch,seq,ms,id,dlc,data");
+    // A stripped header cannot turn observed override bytes into default
+    // measurements. Only the complete canonical recording can verify them.
+    let mut overrides = HashMap::<String, u8>::new();
+    if !raw {
+        for line in log.lines().take(100000) {
+            let Some(prefix) = line.split_once('#').and_then(|(_, data)| data.get(..6)) else {
+                continue;
+            };
+            let flag = if prefix.eq_ignore_ascii_case("06414F") {
+                1
+            } else if prefix == "064150" {
+                2
+            } else {
+                continue;
+            };
+            if let Some((_, source, _)) = parse(line) {
+                *overrides.entry(source).or_default() |= flag;
+            }
+        }
+    }
+    let mut conversion = Conversion::Observed(overrides);
     let mut previous: Option<(u32, u32)> = None;
     for (i, line) in log.lines().enumerate() {
         if i >= 100000 {
@@ -854,6 +900,10 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
                 && meta.valid()
             {
                 out.truncated |= meta.incomplete;
+                if matches!(meta.operation.as_str(), "obd29" | "telemetry29") {
+                    conversion = verified_scales(&log, meta.operation == "telemetry29")
+                        .map_or(Conversion::Unverified, Conversion::Extended);
+                }
                 out.events.push(meta.description());
                 out.scan_outcome = Some(meta);
             } else {
@@ -884,7 +934,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
                     key,
                     bytes,
                     &mut sources,
-                    true,
+                    None,
                 );
             } else {
                 out.damaged += 1
@@ -901,7 +951,14 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         }
         if line.split_whitespace().nth(1) == Some("kwp") {
             if let Some((t, key, data)) = kline(line) {
-                retain(&mut out, t, key, data, &mut sources, raw);
+                retain(
+                    &mut out,
+                    t,
+                    key,
+                    data,
+                    &mut sources,
+                    (!raw).then_some(&Conversion::Standard),
+                );
             } else {
                 out.damaged += 1
             }
@@ -912,7 +969,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
             continue;
         };
         if raw {
-            retain(&mut out, t, key, b, &mut sources, true);
+            retain(&mut out, t, key, b, &mut sources, None);
             continue;
         }
         let pci = b[0];
@@ -962,7 +1019,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
                 continue;
             }
         };
-        retain(&mut out, t, key, data, &mut sources, false);
+        retain(&mut out, t, key, data, &mut sources, Some(&conversion));
     }
     out.damaged += pending.len() as u32;
     out.responders = sources.into_iter().collect();

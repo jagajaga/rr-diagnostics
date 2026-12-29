@@ -3,6 +3,8 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    try testMode01Scales()
+    if CommandLine.arguments.contains("--scale29") { return }
     try testConfigurationPair()
     if CommandLine.arguments.contains("--ccf-pair") { return }
     try testRelay(moduleOnly: true)
@@ -1384,6 +1386,58 @@ import SwiftUI
   print("USBPcap · private CAN export, raw import and session isolation passed")
 }
 
+@MainActor private func testMode01Scales() throws {
+  let snapshot = try String(contentsOfFile: "tests/fixtures/scale29.log", encoding: .utf8)
+  let session = Session(loadLibrary: false)
+  let lines = snapshot.split(separator: "\n")
+  precondition(lines.count == 13)
+  // Two scale reads plus their rechecks leave 32 windows for two data PIDs.
+  let pair = Array(lines[6...7])
+  let rows = Array(lines[1...5]) + Array(repeating: pair, count: 16).flatMap { $0 } + Array(lines[8...12])
+  var recording = lines[0].replacingOccurrences(of: "obd29", with: "telemetry29") + "\n"
+  for (i, row) in rows.enumerated() {
+    let ticks = 1_400_000 * (i + 1)
+    recording += String(format: "(%d.%06d)", ticks / 1_000_000, ticks % 1_000_000)
+    recording += String(row.drop { $0 != ")" }.dropFirst()) + "\n"
+  }
+  for log in [snapshot, recording] {
+    let isSnapshot = log == snapshot
+    let a = analyze(log: log)
+    session.adopt(a, rawMode: false, synthetic: true, sourceText: log)
+    precondition(session.mode01Read == (isSnapshot ? .obd29 : .telemetry29))
+    precondition(session.completeMode01Read && session.monitorMode == .obd29)
+    let report = session.diagnosticReport
+    let csv = SignalSeries.csv(a.samples)
+    precondition(report.contains("rechecked scales per source") && !session.canShare)
+    let cases: [(String, Double)] = [
+      ("MAP kPa (PID 4F)", 127.0 * 770 / 255), ("MAF g/s (PID 50)", 58000.0 * 1000 / 65535)
+    ]
+    precondition(a.samples.count == (isSnapshot ? 2 : 32))
+    for (signal, expected) in cases {
+      let channel = a.samples.filter { $0.signal == signal }
+      precondition(channel.count == (isSnapshot ? 1 : 16))
+      precondition(channel.allSatisfy { abs($0.value - expected) < 0.000001 })
+      precondition(report.contains("hs0 18DAF110   " + signal) && csv.contains(signal))
+    }
+    let zero = log
+      .replacingOccurrences(of: "414F0000004D", with: "414F00000000")
+      .replacingOccurrences(of: "415064000000", with: "415000000000")
+    let defaults = analyze(log: zero)
+    session.adopt(defaults, rawMode: false, synthetic: true, sourceText: zero)
+    precondition(session.completeMode01Read && defaults.samples.count == a.samples.count)
+    precondition(defaults.samples[0].value == 127 && defaults.samples[1].value == 580)
+    precondition(defaults.samples.allSatisfy { $0.signal.hasSuffix("(default scale)") })
+    let last = log.range(of: "414F0000004D", options: .backwards)!
+    let changed = log.replacingCharacters(in: last, with: "414F0000004C")
+    let unverified = analyze(log: changed)
+    session.adopt(unverified, rawMode: false, synthetic: true, sourceText: changed)
+    precondition(session.unverifiedMode01Read && unverified.samples.isEmpty)
+    precondition(session.diagnosticReport.contains("incomplete or unverified"))
+    precondition(!session.diagnosticReport.contains("Support masks rechecked"))
+  }
+  print("Emissions · 29-bit scale overrides, defaults, exports and changed rechecks passed")
+}
+
 @MainActor private func testExtendedObdReview() {
   let s = Session(loadLibrary: false)
   for route in CanRoute.allCases {
@@ -1412,7 +1466,8 @@ import SwiftUI
       s.transportSerial = serial
       let review = s.adapterReview(a, route: route)
       precondition(review.serial == serial && review.warning.contains(serial ? "USB serial" : "Direct USB"))
-      for term in ["18DB33F1", "18DAF1xx", "29-bit", "500 kbit/s", "pins 6 and 14", "Isolated"] {
+      for term in ["18DB33F1", "18DAF1xx", "29-bit", "500 kbit/s", "pins 6 and 14", "Isolated",
+        "MAP (4F)", "MAF (50)", "Recheck scales and masks", "22 single-frame requests"] {
         precondition(review.warning.contains(term))
       }
       precondition(!review.warning.contains("7DF") && !review.warning.contains("pins 3 and 11"))

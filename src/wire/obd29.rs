@@ -11,6 +11,8 @@ const PIDS: [u8; 12] = [
     0x04, 0x05, 0x0b, 0x0c, 0x0d, 0x0f, 0x10, 0x1c, 0x21, 0x23, 0x42, 0x59,
 ];
 const BASES: [u8; 3] = [0, 0x20, 0x40];
+// J1979 (May 2007) Tables B60 and B61. Selectors are per responding ECU.
+const SCALE_PIDS: [(u8, u8); 2] = [(0x4f, 0x0b), (0x50, 0x10)];
 const MAX_SOURCES: usize = 8;
 const RECORDING_BUDGET: Duration = Duration::from_secs(60);
 pub(super) enum Job<'a> {
@@ -43,6 +45,43 @@ pub(super) const MASK: u32 = 0x1fffff00;
 type Sources = BTreeMap<u8, u32>;
 
 #[derive(Default)]
+pub(crate) struct Scales {
+    // Retain the whole word for the closing recheck, including 4F bytes A..C.
+    pressure: Sources,
+    airflow: Sources,
+}
+
+impl Scales {
+    // Source labels come from parse() for a validated 18DAF1xx response.
+    pub(crate) fn reading(&self, source: &str, data: &[u8]) -> Option<(&'static str, f64)> {
+        let address = u8::from_str_radix(source.strip_prefix("hs0 18DAF1")?, 16).ok()?;
+        match data {
+            [0x0b, raw] => {
+                let d = self.pressure.get(&address).copied().unwrap_or_default() as u8;
+                if d == 0 {
+                    Some(("MAP kPa (default scale)", f64::from(*raw)))
+                } else {
+                    Some((
+                        "MAP kPa (PID 4F)",
+                        f64::from(*raw) * f64::from(d) * 10. / 255.,
+                    ))
+                }
+            }
+            [0x10, high, low] => {
+                let a = self.airflow.get(&address).copied().unwrap_or_default() >> 24;
+                let raw = f64::from(u16::from_be_bytes([*high, *low]));
+                if a == 0 {
+                    Some(("MAF g/s (default scale)", raw / 100.))
+                } else {
+                    Some(("MAF g/s (PID 50)", raw * f64::from(a) * 10. / 65535.))
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Guard {
     // None between requests, including during channel and device close.
     pid: Option<u8>,
@@ -52,6 +91,7 @@ pub(super) struct Guard {
     // A separate immutable support bitmap per range and responder.
     masks: [Sources; BASES.len()],
     seen: Sources,
+    scales: Scales,
 }
 
 impl Guard {
@@ -64,14 +104,26 @@ impl Guard {
             .filter(active)
             .filter(|pid| !self.stream || !matches!(pid, 0x1c | 0x21))
             .collect();
+        // A functional query reaches all advertisers of that selector. Do
+        // not initiate one unless a single ECU supports both relevant PIDs.
+        let scales: Vec<_> = SCALE_PIDS
+            .into_iter()
+            .filter(|&(selector, signal)| {
+                self.expected(signal)
+                    .any(|src| self.eligible(src, selector))
+            })
+            .map(|(selector, _)| selector)
+            .collect();
         let rounds = if self.stream {
-            MAX_READS
+            (MAX_READS - 2 * scales.len())
                 .checked_div(data.len())
                 .ok_or("No supported 29-bit telemetry PIDs")?
         } else {
             1
         };
-        let mut plan = data.repeat(rounds);
+        let mut plan = scales.clone();
+        plan.extend(data.repeat(rounds));
+        plan.extend(scales.into_iter().rev());
         plan.extend(BASES.into_iter().rev().filter(active));
         Ok(plan)
     }
@@ -143,7 +195,7 @@ impl Guard {
             ));
         }
         let length = match pid {
-            0 | 0x20 | 0x40 => 6,
+            0 | 0x20 | 0x40 | 0x4f | 0x50 => 6,
             0x0c | 0x10 | 0x21 | 0x23 | 0x42 | 0x59 => 4,
             0x04 | 0x05 | 0x0b | 0x0d | 0x0f | 0x1c => 3,
             _ => return Err(format!("Unexpected 29-bit OBD PID {pid:02X}")),
@@ -162,7 +214,12 @@ impl Guard {
         if !self.eligible(source, pid) {
             return Err(format!("{id:08X} did not advertise PID {pid:02X}"));
         }
-        let mask = if BASES.contains(&pid) {
+        let mask = if matches!(pid, 0x4f | 0x50) {
+            if pid == 0x50 && frame[4..7] != [0; 3] {
+                return Err(format!("{id:08X} · nonzero reserved bytes in PID 50"));
+            }
+            u32::from_be_bytes(frame[3..7].try_into().unwrap())
+        } else if BASES.contains(&pid) {
             let bits = u32::from_be_bytes(frame[3..7].try_into().unwrap());
             // A continuation response must support at least one PID in
             // this range, which can itself be the next continuation bit.
@@ -189,7 +246,18 @@ impl Guard {
                 "Missing advertised PID {pid:02X} from 18DAF1{src:02X}"
             ));
         }
-        if let Some(range) = BASES.iter().position(|&base| base == pid) {
+        if matches!(pid, 0x4f | 0x50) {
+            let saved = if pid == 0x4f {
+                &mut self.scales.pressure
+            } else {
+                &mut self.scales.airflow
+            };
+            if saved.is_empty() {
+                *saved = seen;
+            } else if seen != *saved {
+                return Err(format!("29-bit OBD PID {pid:02X} scale changed"));
+            }
+        } else if let Some(range) = BASES.iter().position(|&base| base == pid) {
             let saved = &mut self.masks[range];
             if saved.is_empty() {
                 *saved = seen;
@@ -237,11 +305,11 @@ impl<T: Pipe> Link<'_, T> {
         guard.finish(pid)?;
         control.check()?;
         if let Job::Stream(c, _) = control
-            && !BASES.contains(&pid)
+            && PIDS.contains(&pid)
         {
             let samples = self.log[start..]
                 .lines()
-                .map(crate::capture::telemetry29_sample)
+                .map(|line| crate::capture::telemetry29_sample(line, &guard.scales))
                 .collect::<Option<Vec<_>>>()
                 .filter(|v| v.len() == count)
                 .ok_or("Incomplete 29-bit telemetry sample window")?;
@@ -268,26 +336,30 @@ impl<T: Pipe> Link<'_, T> {
         self.obd29_window(0, &control)?;
         let masks = &self.obd29.as_ref().unwrap().masks[0];
         let sources = masks.len();
-        if masks
+        let check_scales = masks
             .values()
-            .any(|&m| supports(m, 32) && (supports(m, 11) || supports(m, 16)))
-        {
-            writeln!(
-                self.journal,
-                "MAP and MAF use default scales. Optional scaling PIDs 4F and 50 were not read."
-            )
-            .unwrap();
-        }
+            .any(|&m| supports(m, 32) && (supports(m, 11) || supports(m, 16)));
         for pid in BASES.into_iter().skip(1) {
             if self.obd29.as_ref().unwrap().expected(pid).next().is_some() {
                 self.obd29_window(pid, &control)?;
             }
         }
         let plan = self.obd29.as_ref().unwrap().remaining()?;
+        if check_scales {
+            if plan.contains(&0x4f) || plan.contains(&0x50) {
+                writeln!(self.journal, "Checking advertised MAP and MAF scales per address. Live readings are provisional until rechecked.").unwrap();
+            } else {
+                writeln!(
+                    self.journal,
+                    "MAP and MAF use default scales. No applicable override advertised."
+                )
+                .unwrap();
+            }
+        }
         let mut count = 0;
         for pid in plan {
             self.obd29_window(pid, &control)?;
-            count += usize::from(!BASES.contains(&pid));
+            count += usize::from(PIDS.contains(&pid));
         }
         write!(self.journal, "Matching PID masks · {sources} response addresses · {count} data requests · ECU identities unverified").unwrap();
         Ok(())
@@ -335,8 +407,15 @@ pub(super) fn row(line: &str) -> Option<Row> {
     Some(Row { time, id, frame })
 }
 
-fn verify(log: &str, stream: bool) -> Option<()> {
-    let max_data = if stream { MAX_READS } else { PIDS.len() };
+pub(crate) fn verified_scales(log: &str, stream: bool) -> Option<Scales> {
+    if log.len() > 16_384 {
+        return None;
+    }
+    let max_data = if stream {
+        MAX_READS
+    } else {
+        PIDS.len() + 2 * SCALE_PIDS.len()
+    };
     let max_rows = MAX_SOURCES * (max_data + 2 * BASES.len());
     let (header, raw) = log.strip_suffix('\n')?.split_once('\n')?;
     let clean = crate::ScanOutcome {
@@ -393,15 +472,15 @@ fn verify(log: &str, stream: bool) -> Option<()> {
     for pid in guard.remaining().ok()? {
         replay(&mut guard, pid)?;
     }
-    rest.is_empty().then_some(())
+    rest.is_empty().then_some(guard.scales)
 }
 
 #[uniffi::export]
 pub fn emissions_log(log: String) -> bool {
-    log.len() <= 16_384 && verify(&log, false).is_some()
+    verified_scales(&log, false).is_some()
 }
 
 #[uniffi::export]
 pub fn telemetry29_log(log: String) -> bool {
-    log.len() <= 16_384 && verify(&log, true).is_some()
+    verified_scales(&log, true).is_some()
 }

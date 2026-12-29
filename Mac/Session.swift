@@ -133,9 +133,12 @@ enum AdapterAction: String, CaseIterable {
     case .uds:
       return
         "Read VIN (22 F1 90) at fixed JLR addresses. Request faults (19 02 AF) only after an L322 VIN matches the address width. Includes ISO-TP flow control."
-    case .telemetry29:
-      return
-        "Send Mode 01 to 18DB33F1. Check support masks 00, 20 and 40 as advertised. Poll supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 23, 42 and 59 in complete rounds, up to 36 data requests. Recheck masks in reverse. Up to eight 18DAF1xx responders, 1.3 s response windows, 60 s polling budget. Setup and cleanup add time. No VIN query or writes."
+    case .telemetry29, .obd29:
+      let plan = self == .telemetry29
+        ? "Poll supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 23, 42 and 59 in complete rounds. Up to 36 requests including scale checks, plus up to six mask reads. Allow 1.3 s per window and 60 s for polling. Setup and cleanup add time."
+        : "Read supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 1C, 21, 23, 42 and 59 once. Up to 22 single-frame requests."
+      return "Send Mode 01 to 18DB33F1. Check advertised masks 00, 20 and 40. Read advertised scales for MAP (4F) and MAF (50) where applicable. "
+        + plan + " Recheck scales and masks in reverse. Up to eight 18DAF1xx responders. No VIN query or writes."
     case .monitor:
       return
         "Check 01 00, then poll advertised 01 PIDs 0C, 05, 0D, 04, 0B, 0F and 10 on 7DF. Up to 36 reads. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
@@ -157,9 +160,6 @@ enum AdapterAction: String, CaseIterable {
     case .fault29:
       return
         "Send five requests to 18DB33F1. Check 01 00 before and after stored (03), pending (07) and permanent (0A) codes. Up to eight 18DAF1xx responders and 24 ISO-TP flow controls on 18DAxxF1. No clearing or VIN query. Missing replies leave coverage unknown."
-    case .obd29:
-      return
-        "Send 01 00 to 18DB33F1. Follow support masks 20 and 40 when advertised. Read supported Mode 01 PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 1C, 21, 23, 42 and 59 once. Recheck masks in reverse. Up to 18 requests and eight 18DAF1xx responders. Single frames only. No fault or VIN query."
     case .obd:
       return
         "Send 01 00 and 09 02 to 7DF for supported PIDs and VIN. The adapter can send flow control on 7E0 for replies on 7E8."
@@ -608,12 +608,16 @@ struct TimelineShare: Identifiable {
   @Published private(set) var requestedCapture: UUID?
   @Published private(set) var sharedBoardSummary: String?
   private var originalLog: String?
-  var unverifiedTelemetry29: Bool {
-    capture?.scanOutcome?.operation == "telemetry29" && !completeTelemetry29
+  var mode01Read: AdapterAction? {
+    guard !raw, let operation = capture?.scanOutcome?.operation,
+      let action = AdapterAction(rawValue: operation), action == .obd29 || action == .telemetry29
+    else { return nil }
+    return action
   }
-  var completeTelemetry29: Bool {
-    guard !raw, let originalLog, originalLog.utf8.count <= 16_384 else { return false }
-    return telemetry29Log(log: originalLog)
+  var unverifiedMode01Read: Bool { mode01Read != nil && !completeMode01Read }
+  var completeMode01Read: Bool {
+    guard let action = mode01Read, let originalLog, originalLog.utf8.count <= 16_384 else { return false }
+    return action == .obd29 ? emissionsLog(log: originalLog) : telemetry29Log(log: originalLog)
   }
   private(set) var fault29Coverage: String?
   static let fault29Incomplete = "Incomplete or invalid response sequence. Check the original log."
@@ -1315,7 +1319,8 @@ struct TimelineShare: Identifiable {
     if let request, requestedCapture != nil || request.timeline { decline(request.id) }
     clearSearchVIN()
     originalLog = log ?? sourceText
-    if !rawMode, result.scanOutcome?.operation == "telemetry29" { monitorMode = .obd29 }
+    if !rawMode, let operation = result.scanOutcome?.operation,
+      operation == "telemetry29" || operation == "obd29" { monitorMode = .obd29 }
     if !rawMode, result.scanOutcome?.operation == "monitor" { monitorMode = .obd11 }
     fault29Coverage = nil
     if !rawMode, result.scanOutcome?.operation == "fault29" {

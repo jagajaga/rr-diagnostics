@@ -8,7 +8,7 @@ pub(crate) mod freeze29;
 mod jlr;
 pub(crate) mod measurement;
 pub(crate) mod monitor;
-mod obd29;
+pub(crate) mod obd29;
 mod segmented;
 pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
 pub use obd29::{emissions_log, telemetry29_log};

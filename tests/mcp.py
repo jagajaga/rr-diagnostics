@@ -1228,6 +1228,79 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     print("MCP DS2 heater, parking aid and body approvals, result isolation and release passed")
     # DS2 requests end
 
+    # Scale29 start
+    def check_scale29():
+        import math
+
+        snapshot = Path("tests/fixtures/scale29.log").read_text()
+        engine, zero, absent, extra = [f"hs0 18DAF1{x}" for x in ["10", "18", "19", "1A"]]
+        override = {
+            "0B": dict(scale_pid="4F", selector=77, basis="override", maximum=770, unit="kPa", sampled=True),
+            "10": dict(scale_pid="50", selector=100, basis="override", maximum=1000, unit="g/s", sampled=True),
+        }
+        expected = {"MAP kPa (PID 4F)": 127 * 770 / 255, "MAF g/s (PID 50)": 58000 * 1000 / 65535}
+        defaults = {"MAP kPa (default scale)": 127, "MAF g/s (default scale)": 580}
+        # Repeat the same raw pressure and airflow under three different sets
+        # of scale evidence. A fourth address supplies only scale replies.
+        head, *frames = snapshot.splitlines()
+        assert len(frames) == 12
+        plan = [r.split("#")[1] for r in frames]
+        rows = [head.replace("obd29", "telemetry29")]
+        for n, data in enumerate(plan[:5] + plan[5:7] * 16 + plan[7:], 1):
+            pid = data[4:6]
+            row = f"({n}.000000)"
+            rows.append(f"{row} {engine}#{data}")
+            blank = data[:6] + "00000000AA" if pid in ("4F", "50") else data
+            rows.append(f"{row} {zero}#{blank}")
+            if pid in ("00", "0B", "10"):
+                rows.append(f"{row} {absent}#{data.replace('00210001', '00210000')}")
+            if pid not in ("0B", "10"):
+                rows.append(f"{row} {extra}#{data.replace('00210001', '00000001')}")
+        recording = "\n".join(rows) + "\n"
+
+        for action, log in [("obd29", snapshot), ("telemetry29", recording)]:
+            view = json.loads(call("analyze_capture", log=log))[action]
+            assert view["scales"][engine] == override
+            assert "use default scales" not in view["limits"]
+            samples = [v for v in view["samples"] if v["source"] == engine]
+            assert len(samples) == (2 if action == "obd29" else 32)
+            for i, sample in enumerate(samples):
+                assert sample["signal"] == list(expected)[i % 2]
+                assert math.isclose(sample["value"], expected[sample["signal"]])
+            if action == "telemetry29":
+                assert set(view["series"]) == {engine, zero, absent}
+                assert set(view["series"][engine]) == set(expected)
+                assert all(len(v) == 16 for v in view["series"][engine].values())
+                for source, code, basis in [(zero, 0, "zero_default"), (absent, None, "not_advertised")]:
+                    assert view["scales"][source] == {
+                        k: dict(v, basis=basis, selector=code, maximum=255 if k == "0B" else 655.35)
+                        for k, v in override.items()
+                    }
+                    assert set(view["series"][source]) == set(defaults)
+                    for key, series in view["series"][source].items():
+                        assert len(series) == 16 and all(value == defaults[key] for t, value in series)
+                assert view["scales"][extra] == {k: dict(v, sampled=False) for k, v in override.items()}
+            with ask_board(action) as peer:
+                reply_board(peer, log.encode(), 2)
+                assert wait_board("ready", capture=True)["synthetic"]
+                assert json.loads(call("diagnose_session"))[action] == view
+                release_board()
+            for before, after in [("06414F0000004D", "06414F0000004E"), ("06415064000000", "06415064000100")]:
+                changed = log.replace(before, after, 1)
+                assert changed != log
+                bad = json.loads(call("analyze_capture", log=changed))
+                assert action not in bad and not bad["channels_count_min_max"]
+                with ask_board(action) as peer:
+                    reply_board(peer, changed.encode(), 2)
+                    wait_board("closed")
+                release_board()
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        check_scale29()
+    print("MCP 29-bit scale evidence, mixed sources, changed replies and grant isolation passed")
+    # Scale29 end
+
     # Telemetry29 start
     recording_path = Path("tests/fixtures/telemetry29.log")
     recording = recording_path.read_bytes()
@@ -1242,7 +1315,9 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert data["sources"] == {source: "00300000"}
         assert data["support_masks"] == {source: {"00": "00300000"}}
         assert data["point_fields"] == ["time_seconds", "value"]
-        assert "default scales" in data["limits"]
+        assert data["scales"] == {source: {"0B": dict(
+            scale_pid="4F", selector=None, basis="not_advertised", maximum=255, unit="kPa", sampled=True
+        )}}
         assert len(data["samples"]) == 36
         assert data["series"] == {source: {
             "MAP kPa (default scale)": [[(28 + i * 28) / 10, 150 + i] for i in range(18)],
@@ -1334,7 +1409,10 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         evidence = report["obd29"]
         engine, second = "hs0 18DAF110", "hs0 18DAF118"
         assert evidence["sources"] == {engine: "18310000", second: "00180000"}, evidence
-        assert "default scales" in evidence["limits"]
+        assert evidence["scales"] == {engine: {
+            "0B": dict(scale_pid="4F", selector=None, basis="not_advertised", maximum=255, unit="kPa", sampled=True),
+            "10": dict(scale_pid="50", selector=None, basis="not_advertised", maximum=655.35, unit="g/s", sampled=True),
+        }}
         assert [(v["source"], v["time"], v["signal"], v["value"]) for v in evidence["samples"]] == [
             (engine, 2.8, "Engine load %", 80), (engine, 4.2, "Coolant °C", 80),
             (engine, 5.6, "MAP kPa (default scale)", 166), (engine, 7, "RPM", 1800),
