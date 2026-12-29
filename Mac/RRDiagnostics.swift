@@ -101,6 +101,31 @@ import SwiftUI
       session.page = .reader
       print("UDS · packaged two-bus example verified")
     }
+    if let path = ProcessInfo.processInfo.environment["RR_TELEMETRY29_FIXTURE"] {
+      let log = try String(contentsOfFile: path, encoding: .utf8)
+      let analysis = analyze(log: log)
+      let lines = SignalSeries.group(analysis.samples)
+      guard analysis.scanOutcome?.operation == "telemetry29", telemetry29Log(log: log),
+        analysis.packets.count == 38, analysis.samples.count == 36, lines.count == 2,
+        lines.allSatisfy({ $0.values.count == 18 && $0.source == "hs0 18DAF110" }),
+        lines.first(where: { $0.signal == "RPM" })?.values.last?.value == 1970,
+        ReadingWindow(analysis.samples) != nil
+      else { exit(1) }
+      session.adopt(analysis, rawMode: false, url: URL(fileURLWithPath: path), synthetic: true, sourceText: log)
+      guard session.obdRecordingReview?.action == .telemetry29,
+        session.diagnosticReport.contains("36 readings · Support masks rechecked"), !session.canShare
+      else { exit(1) }
+      guard !session.unverifiedTelemetry29 else { exit(1) }
+      if ProcessInfo.processInfo.environment["RR_TELEMETRY29_PARTIAL"] == "1" {
+        let partial = log.split(separator: "\n").dropLast().joined(separator: "\n") + "\n"
+        session.adopt(analyze(log: partial), rawMode: false, synthetic: true, sourceText: partial)
+        guard session.unverifiedTelemetry29, !session.canShare,
+          session.diagnosticReport.contains("incomplete or unverified")
+        else { exit(1) }
+      }
+      session.page = .signals
+      print("29-bit OBD · packaged time series and report verified")
+    }
     if let path = ProcessInfo.processInfo.environment["RR_TELEMETRY_FIXTURE"] {
       let log = try String(contentsOfFile: path, encoding: .utf8)
       let analysis = analyze(log: log)
@@ -190,7 +215,7 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
             id: 1, code: "D45C2107", survey: false, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, timeline: false,
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
             shared: false)
@@ -514,13 +539,14 @@ import SwiftUI
     let calibration = ProcessInfo.processInfo.environment["RR_CALIBRATION_REQUEST"] == "1"
     let freeze = ProcessInfo.processInfo.environment["RR_FREEZE_REQUEST"] == "1"
     let telemetry = ProcessInfo.processInfo.environment["RR_TELEMETRY_REQUEST"] == "1"
+    let telemetry29 = ProcessInfo.processInfo.environment["RR_TELEMETRY29_REQUEST"] == "1"
     let search = ProcessInfo.processInfo.environment["RR_IDENTIFY_REQUEST"] == "1"
     let address = ProcessInfo.processInfo.environment["RR_ADDRESS_REQUEST"] == "1"
     let inspection = ProcessInfo.processInfo.environment["RR_INSPECTION_REQUEST"] == "1"
     let timelineIdle = ProcessInfo.processInfo.environment["RR_TIMELINE_IDLE"] == "1"
     let reviewTimeline = ProcessInfo.processInfo.environment["RR_TIMELINE_REVIEW"] == "1"
     let timeline = reviewTimeline || ProcessInfo.processInfo.environment["RR_TIMELINE_REQUEST"] == "1"
-    if !moduleRead.isEmpty || !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || obd29 || fault29 || cal29 || freeze29 || telemetry || timeline || timelineIdle {
+    if !moduleRead.isEmpty || !ds2.isEmpty || ProcessInfo.processInfo.environment["RR_BOARD_REQUEST"] == "1" || search || inspection || address || media || freeze || calibration || obd29 || fault29 || cal29 || freeze29 || telemetry || telemetry29 || timeline || timelineIdle {
       let home = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
       try FileManager.default.createDirectory(
         at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -529,8 +555,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: moduleRead.isEmpty && ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !fault29 && !cal29 && !freeze29 && !telemetry && !timeline, vinSearch: search,
-        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, obd29: obd29, fault29: fault29, cal29: cal29, freeze29: freeze29, ds2: ds2, moduleRead: moduleRead, telemetry: telemetry, timeline: timeline, measurement: nil, shared: false)
+        id: 1, code: "D45C2107", survey: false, board: moduleRead.isEmpty && ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !fault29 && !cal29 && !freeze29 && !telemetry && !telemetry29 && !timeline, vinSearch: search,
+        inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, obd29: obd29, fault29: fault29, cal29: cal29, freeze29: freeze29, ds2: ds2, moduleRead: moduleRead, telemetry: telemetry, telemetry29: telemetry29, timeline: timeline, measurement: nil, shared: false)
       if !moduleRead.isEmpty {
         guard let file = ProcessInfo.processInfo.environment["RR_MODULE_REFERENCE"] else { exit(1) }
         let path = URL(fileURLWithPath: file)
@@ -575,9 +601,11 @@ import SwiftUI
       if obd29, session.request?.scanAction != .obd29 { exit(1) }
       if calibration, session.request?.scanAction != .calibration { exit(1) }
       if freeze, session.request?.scanAction != .freeze { exit(1) }
+      if telemetry29, session.request?.scanAction != .telemetry29 { exit(1) }
       if telemetry, session.request?.scanAction != .monitor { exit(1) }
       print(!moduleRead.isEmpty ? "Pending single module read · " + moduleRead : !ds2.isEmpty ? "DS2 · pending " + ds2 + " request without a capture grant"
                    : timelineIdle ? "Dual CAN · local client prompt"
+                   : telemetry29 ? "OBD · pending 29-bit recording without a capture grant"
                    : telemetry ? "OBD · pending telemetry request without a capture grant"
                    : freeze29 ? "OBD · pending 29-bit freeze frame request without a capture grant"
                    : cal29 ? "Emissions · pending 29-bit calibration inventory without a capture grant"

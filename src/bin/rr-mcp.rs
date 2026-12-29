@@ -2,7 +2,7 @@ use rmcp::{
     ServerHandler, ServiceExt, handler::server::wrapper::Parameters, schemars, tool, tool_handler,
     tool_router,
 };
-use rrdiagnostics::bridge::{AppClient, SessionView};
+use rrdiagnostics::bridge::{AppClient, Mode01Evidence, SessionView};
 use rrdiagnostics::*;
 use serde_json::json;
 use std::{collections::BTreeSet, io::Read, sync::Arc};
@@ -153,7 +153,7 @@ impl Inventory {
 struct Diagnostics {
     capture: Option<Arc<Analysis>>,
     raw: bool,
-    obd29: bool,
+    mode01: Option<Mode01Evidence>,
     fault29: Option<serde_json::Value>,
     sdd: Option<Arc<Sdd>>,
     configuration: Option<Arc<ConfigurationReport>>,
@@ -218,7 +218,7 @@ impl Diagnostics {
             None => SessionView {
                 capture: self.capture.clone(),
                 raw: self.raw,
-                obd29: self.obd29,
+                mode01: self.mode01,
                 fault29: self.fault29.clone(),
                 status: json!({"state":"disabled"}),
             },
@@ -282,7 +282,7 @@ impl Diagnostics {
     fn report(
         &self,
         a: &Analysis,
-        obd29: bool,
+        mode01: Option<Mode01Evidence>,
         fault29: Option<&serde_json::Value>,
     ) -> serde_json::Value {
         let mut result = summary(a);
@@ -292,7 +292,7 @@ impl Diagnostics {
         if let Some(report) = fault29 {
             result["fault29"] = report.clone();
         }
-        if obd29 {
+        if let Some(read) = mode01 {
             let sources: std::collections::BTreeMap<_, _> = a
                 .packets
                 .iter()
@@ -322,11 +322,32 @@ impl Diagnostics {
                     _ => {}
                 }
             }
-            result["obd29"] = json!({
-                "sources": sources, "support_masks":ranges, "compliance":compliance,
+            let mut evidence = json!({
+                "sources": sources, "support_masks":ranges,
                 "samples": a.samples,
-                "limits": "Mode 01 only. Sources are reply addresses, not confirmed ECU identities. Sequential samples. MAP and MAF use default scales. No fault read or physical validation."
+                "limits": "Mode 01 only. A reply address cannot establish ECU identity. Sequential samples. MAP and MAF use default scales. No fault read or physical validation."
             });
+            match read {
+                Mode01Evidence::Snapshot => {
+                    evidence["compliance"] = json!(compliance);
+                    result["obd29"] = evidence;
+                }
+                Mode01Evidence::Recording => {
+                    use std::collections::BTreeMap;
+                    let mut series = BTreeMap::new();
+                    for sample in &a.samples {
+                        series
+                            .entry(&sample.source)
+                            .or_insert_with(BTreeMap::new)
+                            .entry(&sample.signal)
+                            .or_insert_with(Vec::new)
+                            .push([sample.time, sample.value]);
+                    }
+                    evidence["series"] = json!(series);
+                    evidence["point_fields"] = json!(["time_seconds", "value"]);
+                    result["telemetry29"] = evidence;
+                }
+            }
         }
         if a.vin_search.is_some() {
             return result;
@@ -873,7 +894,7 @@ impl Diagnostics {
         )
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a single module part inventory (parts) or fault and snapshot read (archive) for a saved 2007–12 scan with that module’s VIN on the Mac, a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 on 11-bit CAN (freeze) or 29-bit CAN (freeze29), a Mode 09 calibration ID and CVN read on 11-bit CAN (calibration) or 29-bit CAN (cal29), a 29-bit Mode 01 emissions read with per-source support masks through 40, rechecks, pressure, voltage and compliance where advertised (obd29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh 11-bit Mode 01 OBD recording (telemetry), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, within 60 seconds of a stable collect_usb result with reference_layout_only, board rechecks USB metadata once and asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release clears access and pending USB evidence. Only local approval permits board commands.",
+        description = "With --app, ask the operator for the current snapshot (current), a VIN-only search before profile selection (identify), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a single module part inventory (parts) or fault and snapshot read (archive) for a saved 2007–12 scan with that module’s VIN on the Mac, a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 on 11-bit CAN (freeze) or 29-bit CAN (freeze29), a Mode 09 calibration ID and CVN read on 11-bit CAN (calibration) or 29-bit CAN (cal29), a 29-bit Mode 01 emissions read with per-source support masks through 40, rechecks, pressure, voltage and compliance where advertised (obd29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh Mode 01 OBD recording on 11-bit CAN (telemetry) or 29-bit CAN (telemetry29), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. Telemetry polls supported signals up to 36 times without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, within 60 seconds of a stable collect_usb result with reference_layout_only, board rechecks USB metadata once and asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release clears access and pending USB evidence. Only local approval permits board commands.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
@@ -956,13 +977,13 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, shared_network_faults for exact U codes reported by multiple CAN responders, stored OBD conditions in obd_frames, Mode 09 emissions software observations for 11-bit and 29-bit replies in calibrations, 29-bit emissions observations in obd29, per-source emissions fault counts in fault29 (null means unavailable), sequential 11-bit Mode 01 samples in obd_telemetry, signal statistics, missing evidence and next checks. No full-car health verdict.",
+        description = "Summarize the operator-selected capture. Includes candidate responders, module part numbers, faults, shared_network_faults for exact U codes reported by multiple CAN responders, stored OBD conditions in obd_frames, Mode 09 emissions software observations for 11-bit and 29-bit replies in calibrations, 29-bit emissions observations in obd29, per-source emissions fault counts in fault29 (null means unavailable), sequential Mode 01 recordings in obd_telemetry (11-bit) or telemetry29 (29-bit, including series by source and signal), signal statistics, missing evidence and next checks. No full-car health verdict.",
         annotations(read_only_hint = true)
     )]
     fn diagnose_session(&self, Parameters(_): Parameters<NoArguments>) -> String {
         let view = self.snapshot();
         view.capture.as_ref().map(|a|{
-            let mut result=self.report(a,view.obd29,view.fault29.as_ref());
+            let mut result=self.report(a,view.mode01,view.fault29.as_ref());
             result["app_session"]=view.status;
             result["raw_can"]=json!(view.raw);
             result.to_string()
@@ -986,14 +1007,14 @@ impl Diagnostics {
     }
 
     #[tool(
-        description = "Analyze inline response candump including OBD Mode 02, annotated Mode 09 calibration reads, annotated 29-bit Mode 01 reads, KWP, DS2, I-bus, paired pin 8 CSV or version 1 serial JSONL up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
+        description = "Analyze inline response candump including OBD Mode 02, annotated Mode 09 calibration reads, annotated 29-bit Mode 01 reads and recordings, KWP, DS2, I-bus, paired pin 8 CSV or version 1 serial JSONL up to 256 KiB. Example (0.05) can0 7E8#04410C0C80. Input may be synthetic.",
         annotations(read_only_hint = true)
     )]
     fn analyze_capture(&self, Parameters(p): Parameters<Log>) -> Result<String, String> {
-        let obd29 = p.log.len() <= 16_384 && emissions_log(p.log.clone());
+        let mode01 = Mode01Evidence::from_log(&p.log);
         let fault29 = fault29_report(&p.log);
         Ok(self
-            .report(&short_log(p.log)?, obd29, fault29.as_ref())
+            .report(&short_log(p.log)?, mode01, fault29.as_ref())
             .to_string())
     }
 
@@ -1236,7 +1257,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let raw = args.first().is_some_and(|x| x == "--raw");
     let app = (args.len() == 1 && args[0] == "--app").then(|| Arc::new(AppClient::default()));
-    let mut obd29 = false;
+    let mut mode01 = None;
     let mut fault29 = None;
     let capture = match args.as_slice() {
         [_] if app.is_some() => None,
@@ -1254,8 +1275,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if !raw {
                 fault29 = fault29_report(&log);
+                mode01 = Mode01Evidence::from_log(&log);
             }
-            obd29 = !raw && log.len() <= 16_384 && emissions_log(log.clone());
             Some(Arc::new(inspect_log(log, raw)))
         }
         _ => {
@@ -1268,7 +1289,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Diagnostics {
         capture,
         raw,
-        obd29,
+        mode01,
         fault29,
         sdd,
         configuration,

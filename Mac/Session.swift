@@ -10,8 +10,22 @@ enum CanRoute: String, CaseIterable {
   var wiring: String { medium ? "125 kbit/s · pins 3 and 11" : "500 kbit/s · pins 6 and 14" }
 }
 
+enum MonitorMode: String, CaseIterable {
+  case obd11 = "OBD 11-bit"
+  case obd29 = "OBD 29-bit"
+  case sdd = "SDD"
+
+  var action: AdapterAction? {
+    switch self {
+    case .obd11: return .monitor
+    case .obd29: return .telemetry29
+    case .sdd: return nil
+    }
+  }
+}
+
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, obd29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, parking, heater, body
+  case bench, board, pin8, listen, timeline, identify, uds, survey, address, inspection, media, obd, obd29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -36,7 +50,8 @@ enum AdapterAction: String, CaseIterable {
     case .scan: return "Scan OBD responses"
     case .freeze: return "Read OBD freeze frame"
     case .calibration: return "Read OBD calibration IDs"
-    case .monitor: return "Record OBD telemetry"
+    case .monitor: return "Record 11-bit OBD telemetry"
+    case .telemetry29: return "Record 29-bit OBD telemetry"
     }
   }
   var scansModules: Bool { self == .survey || self == .address || self == .inspection || self == .media }
@@ -52,8 +67,9 @@ enum AdapterAction: String, CaseIterable {
       ? "Media scan requires a 2010–12 L322. Earlier gateway addresses are unverified."
       : "Two-bus scan available for 2007–12 only."
   }
-  var usesExtendedObd: Bool { self == .obd29 || self == .fault29 || self == .cal29 || self == .freeze29 }
-  var readsObd: Bool { self == .freeze || self == .calibration || usesExtendedObd }
+  var recordsObd: Bool { self == .monitor || self == .telemetry29 }
+  var usesExtendedObd: Bool { self == .telemetry29 || self == .obd29 || self == .fault29 || self == .cal29 || self == .freeze29 }
+  var readsObd: Bool { self == .freeze || self == .calibration || (usesExtendedObd && !recordsObd) }
   var usesSurveyControl: Bool { self == .identify || readsObd || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
   var usesDS2: Bool { self == .parking || self == .heater || self == .body }
@@ -68,7 +84,7 @@ enum AdapterAction: String, CaseIterable {
   }
   var replacesSession: Bool { usesCAN || usesDS2 }
   var usesCAN: Bool {
-    selectable || usesSurveyControl || self == .obd || self == .scan || self == .monitor
+    selectable || usesSurveyControl || self == .obd || self == .scan || recordsObd
   }
   func operation(_ route: CanRoute) -> String {
     if self == .listen && route == .hs11 { return "listen" }
@@ -117,6 +133,9 @@ enum AdapterAction: String, CaseIterable {
     case .uds:
       return
         "Read VIN (22 F1 90) at fixed JLR addresses. Request faults (19 02 AF) only after an L322 VIN matches the address width. Includes ISO-TP flow control."
+    case .telemetry29:
+      return
+        "Send Mode 01 to 18DB33F1. Check support masks 00, 20 and 40 as advertised. Poll supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 23, 42 and 59 in complete rounds, up to 36 data requests. Recheck masks in reverse. Up to eight 18DAF1xx responders, 1.3 s response windows, 60 s polling budget. Setup and cleanup add time. No VIN query or writes."
     case .monitor:
       return
         "Check 01 00, then poll advertised 01 PIDs 0C, 05, 0D, 04, 0B, 0F and 10 on 7DF. Up to 36 reads. Flow control on 7E0 and 7E1 for 7E8 and 7E9."
@@ -206,7 +225,7 @@ enum AdapterAction: String, CaseIterable {
 }
 
 extension RelayRequest {
-  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || address || calibration || obd29 || fault29 || cal29 || freeze29 || !ds2.isEmpty }
+  var usesSharedTransport: Bool { !moduleRead.isEmpty || telemetry || telemetry29 || address || calibration || obd29 || fault29 || cal29 || freeze29 || !ds2.isEmpty }
   var scanAction: AdapterAction? {
     if !ds2.isEmpty {
       guard let action = AdapterAction(rawValue: ds2), action.usesDS2 else { return nil }
@@ -224,6 +243,7 @@ extension RelayRequest {
     if freeze29 { return .freeze29 }
     if cal29 { return .cal29 }
     if telemetry { return .monitor }
+    if telemetry29 { return .telemetry29 }
     return nil
   }
 }
@@ -476,7 +496,15 @@ struct TimelineShare: Identifiable {
   private var sendTimeline: ((AppRelay, UInt64) -> Bool)?
   @Published var activeMonitor: MonitorControl?
   @Published var activeMeasurement: MeasurementReview?
-  @Published var useSddMonitor = false
+  @Published var monitorMode = MonitorMode.obd11
+  var useSddMonitor: Bool {
+    get { monitorMode == .sdd }
+    set { monitorMode = newValue ? .sdd : .obd11 }
+  }
+  var obdRecordingReview: AdapterReview? {
+    guard !busy, !adapterActive, unsavedLog == nil, let action = monitorMode.action else { return nil }
+    return adapterReview(action, route: action.usesExtendedObd ? .hs29 : .hs11)
+  }
   @Published var monitorKeys = [UInt32]()
   var monitorKey: UInt32? {
     get { monitorKeys.first }
@@ -580,6 +608,13 @@ struct TimelineShare: Identifiable {
   @Published private(set) var requestedCapture: UUID?
   @Published private(set) var sharedBoardSummary: String?
   private var originalLog: String?
+  var unverifiedTelemetry29: Bool {
+    capture?.scanOutcome?.operation == "telemetry29" && !completeTelemetry29
+  }
+  var completeTelemetry29: Bool {
+    guard !raw, let originalLog, originalLog.utf8.count <= 16_384 else { return false }
+    return telemetry29Log(log: originalLog)
+  }
   private(set) var fault29Coverage: String?
   static let fault29Incomplete = "Incomplete or invalid response sequence. Check the original log."
   static let fault29Scope = "29-bit OBD emissions · Vehicle and ECU identities unverified"
@@ -924,7 +959,7 @@ struct TimelineShare: Identifiable {
     let serial = action != .bench && transportSerial
     let header = action == .timeline
       ? String(timelineSeconds) + " seconds · "
-      : action.readsObd || action.usesDS2 ? title + " · "
+      : action.readsObd || action.recordsObd || action.usesDS2 ? title + " · "
       : action.scansModules ? profile.engine + " · " : ""
     let warning = header + action.warning(route, serial: serial, year: profile.year)
       + (serialReview(action).map { "\n\n" + $0 } ?? "")
@@ -945,6 +980,9 @@ struct TimelineShare: Identifiable {
     },
     runTelemetry: @escaping @Sendable (Bool, MonitorControl) -> VehicleCapture = { serial, control in
       monitorCapture(serial: serial, confirmed: true, control: control)
+    },
+    runTelemetry29: @escaping @Sendable (Bool, MonitorControl) -> VehicleCapture = { serial, control in
+      telemetry29Capture(serial: serial, confirmed: true, control: control)
     },
     runParking: @escaping DS2Runner = { log, year, engine, serial, control in
       gatewayCapture(log: log, year: year, engine: engine, serial: serial, confirmed: true, control: control)
@@ -1037,13 +1075,13 @@ struct TimelineShare: Identifiable {
     let year = profile.year
     let engine = profile.engine
     let survey = action.usesSurveyControl ? SurveyControl() : nil
-    let recording = action == .monitor ? MonitorControl() : nil
-    let obdMonitor = action == .monitor && measurement == nil
+    let recording = action.recordsObd ? MonitorControl() : nil
+    let obdMonitor = action.recordsObd && measurement == nil
     let initialRevision = captureRevision
     activeMeasurement = measurement
     activeMonitor = recording
     if recording != nil {
-      if obdMonitor { useSddMonitor = false }
+      if obdMonitor { monitorMode = action.usesExtendedObd ? .obd29 : .obd11 }
       pendingReadings = []
       focusMeasurement = nil
       page = .signals
@@ -1089,8 +1127,8 @@ struct TimelineShare: Identifiable {
             let result = runMeasurement(measurement, recording)
             return ((header + [result.note]).joined(separator: "\n"), result.log)
           }
-          let result = runTelemetry(serial, recording)
-          return responses(result)
+          let read = action == .telemetry29 ? runTelemetry29 : runTelemetry
+          return responses(read(serial, recording))
         }
         if let survey {
           if action == .freeze { return responses(runFreeze(serial, survey)) }
@@ -1235,6 +1273,8 @@ struct TimelineShare: Identifiable {
             } else if action == .calibration {
               valid = serial == transportSerial && !result.calibrations.isEmpty
                 && calibrationLog(log: savedLog)
+            } else if action == .telemetry29 {
+              valid = serial == transportSerial && telemetry29Log(log: savedLog)
             } else if obdMonitor {
               valid = serial == transportSerial && telemetryLog(log: savedLog)
             } else {
@@ -1275,6 +1315,8 @@ struct TimelineShare: Identifiable {
     if let request, requestedCapture != nil || request.timeline { decline(request.id) }
     clearSearchVIN()
     originalLog = log ?? sourceText
+    if !rawMode, result.scanOutcome?.operation == "telemetry29" { monitorMode = .obd29 }
+    if !rawMode, result.scanOutcome?.operation == "monitor" { monitorMode = .obd11 }
     fault29Coverage = nil
     if !rawMode, result.scanOutcome?.operation == "fault29" {
       let text = originalLog.flatMap { $0.utf8.count <= 131_072 ? fault29Summary(log: $0) : nil }

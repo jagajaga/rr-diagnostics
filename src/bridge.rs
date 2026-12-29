@@ -143,6 +143,7 @@ pub struct RelayRequest {
     pub ds2: String,
     pub module_read: String,
     pub telemetry: bool,
+    pub telemetry29: bool,
     pub timeline: bool,
     pub measurement: Option<RelayMeasurement>,
     pub shared: bool,
@@ -193,7 +194,7 @@ impl Peer {
             let measurement = match self.header[0] {
                 _ if ds2.is_some() || module.is_some() => None,
                 b'C' | b'S' | BOARD_REQUEST | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E'
-                | b'J' | b'L' | b'Z' | b'P' | b'T' => None,
+                | b'J' | b'L' | b'Z' | b'P' | b'X' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -225,6 +226,7 @@ impl Peer {
                 ds2: ds2.unwrap_or_default().into(),
                 module_read: module.unwrap_or_default().into(),
                 telemetry: self.header[0] == b'P',
+                telemetry29: self.header[0] == b'X',
                 timeline: self.header[0] == b'T',
                 shared: false,
             });
@@ -476,6 +478,14 @@ impl AppRelay {
         {
             return false;
         }
+        if request.telemetry29
+            && (!matches!(flags, 0 | 2)
+                || !(1..=OBD29_LIMIT).contains(&bytes.len())
+                || !std::str::from_utf8(&bytes)
+                    .is_ok_and(|log| crate::telemetry29_log(log.to_owned())))
+        {
+            return false;
+        }
         if request.freeze29
             && (!matches!(flags, 0 | 2)
                 || !(1..=FREEZE_LIMIT).contains(&bytes.len())
@@ -587,7 +597,7 @@ impl AppRelay {
 #[cfg(feature = "mcp")]
 mod client;
 #[cfg(feature = "mcp")]
-pub use client::{AppClient, SessionView};
+pub use client::{AppClient, Mode01Evidence, SessionView};
 
 #[cfg(test)]
 mod tests {
@@ -662,6 +672,16 @@ mod tests {
     }
 
     #[test]
+    fn telemetry29_grant_requires_approval_and_complete_rechecked_read() {
+        check_emission_grant(
+            "telemetry29",
+            b"X1234",
+            include_str!("../tests/fixtures/telemetry29.log"),
+            OBD29_LIMIT,
+        );
+    }
+
+    #[test]
     fn obd29_grant_requires_approval_and_complete_rechecked_read() {
         check_emission_grant(
             "obd29",
@@ -725,6 +745,7 @@ mod tests {
             let req = relay.poll().unwrap();
             assert!(
                 req.obd29 == (name == "obd29")
+                    && req.telemetry29 == (name == "telemetry29")
                     && req.fault29 == (name == "fault29")
                     && req.freeze29 == (name == "freeze29")
                     && req.cal29 == (name == "cal29")
@@ -746,6 +767,15 @@ mod tests {
             assert!(!relay.share(stale, true, false, synthetic, log.into()));
             assert!(!relay.share(req.id, false, false, synthetic, log.into()));
             assert!(!relay.share(req.id, true, true, synthetic, log.into()));
+            if name != "telemetry29" {
+                assert!(!relay.share(
+                    req.id,
+                    true,
+                    false,
+                    synthetic,
+                    include_str!("../tests/fixtures/telemetry29.log").into()
+                ));
+            }
             let cross_grant = if name == "obd29" {
                 include_str!("../tests/fixtures/fault29.log")
             } else {
@@ -1035,6 +1065,7 @@ mod tests {
         let (mut socket, req) = open();
         assert!(
             req.telemetry
+                && !req.telemetry29
                 && !req.shared
                 && !req.freeze
                 && !req.calibration
@@ -1054,6 +1085,7 @@ mod tests {
         assert!(!relay.share(req.id, false, false, false, log.into()));
         assert!(!relay.share(req.id, true, true, false, log.into()));
         for invalid in [
+            include_str!("../tests/fixtures/telemetry29.log").to_owned(),
             include_str!("../tests/fixtures/obd-freeze.log").to_owned(),
             include_str!("../tests/fixtures/measurement.log").to_owned(),
             log.replace("monitor", "scan"),
@@ -1508,7 +1540,7 @@ mod tests {
             socket.write_all(header).unwrap();
             socket
         };
-        let _invalid = open(b"X1234");
+        let _invalid = open(b"?1234");
         assert!(relay.poll().is_none());
         let mut c = open(b"C123");
         assert!(relay.poll().is_none());

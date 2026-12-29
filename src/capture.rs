@@ -150,6 +150,33 @@ fn current_pid(data: &[u8]) -> Option<(&'static str, f64)> {
     }
 }
 
+// The extended reads omit optional scaling PIDs 4F and 50. Use the same
+// label for streaming values and for the final annotated recording.
+fn scaled_pid(data: &[u8], extended: bool) -> Option<(&'static str, f64)> {
+    let (signal, value) = current_pid(data)?;
+    let label = match (extended, data.first()) {
+        (true, Some(11)) => "MAP kPa (default scale)",
+        (true, Some(16)) => "MAF g/s (default scale)",
+        _ => signal,
+    };
+    Some((label, value))
+}
+
+// Only for a completed window after the live guard checked all frames.
+pub(crate) fn telemetry29_sample(line: &str) -> Option<Reading> {
+    let (time, source, frame) = parse(line)?;
+    let [len, 0x41, ..] = frame.as_slice() else {
+        return None;
+    };
+    let (signal, value) = scaled_pid(frame.get(2..=usize::from(*len))?, true)?;
+    Some(Reading {
+        time,
+        source,
+        signal: signal.into(),
+        value,
+    })
+}
+
 fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<String> {
     let records = match data {
         [0x43 | 0x47 | 0x4a, n, r @ ..] if r.len() == 2 * usize::from(*n) => Some((r, 2)),
@@ -219,21 +246,11 @@ fn decode(data: &[u8], source: &str, time: f64, out: &mut Analysis) -> Option<St
             Some(format!("OBD compliance · {name} ({category:02X})"))
         }
         [0x41, data @ ..] => {
-            let (signal, value) = current_pid(data)?;
-            // This read does not request the optional scaling PIDs 4F and 50.
-            let signal = if out
+            let extended = out
                 .scan_outcome
                 .as_ref()
-                .is_some_and(|s| s.operation == "obd29")
-            {
-                match data.first() {
-                    Some(11) => "MAP kPa (default scale)",
-                    Some(16) => "MAF g/s (default scale)",
-                    _ => signal,
-                }
-            } else {
-                signal
-            };
+                .is_some_and(|s| matches!(s.operation.as_str(), "obd29" | "telemetry29"));
+            let (signal, value) = scaled_pid(data, extended)?;
             out.samples.push(Reading {
                 time,
                 source: source.into(),
@@ -517,6 +534,7 @@ impl ScanOutcome {
                 | "uds"
                 | "obd"
                 | "obd29"
+                | "telemetry29"
                 | "fault29"
                 | "freeze29"
                 | "cal29"
@@ -538,7 +556,10 @@ impl ScanOutcome {
                     || self.unanswered_windows > 8))
             || ((survey
                 || uds
-                || matches!(self.operation.as_str(), "fault29" | "cal29" | "freeze29"))
+                || matches!(
+                    self.operation.as_str(),
+                    "fault29" | "cal29" | "freeze29" | "telemetry29"
+                ))
                 && (self.missing_primary != 0 || self.missing_secondary != 0))
         {
             return false;

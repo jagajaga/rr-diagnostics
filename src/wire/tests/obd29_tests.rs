@@ -1,5 +1,6 @@
 //! Synthetic raw 29-bit emissions ECU responses. No physical target implied.
 use super::*;
+use std::sync::Arc;
 
 #[derive(Default)]
 struct Peer {
@@ -7,6 +8,7 @@ struct Peer {
     case: &'static str,
     sent: Vec<u8>,
     stop: Option<(std::sync::Arc<SurveyControl>, u16, usize)>,
+    stop_recording: Option<(Arc<MonitorControl>, u16, usize)>,
 }
 
 impl Peer {
@@ -17,11 +19,42 @@ impl Peer {
             let mut pci = [0xaa; 8];
             pci[..bytes.len()].copy_from_slice(bytes);
             let mut b = Fake::incoming(CAN, 0x18daf100 + source, &pci);
-            let ticks = 1_400_000 * n as u32 + frames.len() as u32;
+            let ticks = if self.case == "recording overdue" && n == 3 {
+                61_400_000
+            } else {
+                1_400_000 * n as u32 + frames.len() as u32
+            };
             b[20..24].copy_from_slice(&ticks.to_le_bytes());
             frames.push(b);
         };
         match self.case {
+            "recording" | "recording overdue" => {
+                match pid {
+                    0 => append(0x10, &[6, 0x41, 0, 0, 0x30, 0, 0]),
+                    11 => append(0x10, &[3, 0x41, 11, 150 + (n as u8 - 2) / 2]),
+                    12 => {
+                        let rpm = 1800 + 10 * ((n as u16 - 3) / 2);
+                        let [a, b] = (rpm * 4).to_be_bytes();
+                        append(0x10, &[4, 0x41, 12, a, b]);
+                    }
+                    _ => panic!("PID not advertised"),
+                }
+                return frames;
+            }
+            "recording limit" => {
+                // All eight sources advertise just RPM from our numeric list.
+                // Each continuation range still contains a supported PID.
+                for src in 0x10..=0x17 {
+                    match pid {
+                        0 => append(src, &[6, 0x41, 0, 0, 0x10, 0, 1]),
+                        0x20 => append(src, &[6, 0x41, pid, 0x80, 0, 0, 1]),
+                        0x40 => append(src, &[6, 0x41, pid, 0, 0, 0, 1]),
+                        12 => append(src, &[4, 0x41, 12, 0x1c, 0x20]),
+                        _ => panic!("unexpected recording PID {pid:02X}"),
+                    }
+                }
+                return frames;
+            }
             "higher range" if pid == 0x20 => {
                 // Advertise a PID outside the read list and no range 40.
                 append(0x10, &[6, 0x41, 0x20, 0x40, 0, 0, 0]);
@@ -90,6 +123,14 @@ impl Peer {
                 let first = &mut frames[0];
                 match (case, n) {
                     ("ranges zero 20", 2) | ("ranges zero 40", 3) => first[35..39].fill(0),
+                    ("ranges recording missing RPM", 27) => {
+                        assert_eq!(pid, 12);
+                        frames.pop();
+                    }
+                    ("ranges recording wrong absolute", 33) => first[31] = 0x10,
+                    ("ranges recording changed 40", 34)
+                    | ("ranges recording changed 20", 35)
+                    | ("ranges recording changed 00", 36) => first[35] ^= 1,
                     ("ranges missing 20", 2) => {
                         frames.pop();
                     }
@@ -219,6 +260,12 @@ impl Pipe for Peer {
         let node = word(b, 4);
         let op = word(b, 8);
         if let Some((control, operation, sent)) = &self.stop
+            && op == *operation
+            && self.sent.len() == *sent
+        {
+            control.stop();
+        }
+        if let Some((control, operation, sent)) = &self.stop_recording
             && op == *operation
             && self.sent.len() == *sent
         {
@@ -612,13 +659,21 @@ fn consent_and_cleanup() {
 #[test]
 #[ignore = "Runs eight real-time response windows on a virtual serial port"]
 fn serial_stream() {
+    let (note, log, sent) = serial_exchange("", Mode::Obd29(Default::default()));
+    check(&note, log, &sent);
+}
+
+fn serial_exchange(case: &'static str, mode: Mode) -> (String, String, Vec<u8>) {
     use serialport::{SerialPort, TTYPort};
     use std::io::{Read, Write};
     let (mut tty, host) = TTYPort::pair().unwrap();
     tty.set_timeout(Duration::from_secs(4)).unwrap();
     let other = std::thread::spawn(move || {
-        let mut peer = Peer::default();
-        for _ in 0..40 {
+        let mut peer = Peer {
+            case,
+            ..Default::default()
+        };
+        for _ in 0..100 {
             let mut h = [0; 4];
             tty.read_exact(&mut h).unwrap();
             let n = word(&h, 0);
@@ -638,9 +693,9 @@ fn serial_stream() {
         assert!(peer.fake.ops.ends_with(&[14, 7, 5]));
         (tty, peer.sent)
     });
-    let (note, log) = crate::mongoose::serial_survey_test(host, Mode::Obd29(Default::default()));
+    let (note, log) = crate::mongoose::serial_survey_test(host, mode);
     let (_tty, sent) = other.join().unwrap();
-    check(&note, log, &sent);
+    (note, log, sent)
 }
 
 const FIXTURE: &str = include_str!("../../../tests/fixtures/obd29.log");
@@ -782,4 +837,269 @@ fn stop_before_during_and_after_emissions() {
         assert!(peer.fake.ops.ends_with(&[14, 7, 5]), "{note}");
         assert!(!emissions_log(annotated(note, log)));
     }
+}
+
+const RECORDING: &str = include_str!("../../../tests/fixtures/telemetry29.log");
+
+fn recorded(note: String, log: String) -> String {
+    crate::annotate_scan(log, note, "telemetry29".into(), 2008)
+}
+
+fn record(case: &'static str) -> (String, String, Vec<u8>, Vec<crate::Reading>) {
+    let c = Arc::new(MonitorControl::new());
+    let mut peer = Peer {
+        case,
+        ..Default::default()
+    };
+    let (note, log) = exchange(&mut peer, Mode::Telemetry29(c.clone()));
+    assert!(peer.fake.ops.ends_with(&[14, 7, 5]), "{case} {note}");
+    let samples = c.drain();
+    assert!(c.drain().is_empty());
+    (note, log, peer.sent, samples)
+}
+
+fn check_recording(note: String, log: String, sent: &[u8], samples: &[crate::Reading]) {
+    assert!(!note.contains("ncomplete"), "{note}");
+    assert_eq!(sent, [vec![0], [11, 12].repeat(18), vec![0]].concat());
+    assert_eq!(recorded(note, log), RECORDING);
+    assert!(crate::telemetry29_log(RECORDING.into()));
+    assert_eq!(samples.len(), 36);
+    for (i, pair) in samples.chunks_exact(2).enumerate() {
+        assert!(pair.iter().all(|s| s.source == "hs0 18DAF110"));
+        assert_eq!(pair[0].signal, "MAP kPa (default scale)");
+        assert_eq!(pair[0].value, 150. + i as f64);
+        assert_eq!(pair[1].signal, "RPM");
+        assert_eq!(pair[1].value, 1800. + 10. * i as f64);
+    }
+}
+
+#[test]
+fn telemetry29_round_trip() {
+    let (note, log, sent, samples) = record("recording");
+    check_recording(note, log, &sent, &samples);
+}
+
+#[test]
+#[ignore = "Runs 38 real-time response windows on a virtual serial port"]
+fn telemetry29_serial_stream() {
+    let c = Arc::new(MonitorControl::new());
+    let (note, log, sent) = serial_exchange("recording", Mode::Telemetry29(c.clone()));
+    check_recording(note, log, &sent, &c.drain());
+}
+
+#[test]
+fn telemetry29_full_rounds_and_source_identity() {
+    let (note, log, sent, samples) = record("ranges mixed");
+    let round = [4, 5, 11, 12, 13, 15, 16, 0x23, 0x42, 0x59];
+    assert_eq!(
+        sent,
+        [vec![0, 0x20, 0x40], round.repeat(3), vec![0x40, 0x20, 0]].concat(),
+        "{note}"
+    );
+    let tagged = recorded(note, log);
+    assert!(crate::telemetry29_log(tagged.clone()));
+    let a = crate::analyze(tagged.clone());
+    assert_eq!(
+        (a.packets.len(), a.samples.len(), samples.len()),
+        (54, 36, 36)
+    );
+    for (r, s) in a.samples.iter().zip(&samples) {
+        assert_eq!(
+            (&r.source, &r.signal, r.time, r.value),
+            (&s.source, &s.signal, s.time, s.value)
+        );
+    }
+    for group in samples.chunks_exact(12) {
+        assert_eq!(group[8].signal, "MAF g/s (default scale)");
+        assert_eq!(group[9].signal, "Fuel rail gauge kPa");
+        assert_eq!(group[9].source, "hs0 18DAF110");
+        assert_eq!(group[10].signal, "Voltage V");
+        assert_eq!(group[11].signal, "Fuel rail absolute kPa");
+        assert_eq!(group[11].source, "hs0 18DAF118");
+    }
+    // Move one pressure reply to another source advertising that range
+    // but not that PID. Keep the order, number of rows and times intact.
+    assert!(!crate::telemetry29_log(tagged.replacen(
+        "18DAF118#044159",
+        "18DAF110#044159",
+        1
+    )));
+    for (pid, replacement) in [
+        ("0641404000", "064140C000"),
+        ("064120A0", "064120B0"),
+        ("06410018", "06410019"),
+    ] {
+        assert!(tagged.contains(pid));
+        assert!(!crate::telemetry29_log(tagged.replacen(
+            pid,
+            replacement,
+            1
+        )));
+    }
+
+    let (note, log, sent, samples) = record("recording limit");
+    assert_eq!(
+        sent,
+        [vec![0, 0x20, 0x40], vec![12; 36], vec![0x40, 0x20, 0]].concat(),
+        "{note}"
+    );
+    let tagged = recorded(note, log);
+    assert_eq!(tagged.lines().count(), 337);
+    assert!(crate::telemetry29_log(tagged.clone()));
+    assert_eq!(samples.len(), 288);
+    for chunk in samples.chunks_exact(8) {
+        for (i, r) in chunk.iter().enumerate() {
+            assert_eq!(r.source, format!("hs0 18DAF11{i}"));
+            assert_eq!(r.signal, "RPM");
+        }
+    }
+    assert!(!crate::telemetry29_log(format!(
+        "{tagged}{}\n",
+        tagged.lines().last().unwrap()
+    )));
+}
+
+#[test]
+fn telemetry29_invalid_window_never_publishes_partial_samples() {
+    for (case, windows, published) in [
+        ("recording overdue", 3, 1),
+        ("support only", 1, 0),
+        ("ranges empty", 3, 0),
+        ("nine", 1, 0),
+        ("stale", 1, 0),
+        ("power", 1, 0),
+        ("wrong source", 2, 0),
+        ("negative", 2, 0),
+        ("backwards", 2, 0),
+        ("intake missing", 7, 40),
+        ("intake wide", 7, 40),
+        ("ranges recording missing RPM", 27, 27),
+        ("ranges recording wrong absolute", 33, 35),
+        ("ranges recording changed 40", 34, 36),
+        ("ranges recording changed 20", 35, 36),
+        ("ranges recording changed 00", 36, 36),
+    ] {
+        let (note, log, sent, samples) = record(case);
+        assert!(note.contains("Incomplete session"), "{case} {note}");
+        assert_eq!(sent.len(), windows, "{case} {note}");
+        assert_eq!(samples.len(), published, "{case} {note}");
+        assert!(!crate::telemetry29_log(recorded(note, log)), "{case}");
+    }
+}
+
+#[test]
+fn telemetry29_replay_requires_its_own_complete_read() {
+    assert!(crate::telemetry29_log(RECORDING.into()));
+    assert!(!crate::telemetry29_log(
+        FIXTURE.replace("obd29", "telemetry29")
+    ));
+    assert!(!emissions_log(RECORDING.replace("telemetry29", "obd29")));
+    assert!(!crate::telemetry_log(
+        RECORDING.replace("telemetry29", "monitor")
+    ));
+    for (from, to) in [
+        ("telemetry29", "obd29"),
+        ("telemetry29", "monitor"),
+        ("\"incomplete\":false", "\"incomplete\":true"),
+        ("\"operator_stop\":false", "\"operator_stop\":true"),
+        ("\"cleanup_uncertain\":false", "\"cleanup_uncertain\":true"),
+        ("\"missing_secondary\":0", "\"missing_secondary\":1"),
+        ("53.200000", "61.400000"),
+        ("2.800000", "1.400000"),
+        ("4.200000", "2.799999"),
+        ("hs0", "ms0"),
+        ("18DAF110#04410C", "18DAF118#04410C"),
+        ("06410000300000", "06410000100000"),
+        ("03410B96", "04410B96"),
+        ("04410C1C20", "0441211C20"),
+        ("03410B96", "03411C96"),
+        ("04410C1C20", "037F0178AA"),
+        ("\n", "\r\n"),
+    ] {
+        assert!(RECORDING.contains(from), "{from}");
+        assert!(
+            !crate::telemetry29_log(RECORDING.replacen(from, to, 1)),
+            "{from} -> {to}"
+        );
+    }
+    let rows = RECORDING.split_inclusive('\n').collect::<Vec<_>>();
+    for i in 0..rows.len() {
+        let mut bad = rows.clone();
+        bad.remove(i);
+        assert!(!crate::telemetry29_log(bad.concat()), "missing {i}");
+        let mut bad = rows.clone();
+        bad.insert(i, rows[i]);
+        assert!(!crate::telemetry29_log(bad.concat()), "duplicate {i}");
+    }
+    let mut short = rows;
+    short.drain(2..4);
+    assert!(
+        !crate::telemetry29_log(short.concat()),
+        "one fewer complete round"
+    );
+    assert!(!crate::telemetry29_log(RECORDING.trim_end().into()));
+}
+
+#[test]
+fn telemetry29_consent_stop_and_cleanup() {
+    for serial in [false, true] {
+        let c = Arc::new(MonitorControl::new());
+        let denied = crate::mongoose::telemetry29_capture(serial, false, c.clone());
+        assert!(denied.log.is_empty() && denied.note.contains("confirmation"));
+        assert!(c.begin());
+        let reused = crate::mongoose::telemetry29_capture(serial, true, c);
+        assert!(reused.log.is_empty() && !reused.note.is_empty());
+    }
+    let c = Arc::new(MonitorControl::new());
+    c.stop();
+    let mut peer = Peer::default();
+    let (note, log) = exchange(&mut peer, Mode::Telemetry29(c));
+    assert!(note.contains("Stopped by operator") && log.is_empty() && peer.fake.ops.is_empty());
+    for (op, prior, expected) in [
+        (13, 0, 0),
+        (8, 0, 1),
+        (12, 15, 15),
+        (8, 36, 37),
+        (8, 37, 38),
+        (14, 38, 38),
+        (7, 38, 38),
+        (5, 38, 38),
+    ] {
+        let c = Arc::new(MonitorControl::new());
+        let mut peer = Peer {
+            case: "recording",
+            stop_recording: Some((c.clone(), op, prior)),
+            ..Default::default()
+        };
+        let (note, log) = exchange(&mut peer, Mode::Telemetry29(c));
+        assert!(
+            note.contains("Stopped by operator") && note.contains("Incomplete session"),
+            "{op} {prior} {note}"
+        );
+        assert_eq!(peer.sent.len(), expected, "{op} {prior} {note}");
+        assert!(peer.fake.ops.ends_with(&[14, 7, 5]), "{note}");
+        assert!(!crate::telemetry29_log(recorded(note, log)));
+    }
+    for op in [14, 7, 5] {
+        let mut peer = Peer {
+            case: "recording",
+            ..Default::default()
+        };
+        peer.fake.fail_at = op;
+        let (note, log) = exchange(&mut peer, Mode::Telemetry29(Default::default()));
+        assert!(note.contains("Cleanup incomplete"), "{note}");
+        assert!(peer.fake.ops.ends_with(&[14, 7, 5]));
+        assert!(!crate::telemetry29_log(recorded(note, log)));
+    }
+}
+
+#[test]
+fn telemetry29_elapsed_budget_prevents_another_request() {
+    let c = MonitorControl::new();
+    let mut peer = Peer::default();
+    let err = link(&mut peer)
+        .read_obd29(obd29::Job::Stream(&c, Instant::now()))
+        .unwrap_err();
+    assert!(err.contains("time limit"));
+    assert!(peer.fake.ops.is_empty() && c.drain().is_empty());
 }

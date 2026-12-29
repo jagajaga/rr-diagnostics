@@ -45,6 +45,7 @@ impl Pipe for StartupPeer {
 enum Operation {
     Survey,
     Monitor,
+    Telemetry29,
     Obd29,
     Cal29,
     Freeze29,
@@ -56,6 +57,7 @@ fn interrupt(op: Operation, echo: bool, cold: bool, stop_at: usize, fail_close: 
     let monitor = Arc::new(MonitorControl::new());
     let mode = match op {
         Operation::Survey => Mode::Survey(2008, "3.6 TDV8".into(), survey.clone()),
+        Operation::Telemetry29 => Mode::Telemetry29(monitor.clone()),
         Operation::Monitor => Mode::Monitor(monitor.clone()),
         Operation::Obd29 => Mode::Obd29(survey.clone()),
         Operation::Cal29 => Mode::Cal29(survey.clone()),
@@ -71,7 +73,7 @@ fn interrupt(op: Operation, echo: bool, cold: bool, stop_at: usize, fail_close: 
         cold,
         stop_at,
         cancel: Some(Box::new(move || match op {
-            Operation::Monitor => monitor.stop(),
+            Operation::Monitor | Operation::Telemetry29 => monitor.stop(),
             _ => survey.stop(),
         })),
     };
@@ -110,6 +112,7 @@ fn cold_stop_at_every_startup_reply() {
     for op in [
         Operation::Survey,
         Operation::Monitor,
+        Operation::Telemetry29,
         Operation::Obd29,
         Operation::Cal29,
         Operation::Freeze29,
@@ -126,6 +129,7 @@ fn serial_stop_without_echo_on_cold_and_running_boards() {
     for cold in [true, false] {
         let count = if cold { 6 } else { 4 };
         for stop_at in 0..=count {
+            interrupt(Operation::Telemetry29, false, cold, stop_at, false);
             interrupt(Operation::Monitor, false, cold, stop_at, false);
         }
     }

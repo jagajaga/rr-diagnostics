@@ -2,24 +2,39 @@
 //! The query is functional. Never infer a module from the response address,
 //! transmit a physical request or attempt another protocol on silence.
 use super::{Bus, CAN, Link, Pipe, SurveyControl, Transmission, long, monitor::supports, word};
+use super::{MonitorControl, monitor::MAX_READS};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::time::{Duration, Instant};
 
 const PIDS: [u8; 12] = [
     0x04, 0x05, 0x0b, 0x0c, 0x0d, 0x0f, 0x10, 0x1c, 0x21, 0x23, 0x42, 0x59,
 ];
 const BASES: [u8; 3] = [0, 0x20, 0x40];
 const MAX_SOURCES: usize = 8;
-const MAX_ROWS: usize = MAX_SOURCES * (PIDS.len() + 2 * BASES.len());
+const RECORDING_BUDGET: Duration = Duration::from_secs(60);
+pub(super) enum Job<'a> {
+    Snapshot(&'a SurveyControl),
+    Stream(&'a MonitorControl, Instant),
+}
 
-// The first PID 00 establishes the sources. Both the driver and strict
-// replay use this same order and skip windows without eligible responders.
-fn after_discovery() -> impl Iterator<Item = u8> {
-    BASES
-        .into_iter()
-        .skip(1)
-        .chain(PIDS)
-        .chain(BASES.into_iter().rev())
+impl<'a> Job<'a> {
+    pub(super) fn stream(control: &'a MonitorControl) -> Self {
+        Self::Stream(control, Instant::now() + RECORDING_BUDGET)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Snapshot(c) => c.check(),
+            Self::Stream(c, deadline) => {
+                c.check()?;
+                if Instant::now() >= *deadline {
+                    return Err("29-bit OBD recording time limit reached".into());
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 pub(super) const FUNCTIONAL: u32 = 0x18db33f1;
@@ -32,12 +47,35 @@ pub(super) struct Guard {
     // None between requests, including during channel and device close.
     pid: Option<u8>,
     last_time: Option<u32>,
+    first_time: Option<u32>,
+    stream: bool,
     // A separate immutable support bitmap per range and responder.
     masks: [Sources; BASES.len()],
     seen: Sources,
 }
 
 impl Guard {
+    // Freeze the plan only after all advertised mask ranges are known.
+    // The recorder omits the compliance category and distance counter.
+    fn remaining(&self) -> Result<Vec<u8>, String> {
+        let active = |pid: &u8| self.expected(*pid).next().is_some();
+        let data: Vec<_> = PIDS
+            .into_iter()
+            .filter(active)
+            .filter(|pid| !self.stream || !matches!(pid, 0x1c | 0x21))
+            .collect();
+        let rounds = if self.stream {
+            MAX_READS
+                .checked_div(data.len())
+                .ok_or("No supported 29-bit telemetry PIDs")?
+        } else {
+            1
+        };
+        let mut plan = data.repeat(rounds);
+        plan.extend(BASES.into_iter().rev().filter(active));
+        Ok(plan)
+    }
+
     fn eligible(&self, source: u8, pid: u8) -> bool {
         if pid == 0 {
             return self.masks[0].is_empty() || self.masks[0].contains_key(&source);
@@ -93,6 +131,10 @@ impl Guard {
             .is_some_and(|last| time < last || (time == last && self.seen.is_empty()))
         {
             return Err("Repeated or reversed 29-bit OBD adapter time".into());
+        }
+        let first = *self.first_time.get_or_insert(time);
+        if self.stream && Duration::from_micros((time - first).into()) >= RECORDING_BUDGET {
+            return Err("29-bit telemetry adapter time exceeded the recording limit".into());
         }
         self.last_time = Some(time);
         if let [3, 0x7f, 1, code, ..] = frame {
@@ -160,13 +202,14 @@ impl Guard {
 }
 
 impl<T: Pipe> Link<'_, T> {
-    fn obd29_window(&mut self, pid: u8, control: &SurveyControl) -> Result<(), String> {
+    fn obd29_window(&mut self, pid: u8, control: &Job<'_>) -> Result<(), String> {
         control.check()?;
         self.power()?;
         control.check()?;
-        control
-            .step
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        let start = self.log.len();
+        if let Job::Snapshot(c) = control {
+            c.step.fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         // Raw CAN transmit layout as in jlr::tx. Exactly one single frame.
         let mut data = 0x100u32.to_le_bytes().to_vec();
         data.extend(1000u32.to_le_bytes());
@@ -190,13 +233,29 @@ impl<T: Pipe> Link<'_, T> {
                 .unwrap();
             }
         }
+        let count = guard.seen.len();
         guard.finish(pid)?;
-        control.check()
+        control.check()?;
+        if let Job::Stream(c, _) = control
+            && !BASES.contains(&pid)
+        {
+            let samples = self.log[start..]
+                .lines()
+                .map(crate::capture::telemetry29_sample)
+                .collect::<Option<Vec<_>>>()
+                .filter(|v| v.len() == count)
+                .ok_or("Incomplete 29-bit telemetry sample window")?;
+            c.publish(samples);
+        }
+        Ok(())
     }
 
-    pub(super) fn read_obd29(&mut self, control: &SurveyControl) -> Result<(), String> {
+    pub(super) fn read_obd29(&mut self, control: Job<'_>) -> Result<(), String> {
         control.check()?;
-        self.obd29 = Some(Guard::default());
+        self.obd29 = Some(Guard {
+            stream: matches!(control, Job::Stream(..)),
+            ..Default::default()
+        });
         self.start_raw(Bus::Hs29, false)?;
         // Unlike physical UDS, one response window can hold several sources.
         // Guard::check enforces their address family and response boundaries.
@@ -206,7 +265,7 @@ impl<T: Pipe> Link<'_, T> {
         filter[12..].copy_from_slice(&RESPONSE.to_be_bytes());
         control.check()?;
         self.add_filter(CAN, &filter)?;
-        self.obd29_window(0, control)?;
+        self.obd29_window(0, &control)?;
         let masks = &self.obd29.as_ref().unwrap().masks[0];
         let sources = masks.len();
         if masks
@@ -219,12 +278,15 @@ impl<T: Pipe> Link<'_, T> {
             )
             .unwrap();
         }
-        let mut count = 0;
-        for pid in after_discovery() {
-            if self.obd29.as_ref().unwrap().expected(pid).next().is_none() {
-                continue;
+        for pid in BASES.into_iter().skip(1) {
+            if self.obd29.as_ref().unwrap().expected(pid).next().is_some() {
+                self.obd29_window(pid, &control)?;
             }
-            self.obd29_window(pid, control)?;
+        }
+        let plan = self.obd29.as_ref().unwrap().remaining()?;
+        let mut count = 0;
+        for pid in plan {
+            self.obd29_window(pid, &control)?;
             count += usize::from(!BASES.contains(&pid));
         }
         write!(self.journal, "Matching PID masks · {sources} response addresses · {count} data requests · ECU identities unverified").unwrap();
@@ -273,10 +335,12 @@ pub(super) fn row(line: &str) -> Option<Row> {
     Some(Row { time, id, frame })
 }
 
-fn verify(log: &str) -> Option<()> {
+fn verify(log: &str, stream: bool) -> Option<()> {
+    let max_data = if stream { MAX_READS } else { PIDS.len() };
+    let max_rows = MAX_SOURCES * (max_data + 2 * BASES.len());
     let (header, raw) = log.strip_suffix('\n')?.split_once('\n')?;
     let clean = crate::ScanOutcome {
-        operation: "obd29".into(),
+        operation: if stream { "telemetry29" } else { "obd29" }.into(),
         ..Default::default()
     };
     if header.strip_prefix("# rr-scan-v1 ")? != serde_json::to_string(&clean).ok()? {
@@ -284,10 +348,10 @@ fn verify(log: &str) -> Option<()> {
     }
     let rows = raw
         .split('\n')
-        .take(MAX_ROWS + 1)
+        .take(max_rows + 1)
         .map(row)
         .collect::<Option<Vec<_>>>()?;
-    if !(2..=MAX_ROWS).contains(&rows.len()) {
+    if !(2..=max_rows).contains(&rows.len()) {
         return None;
     }
     let initial = rows.iter().take_while(|r| r.frame[2] == 0).count();
@@ -301,16 +365,19 @@ fn verify(log: &str) -> Option<()> {
     if !(1..=MAX_SOURCES).contains(&first) {
         return None;
     }
-    let mut guard = Guard::default();
+    let mut guard = Guard {
+        stream,
+        ..Default::default()
+    };
     for r in &rows[..first] {
         guard.frame(0, r.id, r.time, &r.frame).ok()?;
     }
     guard.finish(0).ok()?;
     let mut rest = &rows[first..];
-    for pid in after_discovery() {
+    let mut replay = |guard: &mut Guard, pid| {
         let n = guard.expected(pid).count();
         if n == 0 {
-            continue;
+            return Some(());
         }
         let (window, tail) = rest.split_at_checked(n)?;
         for r in window {
@@ -318,11 +385,23 @@ fn verify(log: &str) -> Option<()> {
         }
         guard.finish(pid).ok()?;
         rest = tail;
+        Some(())
+    };
+    for pid in BASES.into_iter().skip(1) {
+        replay(&mut guard, pid)?;
+    }
+    for pid in guard.remaining().ok()? {
+        replay(&mut guard, pid)?;
     }
     rest.is_empty().then_some(())
 }
 
 #[uniffi::export]
 pub fn emissions_log(log: String) -> bool {
-    log.len() <= 16_384 && verify(&log).is_some()
+    log.len() <= 16_384 && verify(&log, false).is_some()
+}
+
+#[uniffi::export]
+pub fn telemetry29_log(log: String) -> bool {
+    log.len() <= 16_384 && verify(&log, true).is_some()
 }

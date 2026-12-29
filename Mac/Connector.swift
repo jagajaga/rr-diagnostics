@@ -203,7 +203,7 @@ struct ConnectionApproval: Identifiable {
     case .address: return "Address scan"
     case .inspection: return "Detailed scan"
     case .media: return "Media scan"
-    case .freeze, .calibration, .obd29, .fault29, .cal29, .freeze29, .monitor, .heater, .parking, .body: return scan.label
+    case .freeze, .calibration, .obd29, .fault29, .cal29, .freeze29, .monitor, .telemetry29, .heater, .parking, .body: return scan.label
     default: return "Start test scan"
     }
   }
@@ -212,7 +212,7 @@ struct ConnectionApproval: Identifiable {
     guard let scan else { return "Share" }
     if scan.usesDS2 || scan.readsObd { return "Read" }
     if scan == .identify { return "Find VIN" }
-    return scan == .monitor ? "Record" : "Start scan"
+    return scan.recordsObd ? "Record" : "Start scan"
   }
 
   @MainActor static func ds2(in session: Session) -> Self? {
@@ -459,7 +459,7 @@ private struct AppRequests: View {
             Text(s.fileName).lineLimit(1).truncationMode(.middle)
             Text(s.raw ? "Raw CAN" : "Responses").tagText()
             Spacer()
-            Button("Inspect") { s.page = r.address || !r.moduleRead.isEmpty ? .systems : r.telemetry ? .signals : (r.freeze || r.freeze29 || r.fault29) ? .faults : .reader }
+            Button("Inspect") { s.page = r.address || !r.moduleRead.isEmpty ? .systems : (r.telemetry || r.telemetry29) ? .signals : (r.freeze || r.freeze29 || r.fault29) ? .faults : .reader }
             Button("Share snapshot…") {
               approval = ConnectionApproval(
                 id: r.id, code: r.code, revision: s.captureRevision, scan: nil, profile: s.title,
@@ -545,7 +545,7 @@ private struct AppRequests: View {
             }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 218).disabled(s.busy)
             Spacer()
             Button(r.vinSearch ? "Review VIN search…" : (action.readsObd || action.usesDS2) ? "Review read…"
-              : r.telemetry ? "Review recording…" : "Review scan…") {
+              : action.recordsObd ? "Review recording…" : "Review scan…") {
               if action.usesDS2 {
                 approval = ConnectionApproval.ds2(in: s)
                 return
@@ -563,7 +563,7 @@ private struct AppRequests: View {
           } else if r.telemetry {
             Text("Check support, then send up to 36 requests for RPM, coolant temperature, speed, engine load, manifold pressure and airflow.")
               .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          } else if action == .address || action == .inspection || action == .media || action.readsObd {
+          } else if action == .address || action == .inspection || action == .media || action.readsObd || r.telemetry29 {
             Text(action.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }
           Text(action.usesDS2

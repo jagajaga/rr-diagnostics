@@ -36,6 +36,19 @@ There are up to 18 broadcasts and up to 144 single-frame responses. The software
 
 Read the USB journal before using the data. A repeated mask only confirms consistency of two observed responses. Missing, negative, contradictory or unexpected replies, a partial packet or a failed power check end the read. The driver attempts to release the filter, channel and device on error. Accepted earlier frames may remain available after an interruption. Preserve the journal with the log, since the incoming frames alone cannot establish successful cleanup or trustworthy physical origin.
 
+## Record repeated readings
+
+In **Telemetry** choose **OBD 29-bit**, select the USB transport, and choose **Review recording…**. Check the request and approve it on the Mac. Use an isolated test bus. There is no automatic switch between address widths. This operation only reads current data. It cannot change a setting, read a VIN or confirm which engine or turbocharger is fitted.
+
+The recorder discovers the same masks and keeps the same per-source checks as the single read. It excludes the compliance category (1C) and the distance counter (21). For each remaining PID in the table, at least one source must advertise it before it enters the polling list. An empty list ends the operation. For a list of N signals, the recorder makes floor(36 / N) complete passes through the list. Two signals yield 18 passes. Ten signals yield three. It then verifies the support masks in reverse order.
+
+- A request has a 1.3 s response window. At most 42 requests, including masks, can yield 336 responses. The 60 s polling budget starts before channel setup. The current request can finish and the adapter still needs to close. The span between the first and last adapter timestamps must also be under 60 s.
+- Graphs update after each complete response window. **Together** places signals from one address on a common time axis with independent scales. If several addresses reply, choose each channel by source. MAP and RPM arrive at different times. Never treat a pressure observation as a commanded boost value.
+- Use **Stop** to interrupt polling. Previously received frames can remain in an incomplete log. Check **USB devices** for the failure and save the log with the report. The mask recheck and successful cleanup are required for a complete recording.
+- Use **Export all…** in the combined view or **Export channel…** in the single view. Save the original responses for replay. A [fresh recording requested by MCP](../MCP.md#request-29-bit-obd-telemetry) requires separate approval to share.
+
+The [synthetic recording](../tests/fixtures/telemetry29.log) contains 18 MAP and 18 RPM observations from one invented test source. The [virtual peer](../src/wire/tests/obd29_tests.rs) also covers eight sources, mixed support, changed masks, partial replies, timeouts, stop and failed cleanup. These tests establish software behavior only.
+
 ## Approve a new MCP read
 
 With [app requests enabled](../MCP.md), a client can call `request_session` with `{"action":"obd29"}`. Review the request locally, then approve sharing separately after the read. **Stop** allows a request already in progress to finish and prevents the next broadcast. A stop during cleanup also invalidates the result.

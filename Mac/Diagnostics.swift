@@ -496,6 +496,14 @@ extension Session {
     lines += snapshotLines(a.freezeFrames)
     lines += a.extendedLines
     lines += a.obdFrameLines
+    if a.scanOutcome?.operation == "telemetry29" {
+      lines += ["", "29-bit OBD telemetry · Mode 01"]
+      if completeTelemetry29 {
+        lines.append("\(a.samples.count) readings · Support masks rechecked · Each address reported separately")
+      } else {
+        lines.append("Polling skipped, incomplete or unverified. Check the adapter output.")
+      }
+    }
     if a.scanOutcome?.operation == "monitor" {
       lines += ["", "OBD telemetry · Mode 01"]
       if a.telemetrySources.isEmpty {
@@ -1395,7 +1403,7 @@ struct MeasurementConfirmation: View {
 
 private struct MonitorPanel: View {
   @ObservedObject var s: Session
-  @State private var confirmObd = false
+  @State private var obdReview: AdapterReview?
   @State private var review: MeasurementReview?
 
   var body: some View {
@@ -1403,7 +1411,7 @@ private struct MonitorPanel: View {
       if s.activeMonitor != nil {
         HStack {
           ProgressView().controlSize(.small)
-          Text(s.activeMeasurement?.label ?? "OBD recording")
+          Text(s.activeMeasurement?.label ?? (s.monitorMode.rawValue + " recording"))
             .font(.headline)
           Text("\(s.pendingReadings.count) samples").foregroundStyle(.secondary)
           Spacer()
@@ -1419,10 +1427,9 @@ private struct MonitorPanel: View {
         }
       } else {
         HStack {
-          Picker("Monitor", selection: $s.useSddMonitor) {
-            Text("OBD").tag(false)
-            Text("SDD").tag(true)
-          }.labelsHidden().pickerStyle(.segmented).frame(width: 142)
+          Picker("Monitor", selection: $s.monitorMode) {
+            ForEach(MonitorMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+          }.labelsHidden().pickerStyle(.segmented).fixedSize()
           Spacer()
           Picker("Transport", selection: $s.transportSerial) {
             Text("Direct USB").tag(false)
@@ -1434,16 +1441,19 @@ private struct MonitorPanel: View {
             }.disabled(s.measurementReview() == nil)
               .sheet(item: $review) { MeasurementConfirmation(s: s, review: $0) }
           } else {
-            Button("Review recording…") { confirmObd = true }.disabled(s.unsavedLog != nil)
-              .alert("Start OBD recording?", isPresented: $confirmObd) {
-                Button("Cancel", role: .cancel) {}
-                Button("Run on test bus") {
-                  s.runAdapter(.monitor, route: .hs11, serial: s.transportSerial)
-                }
-              } message: {
-                Text(
-                  AdapterAction.monitor.warning(
-                    .hs11, serial: s.transportSerial, year: s.profile.year))
+            Button("Review recording…") { obdReview = s.obdRecordingReview }
+              .disabled(s.obdRecordingReview == nil)
+              .alert(item: $obdReview) { approved in
+                Alert(
+                  title: Text(approved.action.label + "?"),
+                  message: Text(approved.warning),
+                  primaryButton: .default(Text("Run on test bus")) {
+                    guard s.obdRecordingReview == approved else {
+                      s.notice = "The setup changed. Review the recording again."
+                      return
+                    }
+                    s.runAdapter(approved.action, route: approved.route, serial: approved.serial)
+                  }, secondaryButton: .cancel())
               }
           }
         }.disabled(s.busy)
@@ -1461,6 +1471,9 @@ private struct MonitorPanel: View {
       }
     }
     let manufacturer = s.activeMonitor == nil ? s.useSddMonitor : s.activeMeasurement != nil
+    if !manufacturer && s.monitorMode == .obd29 {
+      return "Isolated bench only · up to 36 data reads · 60 s polling budget · hardware unverified"
+    }
     return manufacturer
       ? "Isolated bench only · requires a matching VIN reply · hardware and routes unverified"
       : "Isolated bench only · up to 36 reads · hardware unverified"
@@ -1546,7 +1559,7 @@ private struct SequentialReadings: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 10) {
-        Text("Elapsed time from first reply · independent value scales")
+        Text((channels.first?.source ?? "") + " · Elapsed time from first reply · independent value scales")
           .font(.caption).foregroundStyle(.secondary)
         ForEach(channels) { line in
           VStack(alignment: .leading, spacing: 5) {
@@ -1579,8 +1592,8 @@ struct TelemetryView: View {
   var body: some View {
     let readings = isRecording ? s.pendingReadings : s.capture?.samples ?? []
     let grouped = isRecording
-      ? (s.activeMeasurement?.keys.count ?? 0) > 1
-      : (s.capture?.scanOutcome?.monitorDids.count ?? 0) > 1
+      ? (s.activeMeasurement?.keys.count ?? 0) > 1 || (s.activeMeasurement == nil && s.monitorMode == .obd29)
+      : (s.capture?.scanOutcome?.monitorDids.count ?? 0) > 1 || s.capture?.scanOutcome?.operation == "telemetry29"
     let series = SignalSeries.group(readings)
     let window = grouped && series.count > 1 ? ReadingWindow(readings) : nil
     let visible = series.filter { s.focusMeasurement == nil || $0.source == s.focusMeasurement }
@@ -1588,6 +1601,10 @@ struct TelemetryView: View {
     return VStack(alignment: .leading, spacing: 14) {
       if !isRecording { SessionBar(s: s) }
       MonitorPanel(s: s)
+      if !isRecording && s.unverifiedTelemetry29 {
+        Text("Incomplete or unverified 29-bit recording. Review the adapter output before using these readings.")
+          .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      }
       if let current {
         HStack {
           Text(isRecording ? "Incoming readings" : "Recorded readings").font(.headline)

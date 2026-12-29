@@ -1140,7 +1140,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         peer, _ = listener.accept()
         peer.settimeout(3)
         expected = {"board": b"U", "current": b"C", "survey": b"S", "identify": b"V",
-                    "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "freeze29": b"Z", "telemetry": b"P",
+                    "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "freeze29": b"Z", "telemetry": b"P", "telemetry29": b"X",
                     "calibration": b"K", "obd29": b"E", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
@@ -1227,6 +1227,100 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             release_board()
     print("MCP DS2 heater, parking aid and body approvals, result isolation and release passed")
     # DS2 requests end
+
+    # Telemetry29 start
+    recording_path = Path("tests/fixtures/telemetry29.log")
+    recording = recording_path.read_bytes()
+    shifted = recording.replace(b"06410000300000", b"06410000380000", 1)
+    assert shifted != recording
+
+    def check_telemetry29(report):
+        assert report["scan_outcome"]["operation"] == "telemetry29"
+        assert not report["obd_telemetry"] and "obd29" not in report and "fault29" not in report
+        data = report["telemetry29"]
+        source = "hs0 18DAF110"
+        assert data["sources"] == {source: "00300000"}
+        assert data["support_masks"] == {source: {"00": "00300000"}}
+        assert data["point_fields"] == ["time_seconds", "value"]
+        assert "default scales" in data["limits"]
+        assert len(data["samples"]) == 36
+        assert data["series"] == {source: {
+            "MAP kPa (default scale)": [[(28 + i * 28) / 10, 150 + i] for i in range(18)],
+            "RPM": [[(42 + i * 28) / 10, 1800 + 10 * i] for i in range(18)],
+        }}
+
+    for option in ["--capture", "--raw"]:
+        with subprocess.Popen([helper, option, str(recording_path)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as proc:
+            initialize_board()
+            rejected("request_session", action="telemetry29")
+            report = json.loads(call("diagnose_session"))
+            if option == "--raw":
+                assert "telemetry29" not in report
+                continue
+            check_telemetry29(report)
+            check_telemetry29(json.loads(call("analyze_capture", log=recording.decode())))
+            assert "telemetry29" not in json.loads(call("analyze_capture", log=shifted.decode()))
+            # A second reply address advertises only RPM. Keep its samples separate.
+            rows = []
+            for row in recording.decode().splitlines():
+                rows.append(row)
+                if "#064100" in row or "#04410C" in row:
+                    other = row.replace("18DAF110", "18DAF118").replace("0) hs0", "1) hs0")
+                    rows.append(other.replace("00300000", "00100000").replace("04410C1C20", "04410C1C24"))
+            paired = json.loads(call("analyze_capture", log="\n".join(rows) + "\n"))["telemetry29"]
+            assert paired["series"]["hs0 18DAF110"]["RPM"][0] == [4.2, 1800]
+            series = paired["series"]["hs0 18DAF118"]
+            assert set(series) == {"RPM"} and len(series["RPM"]) == 18 and series["RPM"][0] == [4.200001, 1801]
+
+    with launch_board_helper() as proc:
+        initialize_board()
+        tool, = [t for t in check_catalog() if t["name"] == "request_session"]
+        assert "telemetry29" in tool["description"] and set(tool["inputSchema"]["properties"]) == {"action"}
+        for extra in [dict(pid=12), dict(address=0x18DAF110), dict(raw=True), dict(confirmed=True),
+                      dict(command="write"), dict(serial=True), dict(path=str(recording_path)), dict(rounds=9)]:
+            rejected("request_session", action="telemetry29", **extra)
+        wait_board("idle")
+        with ask_board("telemetry29"):
+            assert "No operator-selected log" in call("diagnose_session")
+        wait_board("closed")
+        for action, flags in [("telemetry29", 2), ("telemetry29", 0), ("current", 2)]:
+            with ask_board(action) as peer:
+                rejected("request_session", action="obd29")
+                reply_board(peer, recording, flags)
+                state = wait_board("ready", capture=True)
+                assert state["action"] == action and state["synthetic"] == bool(flags & 2)
+                report = json.loads(call("diagnose_session"))
+                assert report["app_session"] == state and not report["raw_can"]
+                check_telemetry29(report)
+                if flags == 2:
+                    release_board()
+                    assert peer.recv(1) == b""
+            wait_board("idle" if flags == 2 else "closed")
+            assert "No operator-selected log" in call("diagnose_session")
+        for flags, body in [
+            (1, recording), (3, recording), (4, recording), (0, b"\xff"), (2, shifted),
+            (0, Path("tests/fixtures/obd29.log").read_bytes()),
+            (0, Path("tests/fixtures/obd-telemetry.log").read_bytes()),
+            (0, recording.replace(b"telemetry29", b"obd29")), (0, recording.replace(b"hs0", b"ms0")),
+            (0, recording.replace(b"18DAF110", b"7E8")), (2, recording[:-47]),
+            (0, recording.replace(b'"incomplete":false', b'"incomplete":true')),
+            (2, recording.replace(b'"cleanup_uncertain":false', b'"cleanup_uncertain":true')),
+            (0, recording + b"(60) hs0 7E8#04410C0C80\n"),
+        ]:
+            with ask_board("telemetry29") as peer:
+                reply_board(peer, body, flags)
+                wait_board("closed")
+        with ask_board("telemetry29") as peer:
+            peer.sendall(bytes([0]) + (16385).to_bytes(4, "big"))
+            wait_board("closed")
+        for action in ["obd29", "telemetry", "fault29", "survey"]:
+            with ask_board(action) as peer:
+                reply_board(peer, recording, 2)
+                wait_board("closed")
+        release_board()
+    print("MCP 29-bit telemetry, per-source series, separate grant checks and release passed")
+    # Telemetry29 end
 
     # OBD29 start
     emissions_path = Path("tests/fixtures/obd29.log")
@@ -2060,7 +2154,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         rejected("request_session", action="board")
         wait_board("idle")
         for action in ["current", "survey", "identify", "inspection", "address", "media", "freeze", "freeze29", "calibration", "obd29", "fault29", "cal29",
-                       "telemetry", "timeline", "heater", "parking", "body"]:
+                       "telemetry", "telemetry29", "timeline", "heater", "parking", "body"]:
             with ask_board(action) as peer:
                 reply_board(peer, good)
                 wait_board("closed")

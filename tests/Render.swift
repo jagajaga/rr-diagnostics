@@ -66,6 +66,10 @@ import SwiftUI
       try testBroadcast()
       return
     }
+    if CommandLine.arguments.contains("--telemetry29") {
+      try testRelay(telemetry29Only: true)
+      return
+    }
     if CommandLine.arguments.contains("--obd-telemetry") {
       try testRelay(telemetryOnly: true)
       return
@@ -122,6 +126,7 @@ import SwiftUI
     try testRelay(mediaOnly: true)
     try testRelay(timelineOnly: true)
     try testRelay(telemetryOnly: true)
+    try testRelay(telemetry29Only: true)
     try testRelay()
     try testBroadcast()
     let ccf = readConfiguration(path: "tests/fixtures/ccf.xml")
@@ -475,7 +480,7 @@ import SwiftUI
           precondition(s.listening)
           s.request = RelayRequest(
             id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
-            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, timeline: false, measurement: nil, shared: false)
+            media: false, freeze: false, calibration: false, obd29: false, fault29: false, cal29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
         let standard: AdapterAction =

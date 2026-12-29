@@ -37,7 +37,7 @@ impl MonitorControl {
     pub(super) fn publish(&self, values: Vec<Reading>) {
         self.pending.lock().unwrap().extend(values);
     }
-    pub(super) fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         if self.stopped.load(Ordering::Acquire) {
             Err("Stopped by operator".into())
         } else {

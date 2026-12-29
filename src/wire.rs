@@ -11,7 +11,7 @@ pub(crate) mod monitor;
 mod obd29;
 mod segmented;
 pub use measurement::{MAX_MONITOR_KEYS, MonitorOption};
-pub use obd29::emissions_log;
+pub use obd29::{emissions_log, telemetry29_log};
 mod pin8;
 pub(crate) use pin8::ds2_order_valid;
 mod power;
@@ -90,6 +90,7 @@ pub(crate) enum Mode {
     Freeze(std::sync::Arc<SurveyControl>),
     Calibration(std::sync::Arc<SurveyControl>),
     Monitor(std::sync::Arc<MonitorControl>),
+    Telemetry29(std::sync::Arc<MonitorControl>),
     Measurement(
         std::sync::Arc<crate::Sdd>,
         u16,
@@ -109,7 +110,7 @@ impl Mode {
             | Self::Obd
             | Self::Scan => Ok(()),
             Self::Timeline(recorder) => recorder.check_startup(),
-            Self::Measurement(_, _, _, _, c) | Self::Monitor(c) => c.check(),
+            Self::Measurement(_, _, _, _, c) | Self::Monitor(c) | Self::Telemetry29(c) => c.check(),
             Self::VinSearch(c)
             | Self::Parking(_, c)
             | Self::Body(_, c)
@@ -521,7 +522,8 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Heater(reference, _) => self.heater(reference)?,
             Mode::Cal29(control) => self.read_cal29(&control)?,
             Mode::Fault29(control) => self.read_fault29(&control)?,
-            Mode::Obd29(control) => self.read_obd29(&control)?,
+            Mode::Obd29(control) => self.read_obd29(obd29::Job::Snapshot(&control))?,
+            Mode::Telemetry29(control) => self.read_obd29(obd29::Job::stream(&control))?,
             Mode::Freeze29(control) => self.read_freeze29(&control)?,
             Mode::Obd | Mode::Scan | Mode::Freeze(_) | Mode::Calibration(_) | Mode::Monitor(_) => {
                 if matches!(mode, Mode::Freeze(_)) {
@@ -761,18 +763,26 @@ pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
         _ => None,
     };
     link.ds2 = mode.ds2_control().cloned();
+    let stream = match &mode {
+        Mode::Telemetry29(c) => Some(c.clone()),
+        _ => None,
+    };
     let emissions = match &mode {
         Mode::Cal29(c) | Mode::Fault29(c) | Mode::Obd29(c) | Mode::Freeze29(c) => Some(c.clone()),
         _ => None,
     };
-    let mut result = emissions
+    let mut result = stream
         .as_deref()
-        .map_or(Ok(()), SurveyControl::check)
+        .map_or(Ok(()), MonitorControl::check)
+        .and_then(|_| emissions.as_deref().map_or(Ok(()), SurveyControl::check))
         .and_then(|_| link.run(mode));
     // Finish the in-flight response. Stop must never block channel or device
     // release, but a stop during either close still invalidates the recording.
     let ds2 = link.ds2.take();
     let failures = link.close();
+    if let Some(control) = stream {
+        result = result.and_then(|info| control.check().map(|_| info));
+    }
     if let Some(control) = ds2.or(emissions) {
         result = result.and_then(|info| control.check().map(|_| info));
     }

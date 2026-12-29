@@ -483,6 +483,26 @@ fn scan_networks(
     result
 }
 #[uniffi::export]
+pub fn telemetry29_capture(
+    serial: bool,
+    confirmed: bool,
+    control: std::sync::Arc<crate::MonitorControl>,
+) -> VehicleCapture {
+    if !confirmed || !control.begin() {
+        return VehicleCapture {
+            note: "A new recording and explicit operator confirmation are required".into(),
+            log: String::new(),
+        };
+    }
+    let mut result = capture(Mode::Telemetry29(control.clone()), serial);
+    if control.check().is_err() && !result.note.contains("Stopped by operator") {
+        result
+            .note
+            .insert_str(0, "Incomplete session · Stopped by operator\n");
+    }
+    result
+}
+#[uniffi::export]
 pub fn monitor_capture(
     serial: bool,
     confirmed: bool,

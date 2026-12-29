@@ -78,7 +78,21 @@ Use `request_session` with `{"action":"fault29"}` for the [isolated bench fault 
 
 ## Request 29-bit emissions
 
-Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac reviews a fixed plan, checks support before and after the readings and separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). This operation is separate from 11-bit telemetry.
+Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac reviews a fixed plan, checks support before and after the readings and separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). For repeated readings use [29-bit OBD telemetry](#request-29-bit-obd-telemetry).
+
+## Request 29-bit OBD telemetry
+
+On an isolated test bus, enable **Ask in app** and the listener. Call `request_session` with `{"action":"telemetry29"}`. Compare the review code on the Mac and select the transport there. Only the operator can approve the fixed plan. No SDD library is required. The helper accepts no PID, address, duration, transport or approval arguments.
+
+The Mac checks the Mode 01 support masks through range 40 where advertised. It polls up to 36 data requests in complete rounds, then repeats the support checks in reverse order. Stop or an incomplete reply sequence prevents sharing under this request. Review **Telemetry** before separately approving **Share snapshot**. Wait for the matching code and action with `coverage.app_session.state` set to `ready`. Call `diagnose_session`, then `request_session` with `{"action":"release"}` when done.
+
+Use `diagnose_session.telemetry29` for the validated recording.
+
+- `sources` maps response addresses to their rechecked PID 00 masks. `support_masks` includes the other advertised ranges by source.
+- `samples` contains sequential readings with source, receipt time in seconds, signal and value. `series` groups the same points by reply address and signal in `[time_seconds, value]` pairs.
+- In the [synthetic recording](tests/fixtures/telemetry29.log), `series["hs0 18DAF110"]["RPM"]` starts with `[4.2, 1800]`. The preceding MAP sample arrived at 2.8 seconds. Keep timestamps and sources separate. MAP and MAF use default scales. A reply address alone cannot identify an ECU.
+
+The [relay](src/bridge.rs) uses request byte `X` followed by the four-byte review code. Both endpoints check the complete log and accept 1–16,384 UTF-8 bytes with flags 0 or 2 (synthetic). A grant for `obd29` or `telemetry` cannot be used for this recording. Offline `analyze_capture`, `--capture` and a separately approved current response log expose the same field only when the [recording checks](src/wire/obd29.rs) pass. A raw log cannot qualify. The software tests cannot verify physical compatibility with a given V168 adapter or L322.
 
 ## Request OBD telemetry
 
@@ -367,7 +381,7 @@ Test logs live in the source repository only. The app sends only an approved sna
 | --- | --- |
 | coverage | Profiles, limits, usb_identification and app_session state of disabled, idle, waiting, ready or closed |
 | collect_usb | wait_seconds from 0 to 90 with --app --usb. Zero checks immediately. |
-| request_session | action of current, identify, survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), telemetry, timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
+| request_session | action of current, identify, survey, address, inspection, [parts or archive](#request-one-module), media, freeze, freeze29, [obd29](#request-29-bit-emissions), [fault29](#request-29-bit-emissions-faults), [cal29](#request-29-bit-calibration-identifiers), [calibration](#request-obd-calibration-identifiers), [telemetry](#request-obd-telemetry), [telemetry29](#request-29-bit-obd-telemetry), timeline, [heater, parking, body](#request-a-ds2-fault-read), board or release. Board requires --app --usb. Check the code and wait for approval before analysis. |
 | identify_vehicle | vin to candidate engine and model year |
 | diagnose_session | Summary of selected log, including counts, candidate IDs, parts, faults, stored snapshots, signal ranges and next checks |
 | module_evidence | Page through UDS sources or one source’s faults, parts and snapshots. Supply offset, optional source and optional snapshot index. |
