@@ -61,3 +61,20 @@ if request(api + "/commits/main")["sha"] != sha:
     raise SystemExit(0)
 result = request(release["url"], {"draft": False, "make_latest": "true"}, "PATCH")
 print(result["html_url"])
+
+# Use GitHub timestamps for both ends so local clock skew cannot affect delivery time.
+# Releases can already be public if the optional metrics API is unavailable.
+try:
+    from datetime import datetime
+    def timestamp(value):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    event = request(api + "/actions/runs/" + os.environ["GITHUB_RUN_ID"])
+    elapsed = timestamp(result["published_at"]) - timestamp(event["created_at"])
+    message = (f"{tag} was public {elapsed.total_seconds():.0f}s after GitHub created the "
+               "push workflow, including queue time, signing and publication.")
+    print(message)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(message, file=summary)
+except (OSError, KeyError, ValueError, AttributeError) as error:
+    print(f"::warning::Could not measure public release time ({type(error).__name__})")

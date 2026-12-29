@@ -18,7 +18,7 @@ use std::{
 // Separate from the operator request vocabulary. A check cannot create a
 // RelayRequest, carry an approval code or select any USB operation.
 const CHECK: &[u8; 5] = b"?RR01";
-const CHECK_REPLY: &str = concat!("!RR01", env!("CARGO_PKG_VERSION"));
+const CHECK_REPLY: &str = concat!("!RR01", env!("RR_BUILD_VERSION"));
 
 const LIMIT: usize = 8_388_608;
 const MODULE_ACTIONS: [(u8, &str); 2] = [(b'N', "parts"), (b'Q', "archive")];

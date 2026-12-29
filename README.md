@@ -217,3 +217,7 @@ The separate bench exercise builds a reference **GM II** driver for arm64 and ru
 [Release runs](https://github.com/jagajaga/rr-diagnostics/actions/workflows/release.yml) start on pushes to main. A dedicated Apple Silicon runner builds and checks the package, exercises the MCP protocol, verifies the archive and publishes the ZIP and SHA-256 checksum. A superseded build is skipped. Release versions are 0.3 followed by the workflow run number. Failed runs never promote a draft.
 
 The runner uses a dedicated non-admin account, a 4 GiB RSS budget and a pre-job guard installed outside the checkout. The release workflow never accepts pull requests. Maintain the guard separately when changing repository, branch or workflow names. Keep the runner restricted to trusted release code.
+
+Each run reports wall time and sampled peak memory for the build and checks. The time from GitHub creating the push workflow to publishing the release includes queueing, signing, Apple notarization and uploading. It excludes the user's download. Compare successful first attempts on the same runner. The individual check times overlap.
+
+The serial tests use independent virtual port pairs with the original response windows. Each AppKit width runs in a fresh process. Four separate packaged processes can verify different fixtures together. The build waits for every check before requesting a signature. The CI version is compiled into both ends of the MCP connection via `RR_RELEASE_VERSION` so Cargo can reuse one package identity between releases.

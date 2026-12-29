@@ -225,6 +225,9 @@ func testConnection() throws {
     let check = call("check_connection")
     precondition(check["status"] as? String == "ready" && check["usb_identification"] as? Bool == true)
     precondition(check["app_version"] as? String == check["helper_version"] as? String)
+    if let version = ProcessInfo.processInfo.environment["RR_RELEASE_VERSION"] {
+      precondition(check["helper_version"] as? String == version)
+    }
     precondition(check["vehicle_verified"] as? Bool == false && s.request == nil && !s.adapterActive)
     waitFor("idle")
     print("Connection check · real Mac relay answered without a grant or USB request")

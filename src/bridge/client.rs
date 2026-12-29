@@ -404,7 +404,7 @@ impl AppClient {
             return ("unavailable", None);
         };
         match check_reply(socket) {
-            Ok(version) if version == env!("CARGO_PKG_VERSION") => ("ready", Some(version)),
+            Ok(version) if version == env!("RR_BUILD_VERSION") => ("ready", Some(version)),
             Ok(version) => ("version_mismatch", Some(version)),
             Err(_) => ("unconfirmed", None),
         }

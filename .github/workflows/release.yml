@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
 permissions:
+  actions: read
   contents: write
 concurrency:
   group: rr-release
@@ -25,6 +26,7 @@ jobs:
           test "$(uname -m)" = arm64
           mkdir -p "$CARGO_TARGET_DIR"
           ln -s "$CARGO_TARGET_DIR" target
+          /usr/bin/python3 -B ci/test_build.py
           /usr/bin/python3 ci/build.py
       - name: Sign, notarize and verify the app and Sparkle feed
         run: |

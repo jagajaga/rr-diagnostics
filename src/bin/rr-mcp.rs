@@ -931,7 +931,7 @@ impl Diagnostics {
             }
         };
         Ok(json!({
-            "status":status, "helper_version":env!("CARGO_PKG_VERSION"), "app_version":version,
+            "status":status, "helper_version":env!("RR_BUILD_VERSION"), "app_version":version,
             "usb_identification":self.usb, "vehicle_verified":false, "next":next
         })
         .to_string())

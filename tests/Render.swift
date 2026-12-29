@@ -3,27 +3,31 @@ import SwiftUI
 @main struct Check {
   @MainActor static func main() throws {
     _ = NSApplication.shared
-    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--states") {
+    // Keep each width in a fresh AppKit process on the headless runner.
+    let allChecks = CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--checks")
+    if CommandLine.arguments.contains("--width-960") { return try render([960]) }
+    if CommandLine.arguments.contains("--width-1380") { return try render([1380]) }
+    if allChecks || CommandLine.arguments.contains("--states") {
       try testStateHistory()
       if CommandLine.arguments.contains("--states") { return }
     }
-    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--board") {
+    if allChecks || CommandLine.arguments.contains("--board") {
       try testRelay(linkOnly: true)
       if CommandLine.arguments.contains("--board") {
         try testRelay(boardOnly: true)
         return
       }
     }
-    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--exchanges") {
+    if allChecks || CommandLine.arguments.contains("--exchanges") {
       try testRecordedExchanges()
       if CommandLine.arguments.contains("--exchanges") { return }
     }
-    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--archives") {
+    if allChecks || CommandLine.arguments.contains("--archives") {
       try testRecordFiles()
       try testArchives()
       if CommandLine.arguments.contains("--archives") { return }
     }
-    if CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--readiness29") {
+    if allChecks || CommandLine.arguments.contains("--readiness29") {
       try testReadiness29()
       try testRelay(readiness29Only: true)
       if CommandLine.arguments.contains("--readiness29") { return }
@@ -156,6 +160,14 @@ import SwiftUI
     try testRelay(telemetryOnly: true)
     try testRelay(telemetry29Only: true)
     try testRelay()
+    if CommandLine.arguments.contains("--checks") { return }
+    try render([960, 1380])
+  }
+
+  @MainActor static func render(_ widths: [Int]) throws {
+    let archiveLog = try String(contentsOfFile: "tests/fixtures/archive.log", encoding: .utf8)
+    let partLog = try String(contentsOfFile: "tests/fixtures/parts.log", encoding: .utf8)
+    let clockClip = try String(contentsOfFile: "tests/fixtures/clockstep.csv", encoding: .utf8)
     try testBroadcast()
     let ccf = readConfiguration(path: "tests/fixtures/ccf.xml")
     precondition(ccf.error.isEmpty && ccf.year == 2008 && ccf.active == "IPC_SYSTEM")
@@ -365,7 +377,7 @@ import SwiftUI
       .reader, .explore, .library, .adapter, .assistant, .systems, .faults, .signals,
     ]
     precondition(Set(standardPages + [.configuration, .archives]) == Set(Page.allCases))
-    for w in [960, 1380] {
+    for w in widths {
       for (idx, p)
         in (standardPages + [
           .adapter, .reader, .adapter, .adapter, .reader, .library, .library, .reader, .library,
@@ -516,51 +528,53 @@ import SwiftUI
           ? .pin8
           : idx == 25
             ? .parking : idx == 17 || idx == 19 ? .survey : idx >= 10 ? .uds : demo ? .scan : .bench
-        let host = NSHostingView(
-          rootView: Desk(
-            s: s,
-            action: (idx == 27 || idx == 28) ? .timeline : standard,
-            route: idx == 11 ? .ms11 : .hs29,
-            initialClient: idx == 20 ? .persist : .codex, initialUSB: idx == 20
-          ).frame(width: CGFloat(w), height: 720)
-            .environment(
-              \.colorScheme, .dark))
-        let window = NSWindow(
-          contentRect: NSRect(x: 0, y: 0, width: w, height: 720), styleMask: [.borderless],
-          backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.contentView = host
-        defer { window.contentView = nil }
-        window.display()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.14))
-        host.layoutSubtreeIfNeeded()
-        let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
-        host.cacheDisplay(in: host.bounds, to: rep)
-        if idx == 28 {
-          s.activeTimeline = nil
-          s.timelineProgress = nil
-          s.adapterActive = false
-          s.busy = false
+        try autoreleasepool {
+          let host = NSHostingView(
+            rootView: Desk(
+              s: s,
+              action: (idx == 27 || idx == 28) ? .timeline : standard,
+              route: idx == 11 ? .ms11 : .hs29,
+              initialClient: idx == 20 ? .persist : .codex, initialUSB: idx == 20
+            ).frame(width: CGFloat(w), height: 720)
+              .environment(
+                \.colorScheme, .dark))
+          let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: w, height: 720), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+          window.appearance = NSAppearance(named: .darkAqua)
+          window.contentView = host
+          defer { window.contentView = nil }
+          window.display()
+          RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.14))
+          host.layoutSubtreeIfNeeded()
+          let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
+          host.cacheDisplay(in: host.bounds, to: rep)
+          if idx == 28 {
+            s.activeTimeline = nil
+            s.timelineProgress = nil
+            s.adapterActive = false
+            s.busy = false
+          }
+          if idx == 30 {
+            s.useSddMonitor = true
+            s.monitorKey = s.monitorOptions.first(where: { $0.identifier == "0504" })?.key
+            precondition(s.measurementReview() == nil || s.sdd != nil)
+          }
+          if idx == 19 {
+            s.activeSurvey = nil
+            s.adapterActive = false
+            s.busy = false
+          }
+          if idx == 20 { s.allowRequests(false) }
+          if idx == 30 {
+            s.useSddMonitor = false
+            s.monitorKey = nil
+          }
+          print(w, idx, host.bounds, rep.pixelsWide)
+          precondition(Int(host.bounds.width) == w && Int(host.bounds.height) == 720)
+          try rep.representation(using: .png, properties: [:])!.write(
+            to: URL(fileURLWithPath: "out/\(w)-\(idx).png"))
         }
-        if idx == 30 {
-          s.useSddMonitor = true
-          s.monitorKey = s.monitorOptions.first(where: { $0.identifier == "0504" })?.key
-          precondition(s.measurementReview() == nil || s.sdd != nil)
-        }
-        if idx == 19 {
-          s.activeSurvey = nil
-          s.adapterActive = false
-          s.busy = false
-        }
-        if idx == 20 { s.allowRequests(false) }
-        if idx == 30 {
-          s.useSddMonitor = false
-          s.monitorKey = nil
-        }
-        print(w, idx, host.bounds, rep.pixelsWide)
-        precondition(Int(host.bounds.width) == w && Int(host.bounds.height) == 720)
-        try rep.representation(using: .png, properties: [:])!.write(
-          to: URL(fileURLWithPath: "out/\(w)-\(idx).png"))
       }
     }
   }
