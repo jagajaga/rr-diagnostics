@@ -339,6 +339,16 @@ import SwiftUI
         log: artificial, year: 2008, engine: "3.6 TDV8", serial: false, confirmed: true,
         control: stop
       ).note.contains("Stopped by operator"))
+    let startup = AdapterAction.startup
+    precondition(!startup.replacesSession && !startup.usesCAN && !startup.selectable)
+    precondition(startup.operation(.ms29) == "startup")
+    for serial in [false, true] {
+      let warning = startup.warning(.hs11, serial: serial)
+      precondition(warning.contains(serial ? "USB serial" : "Direct USB"))
+      precondition(warning.contains("Disconnect the vehicle end") && warning.contains("No firmware is written"))
+      let operation = (serial ? "cdc-" : "") + startup.operation(.hs11)
+      precondition(jlrCapture(operation: operation, confirmed: false).note.contains("confirmation"))
+    }
     precondition(!AdapterAction.pin8.replacesSession && AdapterAction.parking.replacesSession)
     precondition(
       !AdapterAction.parking.usesCAN

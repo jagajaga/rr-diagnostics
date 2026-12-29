@@ -25,7 +25,7 @@ enum MonitorMode: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, pin8, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
+  case bench, board, startup, pin8, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
   var label: String {
     switch self {
     case .pin8: return "Check pin 8 setup"
@@ -34,6 +34,7 @@ enum AdapterAction: String, CaseIterable {
     case .parking: return "Read parking aid (DS2)"
     case .bench: return "USB self-check"
     case .board: return "Read board identity"
+    case .startup: return "Check firmware startup"
     case .timeline: return "Record both CAN buses"
     case .listen: return "Record CAN traffic"
     case .uds: return "Discover UDS responders"
@@ -110,6 +111,8 @@ enum AdapterAction: String, CaseIterable {
     case .bench:
       return
         "Disconnect from the vehicle. Open the USB interface, check for an interrupt and close."
+    case .startup:
+      return "Disconnect the vehicle end. Start the installed adapter firmware if needed and check that it is running. No firmware is written and no vehicle channel opens."
     case .board:
       return "Disconnect from the vehicle. Request an echo and board information over USB."
     case .timeline:

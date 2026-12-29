@@ -2,7 +2,7 @@
 
 Native SwiftUI diagnostics for Apple Silicon with a Rust capture reader, experimental MongoosePro JLR driver and MCP server. GPL-3.0-only. **Systems** opens with an empty session. The default profile is a 2008 3.6 TDV8. Select another model year and engine in the sidebar.
 
-**No physical adapter or L322 has been validated.** CAN operations are for an isolated bench. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
+**USB serial identification worked on one [physical Mongoose](docs/serial-board.md). Vehicle communication remains unverified.** CAN operations are for an isolated bench. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
 
 [Download the Apple Silicon build](https://github.com/jagajaga/rr-diagnostics/releases/latest) · [Connect an AI client](MCP.md) · [System coverage and sources](COVERAGE.md) · [2008 TDV8 research guide](docs/2008-tdv8.md)
 
@@ -60,7 +60,7 @@ For a recording, choose a source in **Session**, then **SDD fields** in **Signal
 
 ### Record a manufacturer measurement
 
-**Isolated bench only. No Mongoose or L322 has been validated.** After importing SDD 169, select the exact profile, open **Telemetry → SDD** and choose a module and measurement. Use **Add reading** for up to five more identifiers on that module. Review the transport, address, VIN requirement, read order and named fields. Confirm only on an isolated test bus. The driver checks the target's VIN before the selected data request. Stop takes effect between requests.
+**Isolated bench only. Live module measurements remain unverified.** After importing SDD 169, select the exact profile, open **Telemetry → SDD** and choose a module and measurement. Use **Add reading** for up to five more identifiers on that module. Review the transport, address, VIN requirement, read order and named fields. Confirm only on an isolated test bus. The driver checks the target's VIN before the selected data request. Stop takes effect between requests.
 
 For the 2008 3.6 TDV8 the menu offers 30 candidate readings across 11 module addresses. These cover 45 fields, including independent mass airflow readings for the two banks. For a bank comparison select PCM 0504 and add 0505. This schedules 15 alternating pairs of individual reads. Each reply has its own timestamp. A change in engine conditions between replies can affect the comparison. The [eligibility and timing rules](TECHNICAL.md#manufacturer-monitor) explain why some library entries are absent. The app cannot determine from the catalogue whether a module accepts a live request.
 
@@ -168,7 +168,7 @@ Use **USB devices → Open USBPcap…** for [existing Mongoose captures](docs/us
 
 Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V168 does not identify a USB revision. Only a single matching 18E1:0104 device can run these tests. Each operation requires confirmation. Close other diagnostic software first.
 
-1. With the vehicle disconnected, choose **Read board identity** over **USB serial** if a matching macOS callout is listed, or **Direct USB** for the raw nusb path. The separate **USB self-check** is direct only. Save each output. A successful handshake establishes only USB communication.
+1. With the vehicle disconnected, choose **Read board identity** over **USB serial** if a matching macOS callout is listed, or **Direct USB** for the raw nusb path. The separate **USB self-check** is direct only. Save each output. A successful handshake establishes only USB communication. For a separate, local test, keep the vehicle end disconnected and choose **Check firmware startup**. Review the transport before confirming. The test stops at a running firmware reply. [Expected results and limits](docs/serial-board.md#check-firmware-startup).
 2. For qualified bench testing, use an independently monitored, isolated bus. HS uses 500 kbit/s on pins 6/14 and MS uses 125 kbit/s on 3/11. The app checks board type 5, firmware 1.1.16.0 and bootloader 1.1.8.0. **Record CAN traffic** requests listen mode for four seconds on the selected bus and width. Electrical silence is unverified. **Discover UDS responders** sends VIN requests to a limited list of candidate addresses. Only a recognized L322 VIN matching the address format permits a fault request to that responder. Review every destination before confirming.
 3. **Systems → Find VIN…** opens **USB devices → Identify vehicle by VIN**. Review the [ten candidate addresses](TECHNICAL.md#vin-search) before confirming. The search stops at the first positive reply. A clean L322 match selects a candidate year and engine. Compare the VIN to the vehicle before any further test. The search does not read faults. Opening [the synthetic example](tests/fixtures/identify.log) from disk leaves your selected profile unchanged.
 4. **Scan both CAN buses** checks 20 candidate routes for 2007–09 or 16 for 2010–12. Select the matching year and engine first. Review the [address table and limitations](TECHNICAL.md#two-bus-survey). This checks HS first, then MS. Each fault request requires a matching VIN at that address. **Stop after request** preserves partial results. The model-year table excludes legacy and optical modules.

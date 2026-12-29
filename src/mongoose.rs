@@ -242,6 +242,7 @@ pub struct VehicleCapture {
 fn operation_mode(operation: &str) -> Option<Mode> {
     Some(match operation {
         "board" => Mode::Identify,
+        "startup" => Mode::StartupOnly,
         "pin8" => Mode::CheckPin8,
         "listen" => Mode::Listen(Bus::Hs11),
         "listen-hs29" => Mode::Listen(Bus::Hs29),

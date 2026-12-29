@@ -173,3 +173,88 @@ fn serial_cold_start_uses_board_queries_only_until_ready() {
         "{note}"
     );
 }
+
+#[test]
+fn disconnected_startup_never_opens_device_or_channel() {
+    for fault in [
+        "delay",
+        "conflict",
+        "lost jump",
+        "bad ack",
+        "wrong version",
+        "wrong boot",
+        "wrong type",
+        "lost poll",
+        "stale",
+    ] {
+        let mut peer = Cold {
+            fault,
+            ..Default::default()
+        };
+        let (note, log) = exchange(&mut peer, Mode::StartupOnly);
+        assert!(
+            log.is_empty() && !note.contains("received frames"),
+            "{note}"
+        );
+        assert_eq!(
+            note.starts_with("Started · Board 5 · status 1"),
+            fault == "delay",
+            "{note}"
+        );
+        assert_eq!(
+            note.contains("Incomplete session"),
+            fault != "delay",
+            "{note}"
+        );
+        let mut expected = vec![0x100, 0x109];
+        if fault != "conflict" {
+            expected.push(0x103);
+            if !matches!(fault, "lost jump" | "bad ack") {
+                expected.extend(vec![0x109; if fault == "delay" { 3 } else { 1 }]);
+            }
+        }
+        assert_eq!(peer.fake.ops, expected, "{fault}");
+    }
+    for fw_bad in [false, true] {
+        let mut peer = Fake {
+            fw_bad,
+            ..Default::default()
+        };
+        let (note, log) = exchange(&mut peer, Mode::StartupOnly);
+        assert_eq!(note.starts_with("Already running"), !fw_bad, "{note}");
+        assert!(log.is_empty());
+        assert_eq!(peer.ops, [0x100, 0x109]);
+    }
+    for name in ["startup", "cdc-startup"] {
+        let reply = crate::mongoose::jlr_capture(name.into(), false);
+        assert!(reply.note.contains("confirmation required") && reply.log.is_empty());
+    }
+}
+
+#[test]
+fn disconnected_serial_startup_stops_after_the_ready_reply() {
+    use serialport::{SerialPort, TTYPort};
+    use std::io::{Read, Write};
+    let (mut peer, host) = TTYPort::pair().unwrap();
+    peer.set_timeout(Duration::from_secs(3)).unwrap();
+    let other = std::thread::spawn(move || {
+        let mut cold = Cold::default();
+        for (i, op) in [0x109, 0x103, 0x109].into_iter().enumerate() {
+            let mut data = [0; 16];
+            peer.read_exact(&mut data).unwrap();
+            assert_eq!(data.as_slice(), request(DEVICE, op, i as u16 + 1, &[]));
+            cold.send(&data).unwrap();
+            for chunk in cold.fake.queue.drain(..) {
+                peer.write_all(&chunk).unwrap();
+            }
+        }
+        peer
+    });
+    let (note, log) = crate::mongoose::serial_survey_test(host, Mode::StartupOnly);
+    let mut peer = other.join().unwrap();
+    assert!(
+        note.starts_with("Started") && note.contains("nonzero tick") && log.is_empty(),
+        "{note}"
+    );
+    assert!(!matches!(peer.read(&mut [0; 16]), Ok(1..)));
+}

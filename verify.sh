@@ -115,7 +115,7 @@ RR_HEATER_FIXTURE="$PWD/tests/fixtures/ahcm.jsonl" check_package
 RR_CLIP_FIXTURE="$PWD/tests/timeline.csv" check_package
 RR_EXCHANGES_FIXTURE="$PWD/tests/fixtures/exchanges.csv" check_package
 RR_CLOCK_STEP_FIXTURE="$PWD/tests/fixtures/clockstep.csv" check_package
-for operation in readiness29 freeze29 vin29 cal29 fault29 obd29 calibration media address inspection identify pin8 parking heater body timeline; do
+for operation in readiness29 freeze29 vin29 cal29 fault29 obd29 calibration media address inspection identify startup pin8 parking heater body timeline; do
   RR_SCREEN="USB devices" RR_OPERATION="$operation" check_package
 done
 RR_SDD_MONITOR="" check_package

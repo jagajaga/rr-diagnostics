@@ -56,6 +56,7 @@ pub(crate) trait Pipe {
 }
 pub(crate) enum Mode {
     Identify,
+    StartupOnly,
     VinSearch(std::sync::Arc<SurveyControl>),
     CheckPin8,
     Timeline(Box<timeline::Recorder>),
@@ -106,6 +107,7 @@ impl Mode {
     fn check_startup(&self) -> Result<(), String> {
         match self {
             Self::Identify
+            | Self::StartupOnly
             | Self::CheckPin8
             | Self::Listen(_)
             | Self::Discover(_)
@@ -482,6 +484,7 @@ impl<T: Pipe> Link<'_, T> {
             return Ok(format!("{info}. No diagnostic payload sent."));
         }
         let running = BoardIdentity { state: 1, ..board };
+        let started = Instant::now();
         if board.state == 2 {
             if tick != 0 {
                 return Err("Conflicting bootloader state and firmware tick".into());
@@ -489,6 +492,19 @@ impl<T: Pipe> Link<'_, T> {
             self.command(DEVICE, 0x103, &[])?;
             self.wait_running(&mode, running, Instant::now() + Duration::from_secs(5))?;
             mode.check_startup()?;
+        }
+        if matches!(mode, Mode::StartupOnly) {
+            // A warm board may report state 1 before its first tick. Never
+            // jump a second time and never reach device or channel open.
+            if board.state == 1 && tick == 0 {
+                self.wait_running(&mode, running, Instant::now() + Duration::from_secs(5))?;
+            }
+            let source = if board.state == 2 { "Started" } else { "Already running" };
+            return Ok(format!(
+                "{source} · {} · nonzero tick verified in {} ms. No channel opened.",
+                running.summary(),
+                started.elapsed().as_millis()
+            ));
         }
         self.command(DEVICE, 3, &[])?;
         mode.check_startup()?;
@@ -520,7 +536,7 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Inspection(year, engine, control) => {
                 self.survey(year, &engine, &control, Scan::Inspection)?
             }
-            Mode::Identify | Mode::CheckPin8 => unreachable!(),
+            Mode::Identify | Mode::StartupOnly | Mode::CheckPin8 => unreachable!(),
             Mode::Parking(reference, _) => self.parking(reference)?,
             Mode::Body(reference, _) => self.body(reference)?,
             Mode::Heater(reference, _) => self.heater(reference)?,
@@ -761,7 +777,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
 
 pub(crate) fn exchange(io: &mut impl Pipe, mode: Mode) -> (String, String) {
     let mut link = link(io);
-    let identity_only = matches!(mode, Mode::Identify | Mode::CheckPin8);
+    let identity_only = matches!(mode, Mode::Identify | Mode::StartupOnly | Mode::CheckPin8);
     let label = match &mode {
         Mode::Parking(r, _) => Some(("PAM".to_string(), r.vin.clone())),
         Mode::Heater(r, _) => Some(("AHCM".to_string(), r.vin.clone())),

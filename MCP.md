@@ -69,7 +69,7 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 ## Request a 29-bit OBD VIN
 
-Use this separate Mode 09 read on an independently monitored, isolated bench. The first adapter check still requires the vehicle end disconnected. Neither the V168 nor a physical L322 has been validated.
+Use this separate Mode 09 read on an independently monitored, isolated bench. The first adapter check still requires the vehicle end disconnected. Only the [USB serial board check](docs/serial-board.md) has been verified on one physical adapter. Vehicle access remains unverified.
 
 1. With **Ask in app** and **Allow until quit** enabled, call `request_session` with `{"action":"vin29"}`. Compare the eight-character code, select the transport on the Mac and approve **Read 29-bit OBD VIN**. The client cannot specify a VIN, address, diagnostic command or transport.
 2. The app sends `09 00` to `18DB33F1` on HS-CAN, accepting up to eight sources. Exactly one must advertise VIN support. It requests `09 02` twice, requiring a matching recognized L322 VIN from that source, then repeats `09 00` to check all original masks. This permits four functional broadcasts and up to two physical ISO-TP flow controls. There is no fault read or write.

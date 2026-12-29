@@ -2,13 +2,35 @@
 
 The [first cable check](../MCP.md#first-cable-check-with-claude-persist-for-macos) starts with USB inventory. If you choose USB serial and approve the optional check, the Mac sends one board request over the serial port. Leave the vehicle end disconnected.
 
+## Physical adapter observation
+
+RR Diagnostics 0.3.73 on macOS identified one physical JLR adapter over USB serial. The initial USB watch found one matching serial port. A separate local approval returned the following board information with no vehicle recording attached.
+
+| Field | Observed value |
+| --- | --- |
+| USB ID and device release | 18E1:0104 · 0110 |
+| Board type | 5 |
+| State | 2 (bootloader) |
+| Installed firmware | 1.1.16.0 |
+| Bootloader | 1.1.8.0 |
+
+This confirms the USB serial identification path on one adapter. It gives no evidence about active firmware startup, Direct USB commands, CAN electrical behavior, vehicle wiring or ECU compatibility. Check each adapter independently. The SDD version on a listing does not identify a board revision.
+
+## Check firmware startup
+
+Keep the vehicle end disconnected. In **USB devices**, choose **Check firmware startup**, select **USB serial**, then **Review and run…**. Confirm only after checking that the adapter is isolated. The ordinary board read and the MCP board request never trigger startup.
+
+The test checks the board and both version fields. For a matching bootloader with zero tick, it asks the adapter to start the firmware already installed. No image is written. A successful response must identify the same board in state 1 with a nonzero tick. The result reports the time from the first board reply. A warm adapter skips the start request. The test ends before the device-open command, voltage query, or channel selection. A missing reply or identity change ends the attempt without another start command. Save the result and investigate any incomplete session before continuing.
+
+The [underlying sequence](../TECHNICAL.md#firmware-startup) follows independent captures. Automated tests use software peers and a macOS virtual serial port. Electrical silence requires independent measurement.
+
 ## Independent recording
 
 The [JLR Scanner transport report](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/F1_MONGOOSE_TRANSPORT.md#physical-acceptance) describes a Windows USB-only session with one 16-byte request and a 184-byte reply. The report treats the reply body as opaque. Using [a separate field layout](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/PROTOCOL.md#L366-L395), RR Diagnostics reads board type 5, status 2, firmware 1.1.16.0 and bootloader 1.1.8.0 from that reply. The disconnected check stops there, including when status is 2.
 
 The [serial tests](../src/mongoose/serial.rs) passed on an Apple Silicon Mac using a pseudo-terminal. The two driver functions used for local identification and approved board reads each sent the exact published request once, with sequence 1 and no echo. Both decoded the split reply. A timed read at the peer checks for extra bytes because a queue length check immediately after a write missed an injected byte on macOS. Synthetic replies exercise a bad verifier, both routing words, opcode, response flag, each sequence byte and failure status. Each failed without a retry.
 
-This verifies serial framing and parsing only. A pseudo-terminal bypasses USB enumeration, accessory approval, physical port configuration and cable firmware. The target V168 adapter and L322 remain unverified.
+This verifies serial framing and parsing only. A pseudo-terminal bypasses USB enumeration, accessory approval, physical port configuration and cable firmware. The physical board observation above is separate from these tests.
 
 ## Repeat the offline test
 

@@ -515,7 +515,7 @@ The [scripted tests](src/wire/tests/inspection_tests.rs) cover the two addressin
 
 ### Firmware startup
 
-The disconnected board check stops after identification. The detached pin 8 check requires already running firmware. Neither starts firmware.
+The [USB serial board check](docs/serial-board.md) stops after identification. The separate local **Check firmware startup** operation uses the same startup checks as an active session and returns before device open. For an already running adapter with a zero tick, this check waits for a matching nonzero tick without sending a jump. The detached pin 8 check requires already running firmware. Neither starts firmware.
 
 For approved active sessions, the driver checks the type and both version words. When a matching board reports state 2 and a zero tick, it requests the installed firmware once (0103). The driver waits for acknowledgement, then polls board info (0109) at 100 ms intervals with a five-second deadline. It waits through matching bootloader replies or a running state with a zero tick. A fresh state 1 reply with a nonzero tick is required after the jump before device open (0003). A board already in state 1 skips the jump. The driver rechecks type, versions and state after open. It never writes a firmware image.
 
@@ -527,7 +527,7 @@ A missing reply, conflicting state, changed version, unexpected frame or trailin
 | [Already running](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-inspect-20260912T2036.trace) reports status 7 with a specific message, then a zero open tick. | Only that exact message is accepted for status 7. A tick comparison across open cannot establish identity. |
 | The [serial bench report](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/evidence/F2_MONGOOSE_FIRMWARE_STATE_2026-09-06.md) observed running firmware by the first check at 241 ms. | The [polling policy](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/adr/ADR-0018-mongoose-firmware-handshake-and-resource-routes.md) is a host timeout. Actual startup time on the target V168 remains unknown. |
 
-The [cold-start tests](src/wire/tests/startup_tests.rs) simulate a USB peer and a serial pseudo-terminal. The [original serial reply](docs/serial-board.md) and B1 USB recording verify identification separately. No test establishes physical compatibility with the owner's adapter or L322.
+The [cold-start tests](src/wire/tests/startup_tests.rs) simulate a USB peer and a serial pseudo-terminal. The [original serial reply](docs/serial-board.md) and B1 USB recording verify identification separately. The separate physical board observation confirms identification only.
 
 ## Hardware evidence needed
 
