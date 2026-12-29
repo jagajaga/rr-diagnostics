@@ -11,7 +11,7 @@ test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$((G
 codesign --verify --deep --strict "$app"
 for component in "$app" "$app/Contents/Helpers/rr-mcp" "$app/Contents/Frameworks/Sparkle.framework"; do
   codesign --verify --strict -R '=anchor apple generic and certificate leaf[subject.OU] = "P7VZX463FJ" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$component"
-  codesign -dv --verbose=4 "$component" 2>&1 | grep -q 'flags=.*runtime'
+  codesign -dv --verbose=4 "$component" 2>&1 | grep 'flags=.*runtime' >/dev/null
 done
 xcrun stapler validate "$app"
 spctl --assess --type execute --verbose=2 "$app"
