@@ -26,9 +26,11 @@ enum MonitorMode: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, startup, pin8, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
+  case bench, board, startup, pin8, protocolCheck, hsIds, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
   var label: String {
     switch self {
+    case .protocolCheck: return "Check OBD protocol"
+    case .hsIds: return "Read HS software IDs"
     case .pin8: return "Check pin 8 setup"
     case .body: return "Read body faults (DS2)"
     case .heater: return "Read heater faults (DS2)"
@@ -75,7 +77,11 @@ enum AdapterAction: String, CaseIterable {
   var identifiesVehicle: Bool { self == .identify || self == .vin29 }
   var usesExtendedObd: Bool { self == .vin29 || self == .telemetry29 || self == .obd29 || self == .readiness29 || self == .fault29 || self == .cal29 || self == .freeze29 }
   var readsObd: Bool { self == .freeze || self == .calibration || (usesExtendedObd && !recordsObd) }
-  var usesSurveyControl: Bool { self == .identify || readsObd || scansModules }
+  var serialDiagnostic: Bool { self == .protocolCheck || self == .hsIds }
+  func supports(_ profile: Profile) -> Bool {
+    self != .hsIds || (profile.year == 2008 && profile.engine == "3.6 TDV8")
+  }
+  var usesSurveyControl: Bool { serialDiagnostic || self == .identify || readsObd || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
   var usesDS2: Bool { self == .parking || self == .heater || self == .body }
   var referenceGuide: URL {
@@ -97,6 +103,10 @@ enum AdapterAction: String, CaseIterable {
   }
   var detail: String {
     switch self {
+    case .protocolCheck:
+      return "Send 01 00 to 7DF. Try 18DB33F1 only after confirmed transmission and no OBD reply. Record all HS traffic in each window. Retry busy replies up to five times."
+    case .hsIds:
+      return "2008 3.6 TDV8 only. Check the cluster VIN (22 F190) first. If the profile matches, request software IDs (22 F188) from the engine, gearbox and ABS candidates."
     case .pin8:
       return
         "Disconnect the vehicle end. Request pin 8 at 9600 baud with even parity, then close the channel. No diagnostic message is sent."
@@ -185,6 +195,10 @@ enum AdapterAction: String, CaseIterable {
     return detail
   }
   func warning(_ route: CanRoute, serial: Bool = false, year: UInt16 = 0) -> String {
+    if serialDiagnostic {
+      return "USB serial · " + detail
+        + "\n\nIsolated bench only. HS-CAN at 500 kbit/s on pins 6/14. Close other tools. This may start the adapter firmware, wake modules and replace the open session. Logs can contain private vehicle data. Hardware unverified. No fault reads or writes."
+    }
     if self == .timeline {
       return (serial ? "USB serial · " : "Direct USB · ") + detail
         + " Isolated bench only. HS 500 kbit/s on pins 6/14, MS 125 kbit/s on pins 3/11. This may start the firmware. Simultaneous reception and electrical silence are unverified. Close other tools. Logs can contain private vehicle data."
@@ -610,7 +624,7 @@ enum RequestAccess: String, CaseIterable {
     {
       return "Adapter cleanup failed. Stop testing and review the report."
     }
-    if sessionJournal.contains("Incomplete session") {
+    if sessionJournal.contains("Incomplete session") || sessionJournal.contains("Incomplete protocol check") {
       return "Partial capture. Check the report before interpreting results."
     }
     return nil
@@ -1212,7 +1226,7 @@ enum RequestAccess: String, CaseIterable {
     }
   }
   func adapterReview(_ action: AdapterAction, route: CanRoute) -> AdapterReview {
-    let serial = action != .bench && transportSerial
+    let serial = action.serialDiagnostic || (action != .bench && transportSerial)
     let header = action == .timeline
       ? String(timelineSeconds) + " seconds · "
       : action.identifiesVehicle ? ""
@@ -1296,11 +1310,21 @@ enum RequestAccess: String, CaseIterable {
     runMedia: @escaping SurveyRunner = { year, engine, serial, control in
       mediaCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     },
+    runProtocol: @escaping @Sendable (SurveyControl) -> VehicleCapture = {
+      protocolCapture(confirmed: true, control: $0)
+    },
+    runStrategy: @escaping @Sendable (UInt16, String, SurveyControl) -> VehicleCapture = {
+      strategyCapture(year: $0, engine: $1, confirmed: true, control: $2)
+    },
     runSurvey: @escaping SurveyRunner = { year, engine, serial, control in
       surveyCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     }
   ) {
     guard !busy && !adapterActive && (!action.replacesSession || unsavedLog == nil) else { return }
+    if action.serialDiagnostic && (!serial || requestID != nil || !action.supports(profile)) {
+      notice = "Review the selected profile and USB serial operation in USB devices."
+      return
+    }
     if action.scansModules && action.routes(year: profile.year).isEmpty {
       notice = action.unsupportedYear
       return
@@ -1397,6 +1421,10 @@ enum RequestAccess: String, CaseIterable {
           return responses(read(serial, recording))
         }
         if let survey {
+          if action.serialDiagnostic {
+            let value = action == .hsIds ? runStrategy(year, engine, survey) : runProtocol(survey)
+            return ((header + [value.note]).joined(separator: "\n"), value.log)
+          }
           if action == .freeze { return responses(runFreeze(serial, survey)) }
           if action == .calibration { return responses(runCalibration(serial, survey)) }
           if action == .obd29 { return responses(runEmissions(serial, survey)) }
@@ -1416,7 +1444,8 @@ enum RequestAccess: String, CaseIterable {
       }.value
       usb = report
       if !log.isEmpty {
-        var result = await Task.detached { inspectLog(log: log, raw: action == .listen) }.value
+        let rawLog = action == .listen || action == .protocolCheck
+        var result = await Task.detached { inspectLog(log: log, raw: rawLog) }.value
         let boundRequest = measurement != nil || action.usesDS2 || obdMonitor || action == .address || action == .calibration || action.usesExtendedObd
         if boundRequest, requestID != nil { refreshRequest() }
         var savedLog = log
@@ -1451,7 +1480,7 @@ enum RequestAccess: String, CaseIterable {
           pendingReadings.append(contentsOf: recording.drain())
           result.samples = pendingReadings
         }
-        adopt(result, rawMode: action == .listen, log: savedLog)
+        adopt(result, rawMode: rawLog, log: savedLog)
         sessionJournal = usb
         if action.identifiesVehicle {
           // A log opened from disk must never change the selected profile.
@@ -1657,6 +1686,8 @@ enum RequestAccess: String, CaseIterable {
       defer { busy = false }
       do {
         let str = try Self.captureText(url)
+        // The discovery filter also admits normal broadcast traffic.
+        let rawMode = rawMode || str.hasPrefix("# rr-obd-probe-v1\n")
         let db = sdd
         let result = await Task.detached {
           if !rawMode, str.hasPrefix("# rr-scan-v1 "), let db {

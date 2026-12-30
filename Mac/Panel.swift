@@ -569,7 +569,9 @@ struct Desk: View {
           Picker("Operation", selection: $action) {
             ForEach(AdapterAction.allCases, id: \.self) { item in Text(item.label).tag(item) }
           }.labelsHidden().fixedSize()
-          if action != .bench {
+          if action.serialDiagnostic {
+            Text("USB serial").tagText()
+          } else if action != .bench {
             Picker("Transport", selection: $s.transportSerial) {
               Text("Direct USB").tag(false)
               Text("USB serial").tag(true)
@@ -577,7 +579,7 @@ struct Desk: View {
           }
           Button("Review and run…") { adapterConfirmation = s.adapterReview(action, route: route) }
             .disabled(
-              (action.replacesSession && s.unsavedLog != nil)
+              !action.supports(s.profile) || (action.replacesSession && s.unsavedLog != nil)
                 || (action.scansModules && targets.isEmpty) || (action.usesDS2 && review == nil))
           if s.adapterActive { ProgressView().controlSize(.small) }
         }.disabled(s.busy)
@@ -657,6 +659,14 @@ struct Desk: View {
               Text("Isolated test buses only · HS on 6/14, then MS on 3/11").foregroundStyle(amber)
             }
           }
+        } else if action.serialDiagnostic {
+          Text(action.supports(s.profile)
+            ? "Isolated bench only · HS on 6/14 · 500 kbit/s · Save the session before the next check."
+            : "Select 2008 · 3.6 TDV8 to enable this check.")
+            .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          if s.activeSurvey != nil && s.surveyAction == action {
+            SurveyActivity(lines: s.surveyActivity)
+          }
         } else if action.usesExtendedObd {
           Text("Isolated bench only · HS 29-bit · 500 kbit/s on 6/14").foregroundStyle(amber)
         } else if action.usesCAN {
@@ -666,7 +676,7 @@ struct Desk: View {
         if s.activeDS2 != nil {
           Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopDS2() }.disabled(
             s.stopping)
-        } else if s.activeSurvey != nil && (s.surveyAction != action || (action.readsObd && !action.identifiesVehicle)) {
+        } else if s.activeSurvey != nil && (s.surveyAction != action || action.serialDiagnostic || (action.readsObd && !action.identifiesVehicle)) {
           HStack {
             Text(s.surveyAction.label)
             Spacer()

@@ -1947,6 +1947,38 @@ private final class LoginPeer {
     precondition(!s.adapterActive && s.listeningFor == nil && s.notice.contains("0110"))
     precondition(s.unsavedLog == nil && s.capture == nil && !s.canShare)
     print("CAN listening · guarded consent, open logs, decline and revision mismatch passed")
+    s.transportSerial = false
+    s.choose(s.options.first { $0.year == 2010 }!)
+    precondition(!AdapterAction.hsIds.supports(s.profile))
+    s.runAdapter(.hsIds, route: .hs29, serial: true, runStrategy: { _, _, _ in fatalError() })
+    s.runAdapter(.protocolCheck, route: .hs11, serial: false, runProtocol: { _ in fatalError() })
+    s.runAdapter(.protocolCheck, route: .hs11, serial: true, requestID: freshListen,
+      runProtocol: { _ in fatalError() })
+    precondition(!s.busy && !s.adapterActive)
+    s.choose(s.options.first { $0.year == 2008 && $0.engine == "3.6 TDV8" }!)
+    let probeLog = "# rr-obd-probe-v1\n# result Incomplete protocol check\n"
+    for action in [AdapterAction.protocolCheck, .hsIds] {
+      let review = s.adapterReview(action, route: .hs11)
+      precondition(review.serial && review.warning.contains("USB serial") && action.supports(s.profile))
+      s.runAdapter(action, route: .hs11, serial: true,
+        runProtocol: { _ in VehicleCapture(note: "Discovery test · Incomplete protocol check", log: probeLog) },
+        runStrategy: { year, engine, _ in
+          precondition(year == 2008 && engine == "3.6 TDV8")
+          return VehicleCapture(note: "IDs test", log: "(1.000000) hs0 18DAF110#037F223100000000\n")
+        })
+      precondition(s.busy && s.adapterActive && s.surveyAction == action)
+      finish()
+      precondition(s.raw == (action == .protocolCheck) && s.unsavedLog != nil)
+      precondition(s.usb.contains(action == .protocolCheck ? "Discovery test" : "IDs test"))
+      if action == .protocolCheck { precondition(s.captureWarning != nil) }
+      s.discardCapture()
+    }
+    let probeURL = root.appendingPathComponent("probe.log")
+    try probeLog.write(to: probeURL, atomically: true, encoding: .utf8)
+    s.read(probeURL)
+    finish()
+    precondition(s.raw && s.capture?.truncated == true && s.capture?.faults.isEmpty == true)
+    print("OBD discovery and software checks · local serial only, consent, profile and capture modes passed")
     return
   }
   if !measurementsOnly {

@@ -7,6 +7,7 @@ pub(crate) mod freeze;
 pub(crate) mod freeze29;
 mod jlr;
 mod listen;
+pub(crate) mod protocol;
 pub(crate) use listen::listen_29;
 pub(crate) mod measurement;
 pub(crate) mod monitor;
@@ -179,6 +180,7 @@ struct Link<'a, T: Pipe> {
     log: String,
     count: usize,
     listen_ids: Option<std::collections::HashSet<u32>>,
+    probe: Option<protocol::Window>,
     channel: Option<u16>,
     opened: bool,
     filters: Vec<u32>,
@@ -230,6 +232,9 @@ impl<T: Pipe> Link<'_, T> {
         // even one with a plausible future sequence, is never bus traffic.
         if word(b, 4) & 0x8000 != 0 {
             return Err("Unexpected adapter reply outside the matching command".into());
+        }
+        if self.probe.is_some() {
+            return self.probe_ingest(b);
         }
         if self.listen_ids.is_some()
             && (word(b, 0) != 0 || Some(word(b, 2)) != self.channel || word(b, 4) != 9)
@@ -386,7 +391,18 @@ impl<T: Pipe> Link<'_, T> {
             (pin8::LINE, 6) => self.channel = Some(node),
             _ => {}
         }
+        if self.probe.is_some() && op == 8 {
+            self.check_probe_request(node, data)?;
+        }
         self.pipe.send(&request(node, op, seq, data))?;
+        if self.probe.is_some() && op == 8 {
+            writeln!(
+                self.log,
+                "# sent seq={seq} id={:X} data=0201000000000000",
+                u32::from_be_bytes(data[12..16].try_into().unwrap())
+            )
+            .unwrap();
+        }
         let deadline = Instant::now() + NORMAL;
         let deadline = limit.map_or(deadline, |end| end.min(deadline));
         while let Some(b) = self.next(deadline)? {
@@ -415,6 +431,9 @@ impl<T: Pipe> Link<'_, T> {
                     return Err("Short adapter response".into());
                 }
                 let status = long(&b, 12);
+                if self.probe.is_some() && op == 8 {
+                    writeln!(self.log, "# ack seq={seq} status={status:04X}").unwrap();
+                }
                 if !matches!((op, status), (_, 0) | (8, 0x100))
                     && !(op == 0x103 && status == 7 && &b[20..] == b"Board already in firmware\0")
                 {
@@ -885,6 +904,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         log: String::new(),
         count: 0,
         listen_ids: None,
+        probe: None,
         channel: None,
         opened: false,
         filters: vec![],
@@ -991,6 +1011,7 @@ mod tests {
     mod parts_tests;
     mod pin8_tests;
     mod power_tests;
+    mod protocol_tests;
     mod snapshot_tests;
     mod startup_reply_tests;
     mod startup_stop_tests;

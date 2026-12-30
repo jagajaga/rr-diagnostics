@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 #[derive(PartialEq, Eq)]
 pub(super) struct Target<K = nusb::DeviceId> {
     id: K,
-    release: u16,
+    pub(super) release: u16,
     config: Vec<u8>,
     pub(super) port: Option<String>,
 }

@@ -888,6 +888,16 @@ fn scan_log(log: &str, operation: &str) -> bool {
 
 #[uniffi::export]
 pub fn inspect_log(log: String, raw: bool) -> Analysis {
+    let obd_probe = log.lines().next() == Some(crate::wire::protocol::HEADER);
+    let id_check = log.lines().next() == Some(crate::wire::protocol::SOFTWARE_HEADER);
+    if obd_probe && !raw {
+        return Analysis {
+            damaged: 1,
+            truncated: true,
+            events: vec!["OBD discovery includes background traffic. Open as raw CAN.".into()],
+            ..Default::default()
+        };
+    }
     if raw && log.lines().next() == Some(timeline::HEADER) {
         let mut clip = timeline::read(&log);
         time_evidence::detect(&mut clip);
@@ -937,6 +947,19 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
             out.truncated = true;
             out.events.push("Stopped at 100000 lines".into());
             break;
+        }
+        if (obd_probe || id_check) && line.starts_with("# ") {
+            if line.starts_with("# result Incomplete") || line.contains("Cleanup incomplete") {
+                out.truncated = true;
+            }
+            // Console evidence is advisory. Never interpret a recorded command,
+            // acknowledgement or note as a response from the vehicle.
+            if line.len() <= 512 && out.events.len() < 500 {
+                out.events.push(format!("Recorder · {}", &line[2..]));
+            } else {
+                out.truncated = true;
+            }
+            continue;
         }
         if i == 0
             && !raw

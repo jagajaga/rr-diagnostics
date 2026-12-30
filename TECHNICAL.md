@@ -222,6 +222,8 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Read 29-bit OBD VIN | [Mode 09](#29-bit-obd-vin) on raw 0501 to 18DB33F1 | One VIN provider on 18DAF1xx, repeated VIN and support checks |
 | Read OBD identity | Channel 0601, ISO 15765, 7DF with 01 00 and 09 02 | 7E8, flow control on 7E0 |
 | Record 29-bit OBD telemetry | [Repeated Mode 01 reads](docs/obd29.md#record-repeated-readings) at 18DB33F1 | Up to 36 data and scale windows plus six mask windows, up to eight sources |
+| Check OBD protocol | Raw HS 0501, 11-bit then conditional 29-bit | USB serial, PID 00 only. Record each response window including silence |
+| Read HS software IDs | Raw HS 0501, 29-bit | USB serial, 2008 3.6 TDV8 only. Cluster F190 before three F188 requests |
 | Read 29-bit emissions | [Support and live values](docs/obd29.md) on raw 0501 to 18DB33F1 | Up to 22 requests with [scale rechecks](docs/obd29.md#pressure-and-airflow), eight 18DAF1xx addresses, no flow control |
 | Read 29-bit OBD faults | [Stored, pending and permanent](docs/fault29.md) on raw 0501 to 18DB33F1 | Physical flow control for validated first frames only |
 | Read 29-bit calibration IDs | [Service 09](#29-bit-emissions-software) on raw 0501 to 18DB33F1 | Rechecked identifiers and support masks, no VIN query |
@@ -448,6 +450,20 @@ One parked 2008 3.6 TDV8 was read over USB serial with a board 5 adapter, USB re
 | The cluster answered VIN and hardware ID reads and suspension answered a fault request. No diagnostic reply from HS 10 or 20 was seen with specific, family and wildcard receive filters. | No engine or ABS diagnosis. Filter comparison alone cannot establish cause, module state, alternate routing or ignition state. |
 
 The three VIN routes returned a 27-byte ISO-TP payload. After the positive service and DID came 17 VIN characters and exactly seven zeros. The raw log retains all four frames. The decoder accepts this variant only on those three routes for a recognized MY07–09 profile, after complete reassembly. The usual 20-byte form remains supported. The diagnostic source, response length and trailing bytes are checked separately.
+
+### Investigating a silent controller
+
+Two local, separately confirmed bench checks run on the USB serial path for revision 0110, board 5, firmware 1.1.16.0 and bootloader 1.1.8.0. They use HS on pins 6/14 at 500 kbit/s without the additional device open and close used by the normal survey. Both check adapter power indications, select pins, install filters and attempt cleanup. No new MCP command accepts CAN traffic. Save the private session before opening another. Neither check reads faults or changes configuration.
+
+**Check OBD protocol** uses separate raw channels. A [comparison Mongoose driver](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/docs/VALIDATION.md#L1094-L1100) observed that a pass-all 29-bit channel on another vehicle missed 11-bit traffic. The earlier L322 capture retained 29-bit traffic. Two 11-bit functional attempts were reported separately without independent bus recordings. The old capture used a separate reader.
+
+- Follow the width order in [ISO 15765-4:2005 §§4.2–4.3](https://law.resource.org/pub/us/cfr/ibr/inc/iso/iso.15765-4.2005.pdf#page=9). Send service 01 PID 00 on 7DF. Collect 7E8–7EF. Only after confirmed transmission, silence from that family and successful close may the next channel send to 18DB33F1 and collect 18DAF1xx. No physical requests. See [SavvyCAN response masks](https://github.com/collin80/SavvyCAN/blob/39045e315d5993e406ddfce0295182cb221c87f9/mcp/mcptools_transmit.cpp#L342-L367).
+- Record each width with a pass-all filter. Allow 200 ms before the first send. Observe 1300 ms after adapter confirmation plus at least 50 ms after late replies. Keep up to eight distinct responders. Retry only busy (7F 01 21), at most five times, with at least 200 ms after the window. Prior positive masks must repeat and busy sources must respond again. A refusal, malformed diagnostic response, missing confirmation or uncertain cleanup prevents fallback.
+- Open the saved file as raw CAN. Recorder comments include attempts, USB sends, adapter acknowledgements, completion indications and outcomes. Only incoming frames are frame evidence. The 50,000-frame limit and USB buffering can restrict observation. A transmit indication cannot prove delivery to an ECU. This is a bounded diagnostic comparison without a claim of standards conformance.
+
+**Read HS software IDs** requires a matching 2008 3.6 TDV8 profile from HS 60 via 22 F190. It asks HS 10, 18 and 20 in turn for 22 F188 with one exact reply filter at a time. A first frame must declare a 24-byte field and match the positive service and DID before continuation. Save as diagnostic responses. Recorder comments preserve refusals and silence even if the cluster never answers. An address or software number alone cannot confirm module identity.
+
+[SDD 169](https://diagnosticdelivery.jlrext.com/idscentral/SDD_169.00.001_FULL.exe) metadata in L322_200700_PCM_DIESEL_V8_CCF.vbf specifies CAN_HS and 10 hex. The 2010 generation uses a different scheme. IVS_Resolution_Stage_Optimisation.xml lines 62–77 and 771–806 include F188 in one conditional MY07 identification branch. Formatting record 20379 describes the field length. The [Discovery 3 read](https://github.com/jcianci12/discovery-3/blob/2b4c7b8c2ff728fbc2275d0b0b6b0bd6c125cedc/docs/PCM-OBD-READ-ATTEMPT-2026-12-21.md#L3-L30) is evidence on an L319 2.7 TDV6 only. The applicability of that branch and all three software reads on the L322 remain unverified.
 
 ### Two-bus survey
 

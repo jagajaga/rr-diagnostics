@@ -115,6 +115,7 @@ pub(super) struct Guard {
     // A separate immutable support bitmap per range and responder.
     masks: [Sources; BASES.len()],
     seen: Sources,
+    refusals: BTreeMap<u8, u8>,
     scales: Scales,
 }
 
@@ -212,10 +213,9 @@ impl Guard {
         if id & !0xff != RESPONSE || matches!(source, 0xf1 | 0xff) {
             return Err(format!("Unexpected 29-bit OBD source {id:08X}"));
         }
-        if self
-            .last_time
-            .is_some_and(|last| time < last || (time == last && self.seen.is_empty()))
-        {
+        if self.last_time.is_some_and(|last| {
+            time < last || (time == last && self.seen.is_empty() && self.refusals.is_empty())
+        }) {
             return Err("Repeated or reversed 29-bit OBD adapter time".into());
         }
         let first = *self.first_time.get_or_insert(time);
@@ -225,10 +225,19 @@ impl Guard {
             return Err("29-bit telemetry adapter time exceeded the recording limit".into());
         }
         self.last_time = Some(time);
-        if let [3, 0x7f, 1, code, ..] = frame {
+        if self.seen.len() + self.refusals.len() >= MAX_SOURCES
+            || self.seen.contains_key(&source)
+            || self.refusals.contains_key(&source)
+        {
             return Err(format!(
-                "{id:08X} · PID {pid:02X} · negative response {code:02X}"
+                "Duplicate or excessive 29-bit OBD responder {id:08X}"
             ));
+        }
+        // Keep listening to other responders until this window ends. No
+        // negative response can authorize a follow-up read or sample.
+        if let [3, 0x7f, 1, code, ..] = frame {
+            self.refusals.insert(source, *code);
+            return Ok(());
         }
         let length = match pid {
             0 | 1 | 0x20 | 0x40 | 0x41 | 0x4f | 0x50 => 6,
@@ -240,11 +249,6 @@ impl Guard {
         if frame[..3] != [length, 0x41, pid] {
             return Err(format!(
                 "{id:08X} · invalid single-frame reply for PID {pid:02X}"
-            ));
-        }
-        if self.seen.len() >= MAX_SOURCES || self.seen.contains_key(&source) {
-            return Err(format!(
-                "Duplicate or excessive 29-bit OBD responder {id:08X}"
             ));
         }
         if !self.eligible(source, pid) {
@@ -279,6 +283,16 @@ impl Guard {
 
     fn finish(&mut self, pid: u8) -> Result<(), String> {
         self.pid = None;
+        if !self.refusals.is_empty() {
+            return Err(self
+                .refusals
+                .iter()
+                .map(|(src, code)| {
+                    format!("18DAF1{src:02X} · PID {pid:02X} · negative response {code:02X}")
+                })
+                .collect::<Vec<_>>()
+                .join(" · "));
+        }
         let seen = std::mem::take(&mut self.seen);
         if seen.is_empty() {
             return Err(format!("No 29-bit OBD reply for PID {pid:02X}"));

@@ -18,6 +18,10 @@ Choose **RR Diagnostics → Check for Updates…** to install a newer [signed re
 
 Before connecting the adapter, [check the running app and helper](MCP.md#check-the-open-app-before-inserting-the-cable) from your AI client. After updating, restart both apps. Keep both ends unplugged until your chat confirms the Mac has saved its [starting USB list](MCP.md#prepare-a-usb-watch). Then connect the USB end alone.
 
+## Investigate a silent controller
+
+In **USB devices**, choose **Check OBD protocol** to record emissions replies and adapter confirmations, including a silent window. Save this as raw CAN. For a 2008 3.6 TDV8, **Read HS software IDs** checks the cluster VIN and then requests software numbers on the engine, gearbox and ABS routes. Save that session as diagnostic responses. These [two experimental bench checks](TECHNICAL.md#investigating-a-silent-controller) use USB serial. A missing reply leaves fault status unknown.
+
 ## Keep a private copy before changes
 
 Open **Archives** to [save an encrypted copy](docs/archives.md) of the open recording, the original SDD summary XML or both. Pairing checks the full VIN. Unlock the archive to verify it and extract the original files into a new folder. The app cannot restore a vehicle from these files.

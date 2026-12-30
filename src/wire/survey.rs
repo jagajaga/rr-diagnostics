@@ -40,6 +40,9 @@ impl SurveyControl {
     }
 }
 impl SurveyControl {
+    pub(super) fn activity(&self, line: String) {
+        self.activity.lock().unwrap().push(line);
+    }
     fn report(&self, index: usize, route: Route, detail: &str) {
         let line = format!(
             "{} · {} {:X} · {detail}",

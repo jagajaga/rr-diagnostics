@@ -723,3 +723,92 @@ fn survey_2008_diesel_after_busy_and_silent_opening() {
     assert_eq!((a.padded_vins, a.vins.len(), a.faults.len()), (3, 1, 3));
     assert_eq!(a.scan_outcome.unwrap().survey_fault_reads_skipped.len(), 17);
 }
+
+#[test]
+fn strategy_matches_cluster_before_three_software_reads() {
+    for year in [2008, 2010] {
+        let mut p = Peer::new(2008);
+        p.windows.clear();
+        let mut id = vec![0x62, 0xf1, 0x88];
+        id.extend(b"ID123");
+        id.resize(27, 0);
+        for addr in [0x60u32, 0x10, 0x18, 0x20] {
+            let mut w = Window {
+                bus: CAN,
+                tx: 0x18da00f1 | (addr << 8),
+                rx: 0x18daf100 | addr,
+                ..Default::default()
+            };
+            if addr == 0x60 {
+                let mut vin = identity(year);
+                if year == 2008 {
+                    vin.extend([0; 7]);
+                }
+                w.read(VIN, &vin, false);
+            } else {
+                w.read(
+                    [3, 0x22, 0xf1, 0x88, 0, 0, 0, 0],
+                    match addr {
+                        0x10 => &id,
+                        0x18 => &[],
+                        _ => UNSUPPORTED,
+                    },
+                    false,
+                );
+            }
+            p.windows.push_back(w);
+            if year != 2008 {
+                break;
+            }
+        }
+        let c = p.control.clone();
+        let r = protocol::strategy(&mut p, &c, || Ok(()));
+        assert!(p.windows.is_empty() && !p.active, "{}", r.note);
+        if year == 2008 {
+            for s in ["F188 returned", "No reply", "Refused (31)"] {
+                assert!(r.note.contains(s), "{}", r.note);
+            }
+            let a = crate::inspect_log(r.log, false);
+            assert_eq!(a.module_parts.len(), 1, "{:?}", a.events);
+            assert!(
+                a.events
+                    .iter()
+                    .any(|e| e.contains("TCM") && e.contains("No reply"))
+            );
+            assert!(!a.truncated && a.skipped == 0 && a.damaged == 0);
+            assert!(a.faults.is_empty());
+        } else {
+            assert!(r.note.contains("does not match"), "{}", r.note);
+        }
+    }
+}
+
+#[test]
+fn strategy_wrong_software_length_withholds_flow_control() {
+    let mut p = Peer::new(2008);
+    p.windows.clear();
+    let mut ipc = Window {
+        bus: CAN,
+        tx: 0x18da60f1,
+        rx: 0x18daf160,
+        ..Default::default()
+    };
+    ipc.read(VIN, &identity(2008), false);
+    p.windows.push_back(ipc);
+    let mut pcm = Window {
+        bus: CAN,
+        tx: 0x18da10f1,
+        rx: 0x18daf110,
+        ..Default::default()
+    };
+    pcm.steps.push_back((
+        [3, 0x22, 0xf1, 0x88, 0, 0, 0, 0],
+        vec![vec![0x10, 26, 0x62, 0xf1, 0x88, 1, 2, 3]],
+    ));
+    p.windows.push_back(pcm);
+    let c = p.control.clone();
+    let r = protocol::strategy(&mut p, &c, || Ok(()));
+    assert!(r.note.contains("Flow control withheld"), "{}", r.note);
+    assert!(p.windows.is_empty() && !p.active);
+    assert!(crate::inspect_log(r.log, false).truncated);
+}

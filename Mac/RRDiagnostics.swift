@@ -785,6 +785,10 @@ import SwiftUI
       }
       print("Archive · synthetic package check passed")
     }
+    if ProcessInfo.processInfo.environment["RR_VERIFY_PROTOCOL"] == "1" {
+      session.page = .adapter
+      session.choose(session.options.first { $0.year == 2008 && $0.engine == "3.6 TDV8" }!)
+    }
     if ProcessInfo.processInfo.environment["RR_VERIFY_PROGRESS"] == "1" {
       session.page = .adapter
       session.activeSurvey = SurveyControl()

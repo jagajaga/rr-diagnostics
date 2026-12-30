@@ -312,6 +312,7 @@ impl Peer {
         let first = &mut frames[0];
         match (n, self.case) {
             (_, "higher range") if pid == 0 => first[38] |= 1,
+            (1, "busy first") => first[32..36].copy_from_slice(&[3, 0x7f, 1, 0x21]),
             (1, "wrong size") => first[24] = 11,
             (1, "wrong index") => first[26] = 11,
             (1, "unknown op") => first[8] = 0x16,
@@ -741,6 +742,21 @@ fn invalid_window_stops_before_next_broadcast() {
             }
         }
     }
+}
+
+#[test]
+fn busy_first_keeps_the_other_reply_without_followup() {
+    let (note, log, sent) = run("busy first");
+    assert_eq!(sent, [0]);
+    assert!(
+        note.contains("Incomplete session") && note.contains("negative response 21"),
+        "{note}"
+    );
+    assert!(
+        log.contains("18DAF110#037F0121") && log.contains("18DAF118#064100"),
+        "{log}"
+    );
+    assert!(!emissions_log(log));
 }
 
 #[test]

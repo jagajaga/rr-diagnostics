@@ -2,6 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
+**Investigating missing replies** in USB devices includes two [experimental bench checks](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#investigating-a-silent-controller). Check OBD protocol records each attempted CAN format and preserves silent windows. Read HS software IDs checks the 2008 3.6 TDV8 cluster VIN before asking the engine, gearbox and ABS candidates for software numbers. The 29-bit emissions reader also keeps listening to other responders after a refusal. Both new checks require local approval and still need hardware validation.
+
 **In-app updates** are available under RR Diagnostics → Check for Updates… Enable daily checks if desired. Installation requires confirmation. Versions through 0.3.71 need one manual upgrade. Quit the old app and open the new copy from Applications. If the helper was in a temporary location, set up your AI client again and restart it.
 
 **Open at login and reconnect.** Choose **AI connection → Session requests → Remember** once. Allow RR Diagnostics in Login Items if macOS asks. The app accepts fresh requests on launch. Your previous approvals and shared recordings stay closed. **Off** revokes the session and stops automatic listening. **Allow until quit** keeps access temporary. [How startup works](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#remember-local-requests).

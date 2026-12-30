@@ -299,6 +299,60 @@ pub fn jlr_capture(operation: String, confirmed: bool) -> VehicleCapture {
     capture(mode, serial.is_some())
 }
 #[uniffi::export]
+pub fn protocol_capture(
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    serial_comparison(confirmed, control, false)
+}
+
+#[uniffi::export]
+pub fn strategy_capture(
+    year: u16,
+    engine: String,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    if year != 2008 || engine != "3.6 TDV8" {
+        return VehicleCapture {
+            note: "Requires the 2008 3.6 TDV8 profile".into(),
+            log: String::new(),
+        };
+    }
+    serial_comparison(confirmed, control, true)
+}
+
+fn serial_comparison(
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+    strategy: bool,
+) -> VehicleCapture {
+    let run = || -> Result<VehicleCapture, String> {
+        if !confirmed {
+            return Err("Explicit operator confirmation required".into());
+        }
+        control.check()?;
+        let _lock = ACTIVE.try_lock().map_err(|_| "Another session is active")?;
+        let (target, device, _) = board::inspect(true)?;
+        if target.release != 0x0110 {
+            return Err("Requires USB revision 0110".into());
+        }
+        let mut pipe = serial::open(target.port.as_deref().ok_or("Missing USB callout")?)?;
+        board::recheck(&target, &device)?;
+        let stable = || board::recheck(&target, &device);
+        Ok(if strategy {
+            crate::wire::protocol::strategy(&mut pipe, &control, stable)
+        } else {
+            crate::wire::protocol::run(&mut pipe, &control, stable)
+        })
+    };
+    run().unwrap_or_else(|note| VehicleCapture {
+        note,
+        log: String::new(),
+    })
+}
+
+#[uniffi::export]
 pub fn freeze29_capture(
     serial: bool,
     confirmed: bool,
