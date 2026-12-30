@@ -1,5 +1,5 @@
 //! Separate opt-in read for addresses where F190 is unavailable. Establish
-//! vehicle identity at the two fixed HS routes before any fault requests.
+//! vehicle identity on fixed HS routes before any fault requests.
 //! A fault reply alone never authorizes other operations on the responder.
 use super::{
     Link, Pipe, SurveyControl,
@@ -83,15 +83,55 @@ impl<T: Pipe> Link<'_, T> {
         .unwrap();
         self.start_raw(pbm.bus, false)?;
         for (route, status) in routes.iter().copied().zip(&mut opening) {
+            control.activity(format!(
+                "{} · HS {:X} · Checking VIN",
+                route.module, route.target.0
+            ));
             self.address_filter(route, control)?;
             *status = self.address_vin(route, control, until, year, engine, &mut vin)?;
             self.inbox.rx = None;
             self.remove_filter(route.bus.channel())?;
         }
-        if vin.is_none() {
-            return Err(
-                "No matching VIN from parking brake or powertrain. No faults requested.".into(),
-            );
+        // The 2008 diesel returned the same VIN on both routes repeatedly
+        // while the first pair were busy or silent. Require both controls
+        // before any fault request, and reuse these reads later in the pass.
+        let alternate = vin.is_none();
+        if alternate {
+            if year != 2008
+                || engine != "3.6 TDV8"
+                || !opening
+                    .iter()
+                    .all(|id| matches!(id, Identity::Silent | Identity::Refused(0x21)))
+            {
+                return Err(
+                    "No matching VIN from parking brake or powertrain. No faults requested.".into(),
+                );
+            }
+            for address in [0x60, 0x2b] {
+                let route = routes
+                    .iter()
+                    .copied()
+                    .find(|r| r.bus == pbm.bus && r.target.1 == 0x18daf100 | address)
+                    .ok_or("Missing backup VIN route")?;
+                control.activity(format!(
+                    "{} · HS {:X} · Check both backup VINs",
+                    route.module, route.target.0
+                ));
+                self.address_filter(route, control)?;
+                let id = self.address_vin(route, control, until, year, engine, &mut vin)?;
+                self.inbox.rx = None;
+                self.remove_filter(route.bus.channel())?;
+                if !matches!(id, Identity::Matched) {
+                    return Err(
+                        "Need matching cluster and suspension VINs. No faults requested.".into(),
+                    );
+                }
+            }
+            writeln!(
+                self.journal,
+                "Cluster and suspension VINs match · 2008 3.6 TDV8"
+            )
+            .unwrap();
         }
         let mut current = pbm.bus;
         let mut answered = 0;
@@ -123,9 +163,16 @@ impl<T: Pipe> Link<'_, T> {
                 route.candidate().source
             )
             .unwrap();
+            control.report(i, route, "Checking address");
             self.address_filter(route, control)?;
             let id = match opening.get(i) {
                 Some(&status) => status,
+                None if alternate
+                    && route.bus == pbm.bus
+                    && matches!(route.target.1, 0x18daf160 | 0x18daf12b) =>
+                {
+                    Identity::Matched
+                }
                 None => self.address_vin(route, control, until, year, engine, &mut vin)?,
             };
             let matched = match id {
@@ -137,21 +184,50 @@ impl<T: Pipe> Link<'_, T> {
                 }
             };
             if matches!(id, Identity::Refused(n) if !matches!(n, 0x11 | 0x31)) {
+                control.report(i, route, "VIN refused · Faults skipped");
                 writeln!(self.journal, "No verified VIN here · skipped fault request").unwrap();
             } else {
                 if !matched {
                     writeln!(self.journal, "Address only · no matching module VIN").unwrap();
                 }
+                control.report(
+                    i,
+                    route,
+                    if matched {
+                        "VIN matched · Reading faults"
+                    } else {
+                        "Address only · Reading faults"
+                    },
+                );
                 if let Some(data) = self.checked_query(route, control, Read::Faults, Some(until))? {
                     if !crate::capture::archive::valid_faults(&data) {
                         return Err("Ambiguous fault list. Address scan stopped.".into());
                     }
+                    control.report(
+                        i,
+                        route,
+                        &format!(
+                            "{} · {} fault records",
+                            if matched {
+                                "VIN matched"
+                            } else {
+                                "Address only"
+                            },
+                            (data.len() - 3) / 4
+                        ),
+                    );
                     answered += 1;
                     if !matched {
                         unconfirmed += 1;
                     }
                 } else if self.inbox.last_negative == Some(0) {
                     return Err("Invalid zero refusal code".into());
+                } else {
+                    control.report(
+                        i,
+                        route,
+                        &super::survey::no_reply("Faults", self.inbox.last_negative),
+                    );
                 }
             }
             self.inbox.rx = None;

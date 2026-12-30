@@ -309,6 +309,8 @@ Approve sharing only after inspecting the new reply log. Wait for `coverage.app_
 
 On an isolated test bench, enable **Ask in app** and the listener. Call `request_session` with `{"action":"address"}`. Compare the displayed code, review the profile, USB transport and [fixed addresses and VIN rules](TECHNICAL.md#scan-faults-by-address), then approve the read on the Mac. The client cannot supply an address or request bytes. A survey grant cannot authorize this operation.
 
+For a 2008 3.6 TDV8, when both first VIN reads are silent or busy, the Mac requires matching cluster and suspension VINs before it requests faults. A busy VIN response skips that address’s fault read. A saved HS watch is raw CAN. The local watch has no remote start command.
+
 Review the new result, including the VIN, before separately approving **Share snapshot**. Wait for the same code and action to reach `ready` in `coverage.app_session`. A changed request, stopped scan or incomplete response log cannot satisfy the request. Call `diagnose_session` to read `address_limits` and `address_results`. Each row identifies a bus and address. Treat `module` as a candidate. Report `identity` and `fault_response` separately. The optional refusal codes `vin_nrc` and `fault_nrc` are JSON integers. Display them as two hex digits.
 
 For an address that replied, call `module_evidence` with its exact source and offset. In the [synthetic example](tests/fixtures/address.log), `{"source":"hs0 18DAF118","offset":0}` returns an `address_result` with VIN refusal 0x31 and one fault. Silent addresses may have no source entry. A null count means no list was obtained. Zero means the ECU returned an empty list for the requested mask. Release the grant when done.

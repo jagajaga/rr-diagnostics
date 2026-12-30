@@ -586,6 +586,7 @@ struct Desk: View {
           .alert(item: $adapterConfirmation) { approved in
             let button = approved.action == .timeline
               ? "Choose folder…"
+              : approved.action == .hsWatch ? "Listen and record"
               : approved.action.replacesSession ? "Run on test bus" : "Vehicle disconnected · Run"
             return Alert(
               title: Text(approved.action.label + "?"),
@@ -660,7 +661,8 @@ struct Desk: View {
             }
           }
         } else if action.serialDiagnostic {
-          Text(action.supports(s.profile)
+          Text(action == .hsWatch ? "Listen only · Park safely · Changes in traffic do not prove ignition state."
+            : action.supports(s.profile)
             ? "Isolated bench only · HS on 6/14 · 500 kbit/s · Save the session before the next check."
             : "Select 2008 · 3.6 TDV8 to enable this check.")
             .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
@@ -679,8 +681,11 @@ struct Desk: View {
         } else if s.activeSurvey != nil && (s.surveyAction != action || action.serialDiagnostic || (action.readsObd && !action.identifiesVehicle)) {
           HStack {
             Text(s.surveyAction.label)
+            if s.surveyAction == .hsWatch {
+              Text("Window \(s.surveyStep) of 12").monospacedDigit()
+            }
             Spacer()
-            Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }
+            Button(s.stopping ? "Stopping…" : s.surveyAction == .hsWatch ? "Stop recording" : "Stop after request") { s.stopSurvey() }
               .disabled(s.stopping)
           }
         }

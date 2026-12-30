@@ -81,7 +81,7 @@ impl<T: Pipe> Link<'_, T> {
         }
         let width = if self.extended { 8 } else { 3 };
         if word(b, 4) != 9
-            || !(29..=36).contains(&b.len())
+            || !(28..=36).contains(&b.len())
             || status != if self.extended { 256 } else { 0 }
             || word(b, 20) != word(b, 22)
             || 24 + word(b, 22) as usize != b.len()
@@ -93,6 +93,16 @@ impl<T: Pipe> Link<'_, T> {
             return Err("Invalid CAN identifier or capture limit reached".into());
         }
         let data = &b[28..];
+        if data.is_empty() {
+            if id == target(self.extended) || expected(self.extended, id) {
+                return Err(format!("Empty frame on diagnostic ID {id:X}"));
+            }
+            // A DLC-zero background frame has no bytes for the log parser.
+            // Retain its identity and time without manufacturing a payload.
+            writeln!(self.log, "# empty {id:0width$X} adapter_us={stamp}").unwrap();
+            self.count += 1;
+            return Ok(());
+        }
         write!(
             self.log,
             "({}.{:06}) hs0 {id:0width$X}#",

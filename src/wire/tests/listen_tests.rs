@@ -198,3 +198,111 @@ fn listen_29_uses_serial_without_echo_and_waits_for_each_bus() {
         std::io::ErrorKind::TimedOut
     );
 }
+
+#[test]
+fn activity_watch_cancel_and_strict_approval() {
+    assert!(
+        crate::activity_capture(false, Default::default())
+            .log
+            .is_empty()
+    );
+    let control = SurveyControl::default();
+    let mut fake = Fake::default();
+    let r = listen::activity(&mut fake, &control, || {
+        if control.progress() > 0 {
+            control.stop();
+        }
+        true
+    });
+    assert!(r.note.contains("Incomplete session"), "{}", r.note);
+    assert!(!fake.ops.contains(&8) && fake.ops.ends_with(&[14, 7]));
+    assert!(crate::inspect_log(r.log.clone(), true).truncated);
+    assert!(crate::inspect_log(r.log, false).packets.is_empty());
+}
+
+#[test]
+fn invalid_expected_reply_is_never_silent() {
+    let mut fake = Fake::default();
+    let mut reader = link(&mut fake);
+    reader.channel = Some(CAN);
+    reader.extended = true;
+    reader.discovering = true;
+    reader.inbox.rx = Some(0x18daf110);
+    let mut data = Fake::incoming(CAN, 0x18daf110, &[7; 8]);
+    data[17] = 0;
+    assert!(reader.ingest(&data[4..]).unwrap_err().contains("18DAF110"));
+    reader.discovering = false;
+    reader.listen_ids = Some(Default::default());
+    reader.filters.push(1);
+    reader.ingest(&data[4..]).unwrap();
+    assert_eq!(reader.rejected_can, 1);
+    assert_eq!(reader.count, 0);
+}
+
+#[test]
+fn activity_watch_serial_windows() {
+    use serialport::{SerialPort, TTYPort};
+    use std::io::{Read, Write};
+    let (mut port, host) = TTYPort::pair().unwrap();
+    port.set_timeout(Duration::from_secs(25)).unwrap();
+    let handle = std::thread::spawn(move || {
+        let mut fake = Fake::default();
+        for (i, bits) in [11, 29, 11].into_iter().enumerate() {
+            let mut start = Instant::now();
+            let ops = if i == 0 {
+                vec![0x109, 12, 6, 18, 13, 14, 7]
+            } else {
+                vec![12, 6, 18, 13, 14, 7]
+            };
+            for op in ops {
+                let mut packet = vec![0; 16];
+                port.read_exact(&mut packet).unwrap();
+                packet.resize(usize::from(word(&packet, 0)) + 4, 0);
+                port.read_exact(&mut packet[16..]).unwrap();
+                assert_eq!(word(&packet, 8), op);
+                if op == 6 {
+                    assert_eq!(word(&packet, 4), CAN);
+                    assert_eq!(
+                        long(&packet, 16),
+                        if bits == 29 { 0x10000100 } else { 0x10000000 }
+                    );
+                }
+                if op == 13 {
+                    start = Instant::now();
+                }
+                if op == 14 {
+                    assert!(
+                        start.elapsed()
+                            >= Duration::from_millis(if bits == 29 { 19900 } else { 1950 })
+                    );
+                }
+                fake.send(&packet).unwrap();
+                for chunk in fake.queue.drain(..) {
+                    port.write_all(&chunk).unwrap();
+                }
+                if op == 13 && bits == 29 {
+                    std::thread::sleep(Duration::from_millis(2200));
+                    port.write_all(&Fake::incoming(CAN, 0x17b452b0, &[2; 8]))
+                        .unwrap();
+                }
+            }
+        }
+        port
+    });
+    let mut pipe = crate::mongoose::serial_test_pipe(host);
+    let c = SurveyControl::default();
+    let result = listen::activity(&mut pipe, &c, || true);
+    let _port = handle.join().unwrap();
+    assert_eq!(c.progress(), 12);
+    assert!(
+        result
+            .note
+            .contains("added 1 [17B452B0] · absent 1 [18DAF110]"),
+        "{}",
+        result.note
+    );
+    let a = crate::inspect_log(result.log, true);
+    assert_eq!(a.packets.len(), 4);
+    assert!(!a.truncated && a.faults.is_empty() && a.vins.is_empty());
+    assert_eq!(c.recent_routes().len(), 3);
+}

@@ -6,7 +6,7 @@ pub(crate) mod fault29;
 pub(crate) mod freeze;
 pub(crate) mod freeze29;
 mod jlr;
-mod listen;
+pub(crate) mod listen;
 pub(crate) mod protocol;
 pub(crate) use listen::listen_29;
 pub(crate) mod measurement;
@@ -180,6 +180,7 @@ struct Link<'a, T: Pipe> {
     log: String,
     count: usize,
     listen_ids: Option<std::collections::HashSet<u32>>,
+    rejected_can: usize,
     probe: Option<protocol::Window>,
     channel: Option<u16>,
     opened: bool,
@@ -293,6 +294,15 @@ impl<T: Pipe> Link<'_, T> {
                     || b.len() == 28
                     || flags & 0xc0000001 != 0
                 {
+                    if self.discovering && self.inbox.rx == Some(id) {
+                        return Err(format!(
+                            "Invalid frame on expected reply ID {id:X} · flags {flags:08X} · {} bytes",
+                            b.len() - 28
+                        ));
+                    }
+                    if self.listen_ids.is_some() && !self.filters.is_empty() {
+                        self.rejected_can += 1;
+                    }
                     return Ok(());
                 }
                 if self.channel == Some(ISO)
@@ -904,6 +914,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         log: String::new(),
         count: 0,
         listen_ids: None,
+        rejected_can: 0,
         probe: None,
         channel: None,
         opened: false,

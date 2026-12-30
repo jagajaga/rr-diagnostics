@@ -79,7 +79,8 @@ fn reconstruct(log: &str, a: &Analysis) -> Option<Vec<AddressResult>> {
     let [vin] = a.vins.as_slice() else {
         return None;
     };
-    let year = crate::identify(vin.clone())?.year;
+    let profile = crate::identify(vin.clone())?;
+    let year = profile.year;
     let routes = crate::survey_routes(year);
     let [pbm, pcm, ..] = routes.as_slice() else {
         return None;
@@ -123,15 +124,36 @@ fn reconstruct(log: &str, a: &Analysis) -> Option<Vec<AddressResult>> {
         windows.take(&pbm.source, 0x22)?,
         windows.take(&pcm.source, 0x22)?,
     ];
-    if !opening.iter().any(|r| matches!(r, Reply::Positive(_))) {
-        return None;
+    let alternate = !opening.iter().any(|r| matches!(r, Reply::Positive(_)));
+    let mut anchors = Vec::new();
+    if alternate {
+        if year != 2008
+            || profile.engine != "3.6 TDV8"
+            || !opening
+                .iter()
+                .all(|r| matches!(r, Reply::Silent | Reply::Refused(0x21)))
+        {
+            return None;
+        }
+        for source in ["hs0 18DAF160", "hs0 18DAF12B"] {
+            let Reply::Positive(data) = windows.take(source, 0x22)? else {
+                return None;
+            };
+            if data.strip_prefix(&[0x62, 0xf1, 0x90])? != vin.as_bytes() {
+                return None;
+            }
+            anchors.push((source, Reply::Positive(data)));
+        }
     }
     let mut skipped = meta.survey_fault_reads_skipped.iter();
     let mut results = Vec::with_capacity(routes.len());
     for (i, r) in routes.into_iter().enumerate() {
         let local = match opening.get(i) {
             Some(&reply) => reply,
-            None => windows.take(&r.source, 0x22)?,
+            None => match anchors.iter().find(|(source, _)| *source == r.source) {
+                Some((_, reply)) => *reply,
+                None => windows.take(&r.source, 0x22)?,
+            },
         };
         let identity = match local {
             Reply::Positive(data) if data.strip_prefix(&[0x62, 0xf1, 0x90])? == vin.as_bytes() => {

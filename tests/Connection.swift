@@ -1973,6 +1973,15 @@ private final class LoginPeer {
       if action == .protocolCheck { precondition(s.captureWarning != nil) }
       s.discardCapture()
     }
+    let watch = s.adapterReview(.hsWatch, route: .hs11)
+    precondition(watch.serial && watch.warning.contains("No diagnostic requests"))
+    let activityLog = "# rr-hs-watch-v1\n# window 1/12\n(1.000000) hs0 720#01020304\n"
+    s.runAdapter(.hsWatch, route: .hs11, serial: true, runWatch: { _ in
+      VehicleCapture(note: "HS watch", log: activityLog)
+    })
+    finish()
+    precondition(s.raw && s.unsavedLog == activityLog && s.capture?.packets.count == 1)
+    s.discardCapture()
     let probeURL = root.appendingPathComponent("probe.log")
     try probeLog.write(to: probeURL, atomically: true, encoding: .utf8)
     s.read(probeURL)

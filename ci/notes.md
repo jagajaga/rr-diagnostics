@@ -2,6 +2,10 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
+**2008 3.6 TDV8** now checks both cluster and suspension VINs before continuing an address scan when the first two addresses are busy or silent. The optional SDD index can decode a matching stored suspension snapshot. These changes have been tested offline. Live coverage remains unverified.
+
+**Watch HS traffic** in USB devices compares 12 windows of CAN traffic over USB serial. It requests listen mode and sends no diagnostic payloads. Save the raw recording before another check. See [what the counts mean](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#investigating-a-silent-controller).
+
 **Investigating missing replies** in USB devices includes two [experimental bench checks](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#investigating-a-silent-controller). Check OBD protocol records each attempted CAN format and preserves silent windows. Read HS software IDs checks the 2008 3.6 TDV8 cluster VIN before asking the engine, gearbox and ABS candidates for software numbers. The 29-bit emissions reader also keeps listening to other responders after a refusal. Both new checks require local approval and still need hardware validation.
 
 **In-app updates** are available under RR Diagnostics → Check for Updates… Enable daily checks if desired. Installation requires confirmation. Versions through 0.3.71 need one manual upgrade. Quit the old app and open the new copy from Applications. If the helper was in a temporary location, set up your AI client again and restart it.

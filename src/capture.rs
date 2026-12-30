@@ -888,13 +888,16 @@ fn scan_log(log: &str, operation: &str) -> bool {
 
 #[uniffi::export]
 pub fn inspect_log(log: String, raw: bool) -> Analysis {
-    let obd_probe = log.lines().next() == Some(crate::wire::protocol::HEADER);
+    let raw_session = matches!(
+        log.lines().next(),
+        Some(crate::wire::protocol::HEADER | crate::wire::listen::HEADER)
+    );
     let id_check = log.lines().next() == Some(crate::wire::protocol::SOFTWARE_HEADER);
-    if obd_probe && !raw {
+    if raw_session && !raw {
         return Analysis {
             damaged: 1,
             truncated: true,
-            events: vec!["OBD discovery includes background traffic. Open as raw CAN.".into()],
+            events: vec!["Recording includes background traffic. Open as raw CAN.".into()],
             ..Default::default()
         };
     }
@@ -948,7 +951,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
             out.events.push("Stopped at 100000 lines".into());
             break;
         }
-        if (obd_probe || id_check) && line.starts_with("# ") {
+        if (raw_session || id_check) && line.starts_with("# ") {
             if line.starts_with("# result Incomplete") || line.contains("Cleanup incomplete") {
                 out.truncated = true;
             }

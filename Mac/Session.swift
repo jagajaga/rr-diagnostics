@@ -26,9 +26,10 @@ enum MonitorMode: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, startup, pin8, protocolCheck, hsIds, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
+  case bench, board, startup, pin8, hsWatch, protocolCheck, hsIds, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
   var label: String {
     switch self {
+    case .hsWatch: return "Watch HS traffic"
     case .protocolCheck: return "Check OBD protocol"
     case .hsIds: return "Read HS software IDs"
     case .pin8: return "Check pin 8 setup"
@@ -77,7 +78,7 @@ enum AdapterAction: String, CaseIterable {
   var identifiesVehicle: Bool { self == .identify || self == .vin29 }
   var usesExtendedObd: Bool { self == .vin29 || self == .telemetry29 || self == .obd29 || self == .readiness29 || self == .fault29 || self == .cal29 || self == .freeze29 }
   var readsObd: Bool { self == .freeze || self == .calibration || (usesExtendedObd && !recordsObd) }
-  var serialDiagnostic: Bool { self == .protocolCheck || self == .hsIds }
+  var serialDiagnostic: Bool { self == .protocolCheck || self == .hsIds || self == .hsWatch }
   func supports(_ profile: Profile) -> Bool {
     self != .hsIds || (profile.year == 2008 && profile.engine == "3.6 TDV8")
   }
@@ -103,6 +104,8 @@ enum AdapterAction: String, CaseIterable {
   }
   var detail: String {
     switch self {
+    case .hsWatch:
+      return "Listen on HS for 24 seconds. Compare 11-bit traffic before and after a 20-second 29-bit recording. Each row compares two seconds with the first window of that format. No diagnostic requests."
     case .protocolCheck:
       return "Send 01 00 to 7DF. Try 18DB33F1 only after confirmed transmission and no OBD reply. Record all HS traffic in each window. Retry busy replies up to five times."
     case .hsIds:
@@ -142,7 +145,7 @@ enum AdapterAction: String, CaseIterable {
         "Check the audio gateway (ACM) first. Each module must return a matching VIN (22 F1 90) before a fault read (19 02 AF). This scan cannot test the optical ring."
     case .address:
       return
-        "Check VIN (22 F1 90) at PBM and PCM first. At least one must match the profile and all VINs must agree. Check each remaining address and read faults (19 02 AF) even after VIN silence or refusal 11 or 31. Other refusals skip the read. Includes ISO-TP flow control. No writes. New requests stop after 120 seconds. Logs can contain the VIN."
+        "Check VIN (22 F1 90) at PBM and PCM first. If both are silent or busy, the 2008 3.6 TDV8 can use matching VINs from both the cluster and suspension. Require a profile match and agreement across VINs. Check each remaining address and read faults (19 02 AF) even after VIN silence or refusal 11 or 31. Other refusals skip the read. Includes ISO-TP flow control. No writes. New requests stop after 120 seconds. Logs can contain the VIN."
     case .inspection:
       return
         "Each module must return a matching VIN before we read faults, stored snapshots and part numbers. Up to 32 snapshots per module and 64 in total. New requests stop after 180 seconds."
@@ -195,6 +198,10 @@ enum AdapterAction: String, CaseIterable {
     return detail
   }
   func warning(_ route: CanRoute, serial: Bool = false, year: UInt16 = 0) -> String {
+    if self == .hsWatch {
+      return "USB serial · " + detail
+        + "\n\nHS-CAN at 500 kbit/s on pins 6/14. Park safely. Close other tools. This may start the installed adapter firmware and replace the open session. Listen-only mode is requested. Electrical silence is unverified. Logs may contain private data. Traffic cannot establish ignition or module health."
+    }
     if serialDiagnostic {
       return "USB serial · " + detail
         + "\n\nIsolated bench only. HS-CAN at 500 kbit/s on pins 6/14. Close other tools. This may start the adapter firmware, wake modules and replace the open session. Logs can contain private vehicle data. Hardware unverified. No fault reads or writes."
@@ -1310,6 +1317,9 @@ enum RequestAccess: String, CaseIterable {
     runMedia: @escaping SurveyRunner = { year, engine, serial, control in
       mediaCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     },
+    runWatch: @escaping @Sendable (SurveyControl) -> VehicleCapture = {
+      activityCapture(confirmed: true, control: $0)
+    },
     runProtocol: @escaping @Sendable (SurveyControl) -> VehicleCapture = {
       protocolCapture(confirmed: true, control: $0)
     },
@@ -1422,7 +1432,8 @@ enum RequestAccess: String, CaseIterable {
         }
         if let survey {
           if action.serialDiagnostic {
-            let value = action == .hsIds ? runStrategy(year, engine, survey) : runProtocol(survey)
+            let value = action == .hsWatch ? runWatch(survey)
+              : action == .hsIds ? runStrategy(year, engine, survey) : runProtocol(survey)
             return ((header + [value.note]).joined(separator: "\n"), value.log)
           }
           if action == .freeze { return responses(runFreeze(serial, survey)) }
@@ -1444,7 +1455,7 @@ enum RequestAccess: String, CaseIterable {
       }.value
       usb = report
       if !log.isEmpty {
-        let rawLog = action == .listen || action == .protocolCheck
+        let rawLog = action == .listen || action == .protocolCheck || action == .hsWatch
         var result = await Task.detached { inspectLog(log: log, raw: rawLog) }.value
         let boundRequest = measurement != nil || action.usesDS2 || obdMonitor || action == .address || action == .calibration || action.usesExtendedObd
         if boundRequest, requestID != nil { refreshRequest() }
@@ -1687,7 +1698,7 @@ enum RequestAccess: String, CaseIterable {
       do {
         let str = try Self.captureText(url)
         // The discovery filter also admits normal broadcast traffic.
-        let rawMode = rawMode || str.hasPrefix("# rr-obd-probe-v1\n")
+        let rawMode = rawMode || str.hasPrefix("# rr-obd-probe-v1\n") || str.hasPrefix("# rr-hs-watch-v1\n")
         let db = sdd
         let result = await Task.detached {
           if !rawMode, str.hasPrefix("# rr-scan-v1 "), let db {

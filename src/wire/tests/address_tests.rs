@@ -812,3 +812,101 @@ fn strategy_wrong_software_length_withholds_flow_control() {
     assert!(p.windows.is_empty() && !p.active);
     assert!(crate::inspect_log(r.log, false).truncated);
 }
+
+fn backup_vin_peer(cluster: &[u8], suspension: Option<&[u8]>) -> Peer {
+    let mut p = Peer::new(2008);
+    p.windows[0].read(VIN, &[0x7f, 0x22, 0x21], false);
+    p.windows[1].read(VIN, &[], false);
+    for (i, (id, data)) in [(0x60u32, Some(cluster)), (0x2b, suspension)]
+        .into_iter()
+        .enumerate()
+    {
+        let Some(data) = data else { break };
+        let mut w = Window {
+            bus: CAN,
+            tx: 0x18da00f1 | (id << 8),
+            rx: 0x18daf100 | id,
+            ..Default::default()
+        };
+        w.read(VIN, data, id == 0x60 && !data.is_empty());
+        p.windows.insert(i + 2, w);
+    }
+    p
+}
+
+#[test]
+fn address_scan_2008_dual_vin_after_busy_uses_each_route_once() {
+    let vin = padded_vin();
+    let mut p = backup_vin_peer(&vin, Some(&vin));
+    for w in p.windows.iter_mut().skip(4) {
+        match w.rx {
+            0x18daf12a => continue,
+            0x18daf110 | 0x18daf12b | 0x18daf160 => {}
+            0x18daf180 => w.read(VIN, &vin, false),
+            0x18daf1c0 => w.read(VIN, UNSUPPORTED, false),
+            _ => w.read(VIN, &[], false),
+        };
+        let response = match w.rx {
+            0x18daf12b => hex("5902ff132b2220"),
+            0x18daf160 => hex("59027fc111112f"),
+            0x18daf180 => hex("5902fbe001112b"),
+            0x18daf1c0 => hex("59027f9811872ec1528728f0026228"),
+            _ => vec![],
+        };
+        w.read(FAULTS, &response, w.rx == 0x18daf1c0);
+    }
+    let mode = p.mode();
+    let (note, log) = exchange(&mut p, mode);
+    assert!(
+        note.contains("4 fault lists · 1 without a local VIN"),
+        "{note}"
+    );
+    let tagged = crate::annotate_scan(log.clone(), note.clone(), "address".into(), 2008);
+    assert!(crate::address_log(tagged.clone()), "{tagged}");
+    for invalid in [
+        tagged.replace("18DAF160", "18DAF12B"),
+        tagged.replace("037F2221", "037F2231"),
+        tagged
+            .lines()
+            .filter(|l| !l.contains("18DAF12B#10"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    ] {
+        assert!(!crate::address_log(invalid));
+    }
+    let a = p.finish((note, log), true);
+    assert_eq!((a.padded_vins, a.faults.len()), (3, 6));
+    assert_eq!(a.address_results[0].fault_response, "skipped");
+    for module in ["PCM", "VDM", "TCM"] {
+        let r = a
+            .address_results
+            .iter()
+            .find(|r| r.module == module)
+            .unwrap();
+        assert_eq!(r.fault_response, "silent");
+        assert_eq!(r.records, None);
+    }
+    let vim = a
+        .address_results
+        .iter()
+        .find(|r| r.module == "VIM")
+        .unwrap();
+    assert_eq!((vim.identity.as_str(), vim.records), ("refused", Some(3)));
+}
+
+#[test]
+fn address_scan_2008_both_backup_vins_must_match_before_faults() {
+    let vin = padded_vin();
+    let mut changed = vin.clone();
+    changed[19] = b'7';
+    for (a, b) in [
+        (&[][..], None),
+        (UNSUPPORTED, None),
+        (&vin[..], Some(&[][..])),
+        (&vin, Some(&changed[..])),
+    ] {
+        let mut p = backup_vin_peer(a, b);
+        p.windows.truncate(if b.is_none() { 3 } else { 4 });
+        p.run(false);
+    }
+}

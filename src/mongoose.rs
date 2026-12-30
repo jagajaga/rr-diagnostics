@@ -303,7 +303,7 @@ pub fn protocol_capture(
     confirmed: bool,
     control: std::sync::Arc<crate::SurveyControl>,
 ) -> VehicleCapture {
-    serial_comparison(confirmed, control, false)
+    serial_comparison(confirmed, control, Comparison::Obd)
 }
 
 #[uniffi::export]
@@ -319,13 +319,27 @@ pub fn strategy_capture(
             log: String::new(),
         };
     }
-    serial_comparison(confirmed, control, true)
+    serial_comparison(confirmed, control, Comparison::Strategy)
+}
+
+enum Comparison {
+    Obd,
+    Strategy,
+    Activity,
+}
+
+#[uniffi::export]
+pub fn activity_capture(
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    serial_comparison(confirmed, control, Comparison::Activity)
 }
 
 fn serial_comparison(
     confirmed: bool,
     control: std::sync::Arc<crate::SurveyControl>,
-    strategy: bool,
+    action: Comparison,
 ) -> VehicleCapture {
     let run = || -> Result<VehicleCapture, String> {
         if !confirmed {
@@ -340,10 +354,12 @@ fn serial_comparison(
         let mut pipe = serial::open(target.port.as_deref().ok_or("Missing USB callout")?)?;
         board::recheck(&target, &device)?;
         let stable = || board::recheck(&target, &device);
-        Ok(if strategy {
-            crate::wire::protocol::strategy(&mut pipe, &control, stable)
-        } else {
-            crate::wire::protocol::run(&mut pipe, &control, stable)
+        Ok(match action {
+            Comparison::Strategy => crate::wire::protocol::strategy(&mut pipe, &control, stable),
+            Comparison::Obd => crate::wire::protocol::run(&mut pipe, &control, stable),
+            Comparison::Activity => {
+                crate::wire::listen::activity(&mut pipe, &control, || stable().is_ok())
+            }
         })
     };
     run().unwrap_or_else(|note| VehicleCapture {

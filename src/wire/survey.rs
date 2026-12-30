@@ -43,7 +43,7 @@ impl SurveyControl {
     pub(super) fn activity(&self, line: String) {
         self.activity.lock().unwrap().push(line);
     }
-    fn report(&self, index: usize, route: Route, detail: &str) {
+    pub(super) fn report(&self, index: usize, route: Route, detail: &str) {
         let line = format!(
             "{} · {} {:X} · {detail}",
             route.module,
@@ -172,7 +172,7 @@ pub fn survey_routes(year: u16) -> Vec<CandidateRoute> {
     plan(year).into_iter().map(Route::candidate).collect()
 }
 
-fn no_reply(service: &str, negative: Option<u8>) -> String {
+pub(super) fn no_reply(service: &str, negative: Option<u8>) -> String {
     match negative {
         Some(0x21) => format!("{service} · Busy (21)"),
         Some(nrc) => format!("{service} · Refused ({nrc:02X})"),

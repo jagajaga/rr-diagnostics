@@ -6,6 +6,7 @@ struct Listen<'a, T, F> {
     io: &'a mut T,
     stable: F,
     opening: bool,
+    standard: bool,
 }
 
 impl<T: Pipe, F: Fn() -> bool> Pipe for Listen<'_, T, F> {
@@ -24,6 +25,9 @@ impl<T: Pipe, F: Fn() -> bool> Pipe for Listen<'_, T, F> {
         let allowed = match (node, op) {
             (DEVICE, 0x109 | 0x103) | (CAN | MS, 7) => data.is_empty(),
             (DEVICE, 12) => data == [3, 0, 0, 0],
+            (CAN, 6) if self.standard => data == [0, 0, 0, 0x10, 0x20, 0xa1, 7, 0],
+            (CAN, 13) if self.standard => data == [0, 0, 0, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0],
+            (MS, _) if self.standard => false,
             (CAN, 6) => data == [0, 1, 0, 0x10, 0x20, 0xa1, 7, 0],
             (MS, 6) => data == [0, 1, 0, 0x10, 0x48, 0xe8, 1, 0],
             (CAN, 18) => data == [1, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0],
@@ -57,6 +61,7 @@ pub(crate) fn listen_29(
         io,
         stable,
         opening: false,
+        standard: false,
     };
     let mut link = link(&mut pipe);
     let (board, tick) = link.identify(&Mode::StartupOnly)?;
@@ -116,6 +121,7 @@ mod tests {
             io: &mut NoWrites,
             stable: || true,
             opening: false,
+            standard: false,
         };
         for packet in [
             request(CAN, 8, 1, &[0; 24]),
@@ -134,5 +140,140 @@ mod tests {
         let mut wrong = request(CAN, 7, 1, &[]);
         wrong[12] = 1;
         assert!(protected.send(&wrong).is_err());
+    }
+}
+
+pub(crate) const HEADER: &str = "# rr-hs-watch-v1";
+
+fn changes(
+    ids: &std::collections::BTreeSet<u32>,
+    baseline: &std::collections::BTreeSet<u32>,
+) -> String {
+    let diff = |a: &std::collections::BTreeSet<u32>, b: &std::collections::BTreeSet<u32>| {
+        let n = a.difference(b).count();
+        let mut list = a
+            .difference(b)
+            .take(6)
+            .map(|id| format!("{id:X}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if n > 6 {
+            write!(list, " …").unwrap();
+        }
+        format!("{n} [{list}]")
+    };
+    format!(
+        "added {} · absent {}",
+        diff(ids, baseline),
+        diff(baseline, ids)
+    )
+}
+
+// Observe separate channel widths. Never issue an op 8 or infer vehicle
+// status from how much broadcast traffic an adapter happened to report.
+pub(crate) fn activity(
+    io: &mut impl Pipe,
+    control: &SurveyControl,
+    stable: impl Fn() -> bool,
+) -> crate::VehicleCapture {
+    use std::collections::BTreeSet;
+    let mut pipe = Listen {
+        io,
+        stable: || control.check().is_ok() && stable(),
+        opening: false,
+        standard: false,
+    };
+    let mut link = link(&mut pipe);
+    writeln!(link.log, "{HEADER}").unwrap();
+    let mut step = 0;
+    let result = (|| -> Result<(), String> {
+        control.check()?;
+        let (board, tick) = link.identify(&Mode::StartupOnly)?;
+        control.check()?;
+        link.ensure_running(&Mode::StartupOnly, board, tick)?;
+        let mut first: [Option<BTreeSet<u32>>; 2] = [None, None];
+        for (bus, n) in [(Bus::Hs11, 1), (Bus::Hs29, 10), (Bus::Hs11, 1)] {
+            control.check()?;
+            link.pipe.standard = !bus.extended();
+            link.pipe.opening = false;
+            link.listen_ids = Some(Default::default());
+            let bits = if bus.extended() { 29 } else { 11 };
+            link.power()?;
+            if !link.rx.is_empty() {
+                return Err("Unexpected data before opening CAN".into());
+            }
+            let capture = (|| -> Result<(), String> {
+                link.start_raw(bus, true)?;
+                link.add_filter(CAN, &bus.filter(None))?;
+                for _ in 0..n {
+                    control.check()?;
+                    if !(link.pipe.stable)() {
+                        return Err("USB connection changed".into());
+                    }
+                    step += 1;
+                    control
+                        .step
+                        .store(step, std::sync::atomic::Ordering::Release);
+                    let initial = link.count;
+                    let rejected = link.rejected_can;
+                    let prefix = format!("{step}/12 · {bits}-bit");
+                    writeln!(link.log, "# window {prefix}").unwrap();
+                    let end = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < end {
+                        control.check()?;
+                        if let Some(frame) =
+                            link.next(end.min(Instant::now() + Duration::from_millis(100)))?
+                        {
+                            link.ingest(&frame)?;
+                        }
+                    }
+                    let ids: BTreeSet<_> = link.listen_ids.as_mut().unwrap().drain().collect();
+                    let line = format!(
+                        "{prefix} · {} frames · {} IDs · {} excluded",
+                        link.count - initial,
+                        ids.len(),
+                        link.rejected_can - rejected
+                    );
+                    let reference = &mut first[usize::from(bus.extended())];
+                    let difference = if let Some(baseline) = reference {
+                        changes(&ids, baseline)
+                    } else {
+                        *reference = Some(ids);
+                        "First window for this format".into()
+                    };
+                    control.activity(format!("{line} · {difference}"));
+                    writeln!(link.journal, "{line} · {difference}").unwrap();
+                    writeln!(link.log, "# observed {line} · {difference}").unwrap();
+                }
+                Ok(())
+            })();
+            if link.pipe.opening {
+                let errors = link.close();
+                if !errors.is_empty() {
+                    return Err(format!("Cleanup uncertain · {}", errors.join(" · ")));
+                }
+            }
+            capture?;
+            control.check()?;
+            if !(link.pipe.stable)() {
+                return Err("USB connection changed".into());
+            }
+        }
+        Ok(())
+    })();
+    let mut note=match result{
+        Ok(()) if link.count>0=>"HS traffic recorded. Changes are relative to the first two seconds of each format. Ignition and module status unknown.".to_owned(),
+        Ok(())=>"Incomplete session · No frames recorded. Check the adapter and bus.".to_owned(),
+        Err(e)=>format!("Incomplete session · {e}"),
+    };
+    link.supply.report(&mut note);
+    for line in note.lines() {
+        writeln!(link.log, "# result {line}").unwrap();
+    }
+    note.push('\n');
+    note.push_str(&link.journal);
+    crate::VehicleCapture {
+        note,
+        log: link.log,
     }
 }

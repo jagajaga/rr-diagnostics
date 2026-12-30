@@ -50,7 +50,13 @@ impl Pipe for Probe {
             reply.extend(done);
         }
         match self.scenario {
-            "two" => {
+            "empty-target" | "two" => {
+                let mut empty = yes(if self.scenario == "two" { 0x444 } else { 0x7e8 });
+                empty.truncate(32);
+                empty[..2].copy_from_slice(&28u16.to_le_bytes());
+                empty[2..4].copy_from_slice(&(28u16 ^ 0x51e6).to_le_bytes());
+                empty[24..28].copy_from_slice(&[4, 0, 4, 0]);
+                reply.extend(empty);
                 reply.extend(yes(0x7e8));
                 reply.extend(yes(0x456));
                 reply.extend(yes(0x7ef));
@@ -105,6 +111,7 @@ fn discovery_keeps_all_and_stops_at_first_width() {
     let result = check("two", &[0x7df]);
     assert!(result.note.starts_with("OBD support"), "{}", result.note);
     assert!(result.note.contains("2 masks") && result.log.contains("456#"));
+    assert!(result.log.contains("# empty 444 adapter_us="));
     assert_eq!(result.log.matches("# confirmed").count(), 1);
     let result = check("mixed", &[0x7df, 0x18db33f1, 0x18db33f1]);
     assert!(result.note.starts_with("OBD support"), "{}", result.note);
@@ -132,6 +139,7 @@ fn discovery_never_switches_after_ambiguity() {
     for case in [
         "refused",
         "wrong",
+        "empty-target",
         "duplicate",
         "malformed",
         "early",

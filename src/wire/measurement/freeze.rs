@@ -35,6 +35,68 @@ impl Sdd {
             }
         }
 
+        // A complete MY07 RLM record combines two shared fields, two
+        // module-wide fields and model-qualified status bits. Only admit
+        // this exact layout offline. Never widen live 22 selections.
+        if self.verified
+            && profile.year == 2008
+            && profile.engine == "3.6 TDV8"
+            && frame.source == "hs0 18DAF12B"
+            && frame.record == 0x10
+            && count == 5
+            && frame.data.len() == 20
+            && [0, 6, 11, 14, 17]
+                .iter()
+                .enumerate()
+                .all(|(i, &pos)| frame.data[pos..pos + 2] == [0xdd, i as u8])
+        {
+            let route = available.get(&0xdd03)?.route;
+            if route.module != "RLM" {
+                return None;
+            }
+            let rows = self.fields(profile.year, &profile.engine, "DD0");
+            for (did, size, module) in [
+                (0xdd00, 4, ""),
+                (0xdd01, 3, "RLM"),
+                (0xdd02, 1, "RLM"),
+                (0xdd04, 1, ""),
+            ] {
+                let id = format!("{did:04X}");
+                let mut matching = rows.iter().filter(|m| {
+                    m.identifier == id && (m.module.is_empty() || m.module == route.module)
+                });
+                let mut m = matching.next()?.clone();
+                if matching.next().is_some()
+                    || m.module != module
+                    || !m.group.is_empty()
+                    || !m.engine.is_empty()
+                    || !m.subtype.is_empty()
+                    || m.length != size
+                {
+                    return None;
+                }
+                if module.is_empty() {
+                    m.module = "Shared".into();
+                }
+                let fields = super::unique_layout(vec![m], size)?;
+                if available
+                    .insert(
+                        did,
+                        super::Selection {
+                            route,
+                            did,
+                            size,
+                            fields,
+                            raw_count: false,
+                        },
+                    )
+                    .is_some()
+                {
+                    return None;
+                }
+            }
+        }
+
         let mut remaining = frame.data.as_slice();
         let mut values = Vec::new();
         for _ in 0..count {
@@ -146,6 +208,43 @@ mod tests {
         assert!(values.iter().all(|v| v.signal.ends_with("kg/h")));
         frame.data[5] = 4;
         assert!(db.freeze_values(VIN.into(), frame).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the private SDD 169 index"]
+    fn check_factory_snapshot_rlm_shared_fields() {
+        let db = Sdd::open(std::env::var("RR_SDD_TEST_INDEX").unwrap());
+        let mut f = FreezeFrame {
+            source: "hs0 18DAF12B".into(),
+            count: 5,
+            record: 16,
+            data: vec![
+                0xdd, 0, 0, 0, 0, 100, 0xdd, 1, 0, 1, 0, 0xdd, 2, 49, 0xdd, 3, 1, 0xdd, 4, 60,
+            ],
+            ..single()
+        };
+        let r = db.freeze_values(VIN.into(), f.clone());
+        assert_eq!(r.len(), 6);
+        assert_eq!(r[1].value, 256.);
+        assert_eq!(r[2].value, 12.25);
+        assert!(r[2].signal.starts_with("RLM DD02"));
+        assert_eq!(r[3].state.as_deref(), Some("Yes"));
+        assert_eq!(r[4].state.as_deref(), Some("No"));
+        assert_eq!(r[5].value, 20.);
+        assert!(
+            db.selections(2008, "3.6 TDV8")
+                .iter()
+                .all(|v| v.route.module != "RLM" || !matches!(v.did, 0xdd00..=0xdd02 | 0xdd04))
+        );
+        assert!(
+            db.freeze_values("SALLMAM739A123456".into(), f.clone())
+                .is_empty()
+        );
+        f.record = 1;
+        assert!(db.freeze_values(VIN.into(), f.clone()).is_empty());
+        f.record = 16;
+        f.data[18] = 3;
+        assert!(db.freeze_values(VIN.into(), f).is_empty());
     }
 
     // Build one synthetic, reverse-order record per source from the verified
