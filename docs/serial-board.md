@@ -14,7 +14,21 @@ RR Diagnostics 0.3.73 on macOS identified one physical JLR adapter over USB seri
 | Installed firmware | 1.1.16.0 |
 | Bootloader | 1.1.8.0 |
 
-This confirms the USB serial identification path on one adapter. It gives no evidence about active firmware startup, Direct USB commands, CAN electrical behavior, vehicle wiring or ECU compatibility. Check each adapter independently. The SDD version on a listing does not identify a board revision.
+In a separate operator-reported check with RR Diagnostics 0.3.75, Direct USB could not claim interface 0 exclusively (0xe00002c5). No control request was sent. USB serial started the installed firmware and returned state 1 with a nonzero tick after 102 ms. The reported board type and both versions matched the table. The separate pin 8 check acknowledged selection and the 9600 8E1 request. No diagnostic payload was sent. The operator reported the app output. There is no independent electrical trace of these steps.
+
+Check each adapter independently. The SDD version on a listing does not identify a board revision. Neither this observation nor an accepted serial setting verifies parity, pin routing or any vehicle module.
+
+## One guided check
+
+The [guided MCP request](../MCP.md#one-approval-for-a-disconnected-adapter) uses USB serial. Leave the vehicle end disconnected throughout. The combined sequence has been tested on virtual Mac serial ports. Only the individual observations above have been reported on a physical adapter.
+
+The app checks the board, starts its installed firmware if needed and requires a running tick. It then requests pin 8 setup, HS listen mode at 500 kbit/s on pins 6/14 and MS listen mode at 125 kbit/s on pins 3/11, one channel at a time. Each CAN channel gets separate 11-bit and 29-bit pass filters. The app removes the filters in reverse order and closes each channel. It stops on a failed stage, unsolicited traffic during a command or uncertain cleanup. Keep the vehicle unplugged after any result. No diagnostic transmit command is allowed.
+
+The [independent filter experiments](https://github.com/Oleg-mk/jlr-scanner/blob/11f3ad31ce0527a4ea74596f9aa6a931046c83fe/docs/adr/ADR-0043-one-pass-filter-on-every-can-channel-before-it-listens.md) are evidence about adapter commands. Acknowledgements and a zero frame count cannot establish reception or electrical silence.
+
+### Before connecting to a vehicle
+
+On an isolated, powered test bus, a qualified operator needs a known source and independent instrumentation. Record the adapter revision, channel, pin pair, rate and reference trace. Use **USB devices → Record CAN traffic** to compare known 11-bit and 29-bit traffic on each route. Verify actual frame IDs, data, timing, separation between buses and behavior on disconnection. Independently check for transmitted frames, ACKs and error signaling throughout startup, operation and close. A receive log alone cannot prove silence. Stop on any mismatch. Pin 8 needs a separate electrical check and a matching independent controller recording. Follow the [hardware evidence requirements](../TECHNICAL.md#hardware-evidence-needed) before planning a vehicle read.
 
 ## Check firmware startup
 

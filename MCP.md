@@ -38,6 +38,15 @@ With RR Diagnostics open and **Allow until quit** enabled, call `check_connectio
 
 [Claude-Persist keeps a running helper](https://github.com/jagajaga/claude-persist-apps/blob/18e9ce198dd43057f8bab59797d0806aa3b58fce/desktop/src/main/kotlin/me/jagajaga/persist/desktop/hands/LocalMcp.kt#L83-L153) while its configuration is unchanged. Replacing the app bundle at the same path can leave a previous helper running. Restart before watching for USB insertion. Keep the same helper running from discovery through board review. A successful version check cannot establish device compatibility or grant access. The reported `vehicle_verified` is always false.
 
+### One approval for a disconnected adapter
+
+After client setup, keep **Allow until quit** on for this session. Close other diagnostic tools. **Copy USB request** now selects the guided route when a single matching Mac serial port is available. If absent, the copied prompt can ask for the separate identification-only check below.
+
+1. Require a matching, ready app and helper with USB identification enabled. Use the [USB watch](#prepare-a-usb-watch). If a known 18E1:0104 is already on USB with the vehicle end disconnected, a single `collect_usb` with `{"wait_seconds":3}` can sample it again. Require `stable_samples: true`, `metadata.status: reference_layout_only` and `metadata.one_matching_serial_port: true`.
+2. Within 60 seconds ask for `request_session` with `{"action":"adapter_check"}` once. Show the code. Match it in **AI connection**. Verify that the vehicle end is physically unplugged before pressing **Vehicle unplugged · Run and share**. The app selects USB serial automatically. This one approval authorizes the [fixed setup checks](docs/serial-board.md#one-guided-check) and sharing the limited result. It cannot authorize a recording or ECU access.
+3. Wait for the same action and code in `coverage.app_session` with state `ready`. Read only `app_session.board`. Report the result and any failed stage. Release this request with `request_session` action `release`. Stop on refusal, expiry or error. Do not retry or fall back to another transport. A successful result is `setup_acknowledged`. The app has no independent evidence of routing, reception, electrical silence or vehicle compatibility.
+4. `coverage.request_access` lists the helper's supported actions by scope. Configuration flags describe startup options. They do not prove a running connection or authorize a request. Fresh recordings and scans have separate operator approvals and bench restrictions. The helper accepts no raw commands or ECU writes.
+
 ### Optional board check with any supported client
 
 After updating the app, quit and reopen RR Diagnostics and your AI client so the app and MCP helper use the same board format. The app rejects the older request before approval. A rejected or expired request needs a new USB watch. Keep the same cable connected throughout. If the Mac reports a changed connection, decline the request, release the session and start a fresh watch. Reconnecting even the same cable can change its USB identity.

@@ -54,8 +54,8 @@ struct Connection {
       + "Only then tell me to plug the Mongoose USB end into the Mac with the vehicle end disconnected. "
       + "Immediately call collect_usb with the returned watch_id and wait_seconds 90, omitting arm. Both calls share one 90-second window. "
       + "Report the identifier, revision, interfaces, endpoint layout, available serial route and any uncertainty. "
-      + "Stop unless metadata.status is reference_layout_only. Only with me present and the vehicle end still disconnected, call request_session with action board within 60 seconds of the result. Stop if the watch expires, the device changes or the request fails. "
-      + "Show me the code. Wait for my approval in RR Diagnostics. Read coverage.app_session.board only when that code is ready. "
+      + "Stop unless stable_samples is true and metadata.status is reference_layout_only. Only with me present and the vehicle end still disconnected, call request_session within 60 seconds of the result. If metadata.one_matching_serial_port is true, use action adapter_check for one approval to check installed firmware, pin 8 and both CAN listen settings. Otherwise use action board for identification only. Stop if the watch expires, the device changes or the request fails. "
+      + "Show me the code. Wait for my approval in RR Diagnostics. Read coverage.app_session.board only when that code and action are ready. Never treat setup or simulation as vehicle evidence. "
       + "Report any mismatch or uncertainty. Release only this request with request_session action release. Do not request vehicle access or repeat the test."
   }
   var persistPrompt: String {
@@ -329,7 +329,25 @@ private struct BoardRequest: View {
 
   var body: some View {
     if s.adapterActive && s.busy {
-      Label("Reading board information… Keep USB connected.", systemImage: "cable.connector")
+      Label(s.request?.adapterCheck == true ? "Checking adapter… Keep USB connected." :
+        "Reading board information… Keep USB connected.", systemImage: "cable.connector")
+    } else if let r = s.request, r.adapterCheck, r.id == id {
+      Text("Unplug the vehicle end. Keep USB connected to this Mac. Close other diagnostic tools.")
+        .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      Text("USB serial will read the board, start installed firmware if needed, check pin 8, then try HS and MS listen settings and filters. Each channel closes separately. No firmware update or diagnostic messages.")
+        .fixedSize(horizontal: false, vertical: true)
+      Text("Share board versions, status and setup result with this client. No recording, serial number or port name.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      if case .blocked(let issue) = s.boardReview {
+        Text(issue).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+      }
+      HStack {
+        Text("Match code " + r.code).monospacedDigit()
+        Spacer()
+        ConnectionButton(title: "Vehicle unplugged · Run and share") {
+          Task { await s.prepareBoard(id, approvedSetupCode: r.code) }
+        }.disabled(s.busy || s.adapterActive || s.importing)
+      }
     } else if case .confirm(let a) = s.boardReview, a.id == id {
       VStack(alignment: .leading, spacing: 12) {
         Text("Confirm board check · " + a.code).font(.headline)
@@ -451,7 +469,8 @@ private struct AppRequests: View {
         HStack {
           Text(r.code).tagText(r.shared ? mint : amber)
           if r.board {
-            Text(r.shared ? "Board result shared" : "Check adapter firmware").bold()
+            Text(r.shared ? "Board result shared" :
+              r.adapterCheck ? "Check disconnected adapter" : "Check adapter firmware").bold()
           } else if r.timeline {
             Text(r.shared ? "Recording shared" : s.timelineShare != nil
               ? "Review CAN recording" : "Record both CAN buses").bold()

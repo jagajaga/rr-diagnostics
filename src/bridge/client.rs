@@ -65,10 +65,11 @@ fn receive(
     let mut header = [0; 5];
     socket.read_exact(&mut header)?;
     let size = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
-    let board = kind == BOARD_REQUEST;
+    let setup = kind == ADAPTER_REQUEST;
+    let board = kind == BOARD_REQUEST || setup;
     let ds2 = ds2_action(kind);
     let valid = if board {
-        header[0] == BOARD_REPLY && size == BOARD_BYTES
+        header[0] == (if setup { ADAPTER_REPLY } else { BOARD_REPLY }) && size == BOARD_BYTES
     } else if module_action(kind).is_some() {
         header[0] == 0 && (1..=crate::capture::module_read::LIMIT).contains(&size)
     } else if ds2.is_some() {
@@ -122,7 +123,7 @@ fn receive(
     socket.set_nonblocking(true)?;
     let payload = if board {
         Payload::Board(
-            crate::BoardReport::decode(&bytes)
+            crate::BoardReport::decode_for(&bytes, setup)
                 .ok_or_else(|| io::Error::other("Invalid board report"))?,
         )
     } else {
@@ -387,7 +388,38 @@ fn check_reply(mut stream: UnixStream) -> io::Result<String> {
     Ok(version.to_owned())
 }
 
+// Both the relay dispatcher and MCP coverage use this fixed list.
+const BENCH_REQUESTS: &[(u8, &str)] = &[
+    (b'V', "identify"),
+    (b'O', "vin29"),
+    (b'S', "survey"),
+    (b'I', "inspection"),
+    (b'D', "address"),
+    (b'A', "media"),
+    (b'F', "freeze"),
+    (b'Z', "freeze29"),
+    (b'K', "calibration"),
+    (b'E', "obd29"),
+    (READINESS29, "readiness29"),
+    (b'J', "fault29"),
+    (b'L', "cal29"),
+    (b'P', "telemetry"),
+    (b'X', "telemetry29"),
+    (b'T', "timeline"),
+];
+
+fn bench_actions() -> impl Iterator<Item = &'static (u8, &'static str)> {
+    BENCH_REQUESTS
+        .iter()
+        .chain(DS2_ACTIONS.iter())
+        .chain(MODULE_ACTIONS.iter())
+}
+
 impl AppClient {
+    pub fn bench_requests() -> Vec<&'static str> {
+        bench_actions().map(|(_, action)| *action).collect()
+    }
+
     pub fn check_connection(&self) -> (&'static str, Option<String>) {
         // Keep the one-request relay available to an existing review.
         let Ok(current) = self.0.try_lock() else {
@@ -427,6 +459,12 @@ impl AppClient {
     pub fn request(&self, action: String) -> Result<String, String> {
         self.submit(action, None, None)
     }
+    pub fn request_adapter_check(
+        &self,
+        binding: crate::mongoose::BoardMatch,
+    ) -> Result<String, String> {
+        self.submit("adapter_check".into(), None, Some(binding))
+    }
     pub fn request_board(&self, binding: crate::mongoose::BoardMatch) -> Result<String, String> {
         self.submit("board".into(), None, Some(binding))
     }
@@ -465,33 +503,17 @@ impl AppClient {
                 }
             }
             "current" => b'C',
-            "identify" => b'V',
-            "vin29" => b'O',
-            "survey" => b'S',
-            "inspection" => b'I',
-            "address" => b'D',
-            "media" => b'A',
-            "freeze" => b'F',
-            "freeze29" => b'Z',
-            "calibration" => b'K',
-            "obd29" => b'E',
-            "readiness29" => READINESS29,
-            "fault29" => b'J',
-            "cal29" => b'L',
-            "telemetry" => b'P',
-            "telemetry29" => b'X',
-            "timeline" => b'T',
+            "adapter_check" if board.is_some() => ADAPTER_REQUEST,
             "board" if board.is_some() => BOARD_REQUEST,
-            "board" => return Err("Run a fresh USB watch before board review.".into()),
+            "board" | "adapter_check" => return Err("Run a fresh USB watch before board review.".into()),
             "release" => {
                 *current = None;
                 return Ok(json!({"state":"idle"}).to_string());
             }
-            other => DS2_ACTIONS
-                .iter().chain(MODULE_ACTIONS.iter())
+            other => bench_actions()
                 .find(|(_, name)| *name == other)
                 .map(|(kind, _)| *kind)
-                .ok_or("Expected current, identify, vin29, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, readiness29, fault29, cal29, telemetry, telemetry29, timeline, heater, parking, body, board or release")?,
+                .ok_or("Expected current, identify, vin29, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, readiness29, fault29, cal29, telemetry, telemetry29, timeline, heater, parking, body, board, adapter_check or release")?,
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"

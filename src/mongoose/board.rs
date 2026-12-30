@@ -57,6 +57,10 @@ enum Failure {
     Transport = 2,
     Invalid = 3,
     Cleanup = 4,
+    Startup = 5,
+    Pin8 = 6,
+    Hs = 7,
+    Ms = 8,
 }
 type Reading = Result<BoardIdentity, Failure>;
 
@@ -104,7 +108,7 @@ pub(super) fn recheck(expected: &Target, device: &Device) -> Result<(), String> 
     Ok(())
 }
 
-fn run_hardware(expected: &Target) -> Reading {
+fn run_hardware(expected: &Target, setup: bool) -> Reading {
     let _guard = ACTIVE.try_lock().map_err(|_| Failure::Review)?;
     let (actual, device, layout) = inspect(expected.port.is_some()).map_err(|_| Failure::Review)?;
     checked(expected, &actual, || {
@@ -112,8 +116,24 @@ fn run_hardware(expected: &Target) -> Reading {
         let result = if let Some(port) = &expected.port {
             let mut pipe = serial::open(port).map_err(|_| Failure::Transport)?;
             stable()?;
-            board_only(&mut pipe).map_err(|_| Failure::Invalid)
+            if setup {
+                use crate::wire::AdapterFailure;
+                crate::wire::adapter_check(&mut pipe, || stable().is_ok()).map_err(|e| match e {
+                    AdapterFailure::Identity => Failure::Invalid,
+                    AdapterFailure::Startup => Failure::Startup,
+                    AdapterFailure::Changed => Failure::Review,
+                    AdapterFailure::Pin8 => Failure::Pin8,
+                    AdapterFailure::Hs => Failure::Hs,
+                    AdapterFailure::Ms => Failure::Ms,
+                    AdapterFailure::Cleanup => Failure::Cleanup,
+                })
+            } else {
+                board_only(&mut pipe).map_err(|_| Failure::Invalid)
+            }
         } else {
+            if setup {
+                return Err(Failure::Review);
+            }
             let (mut usb, claims, bulk) = claim(&device, layout).map_err(|_| Failure::Transport)?;
             let mut pipe = pipes(&claims, bulk).map_err(|_| Failure::Transport)?;
             stable()?;
@@ -126,6 +146,7 @@ fn run_hardware(expected: &Target) -> Reading {
 
 #[derive(uniffi::Object)]
 pub struct BoardCheck {
+    setup: bool,
     request_id: u64,
     target: Result<Target, String>,
     started: Instant,
@@ -149,12 +170,14 @@ pub(crate) fn review_board(
     id: u64,
     serial: bool,
     binding: collection::BoardMatch,
+    setup: bool,
 ) -> Arc<BoardCheck> {
     let target = match ACTIVE.try_lock() {
         Ok(_guard) => inspect_for(serial, Some(binding)).map(|(target, _, _)| target),
         Err(_) => Err("Another adapter operation is active.".into()),
     };
     Arc::new(BoardCheck {
+        setup,
         request_id: id,
         target,
         started: Instant::now(),
@@ -179,6 +202,12 @@ impl BoardCheck {
         let Ok(t) = &self.target else {
             return String::new();
         };
+        if self.setup {
+            return format!(
+                "USB serial · 18E1:0104 · revision {:04X}\n\nUnplug the vehicle end. Keep USB connected. Close other diagnostic tools.\n\nRead the board, start installed firmware if needed, check pin 8 at 9600 8E1 and request HS and MS listen settings with both filters. Close each channel. No firmware update or diagnostic payload.\n\nShare only board versions, status and setup result. No recording or port name. Approval expires in one minute.",
+                t.release
+            );
+        }
         let action = if t.port.is_some() {
             "USB serial · request board information once."
         } else {
@@ -195,9 +224,10 @@ impl BoardCheck {
     pub fn run(&self, confirmed: bool) -> Arc<BoardReport> {
         let target = self.target.as_ref().ok();
         let reading = approve(&self.spent, self.started.elapsed(), confirmed, || {
-            run_hardware(target.ok_or(Failure::Review)?)
+            run_hardware(target.ok_or(Failure::Review)?, self.setup)
         });
         Arc::new(BoardReport {
+            setup: self.setup,
             request_id: self.request_id,
             serial: target.is_some_and(|t| t.port.is_some()),
             release: target.map_or(0, |t| t.release),
@@ -208,6 +238,7 @@ impl BoardCheck {
 
 #[derive(uniffi::Object)]
 pub struct BoardReport {
+    pub(crate) setup: bool,
     pub(crate) request_id: u64,
     serial: bool,
     release: u16,
@@ -230,8 +261,12 @@ impl BoardReport {
         }
         bytes
     }
-    #[cfg(any(test, feature = "mcp"))]
+    #[cfg(test)]
     pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        Self::decode_for(bytes, false)
+    }
+    #[cfg(any(test, feature = "mcp"))]
+    pub(crate) fn decode_for(bytes: &[u8], setup: bool) -> Option<Self> {
         let &[serial, a, b, result, kind, status, w, x, y, z, i, j, k, l] = bytes else {
             return None;
         };
@@ -249,9 +284,17 @@ impl BoardReport {
             2 => Err(Failure::Transport),
             3 => Err(Failure::Invalid),
             4 => Err(Failure::Cleanup),
+            5 if setup => Err(Failure::Startup),
+            6 if setup => Err(Failure::Pin8),
+            7 if setup => Err(Failure::Hs),
+            8 if setup => Err(Failure::Ms),
             _ => return None,
         };
+        if setup && (serial != 1 || reading.is_ok_and(|b| b.state != 1 || !b.reference_match())) {
+            return None;
+        }
         Some(Self {
+            setup,
             request_id: 0,
             serial: serial == 1,
             release: u16::from_be_bytes([a, b]),
@@ -262,7 +305,12 @@ impl BoardReport {
     pub(crate) fn json(&self) -> serde_json::Value {
         use serde_json::json;
         let result = match self.reading {
+            Ok(_) if self.setup => "setup_acknowledged",
             Ok(_) => "reply_received",
+            Err(Failure::Startup) => "startup_failed",
+            Err(Failure::Pin8) => "pin8_failed",
+            Err(Failure::Hs) => "hs_setup_failed",
+            Err(Failure::Ms) => "ms_setup_failed",
             Err(Failure::Review) => "review_invalid",
             Err(Failure::Transport) => "transport_error",
             Err(Failure::Invalid) => "invalid_reply",
@@ -270,6 +318,17 @@ impl BoardReport {
         };
         let mut value = json!({"usb_id":"18E1:0104","device_release":format!("{:04X}",self.release),
             "transport":if self.serial {"usb_serial"}else{"direct_usb"},"result":result,"vehicle_verified":false});
+        if self.setup {
+            value["pin8_setup_acknowledged"] = json!(
+                self.reading.is_ok() || matches!(self.reading, Err(Failure::Hs | Failure::Ms))
+            );
+            value["hs_setup_acknowledged"] =
+                json!(self.reading.is_ok() || self.reading == Err(Failure::Ms));
+            value["ms_setup_acknowledged"] = json!(self.reading.is_ok());
+            value["electrical_silence_verified"] = json!(false);
+            value["electrical_routing_verified"] = json!(false);
+            value["can_reception_verified"] = json!(false);
+        }
         if let Ok(board) = self.reading {
             value["kind"] = json!(board.kind);
             value["status"] = json!(board.state);
@@ -289,6 +348,12 @@ impl BoardReport {
             "Direct USB"
         };
         let message = match self.reading {
+            Ok(board) if self.setup => format!("{}. Running tick verified. Pin 8, HS and MS settings acknowledged and channels closed. Routing, reception and electrical silence unverified.", board.summary()),
+            Err(Failure::Startup) => "Firmware startup or reference check failed. Pin 8 setup skipped.".into(),
+            Err(Failure::Hs) => "HS listen setup failed. MS skipped. Keep the vehicle unplugged.".into(),
+            Err(Failure::Ms) => "MS listen setup failed. Keep the vehicle unplugged.".into(),
+            Err(Failure::Pin8) => "Pin 8 setup failed. No diagnostic payload sent.".into(),
+            Err(Failure::Transport) if !self.serial => "Direct USB unavailable. Close other tools. For a matching serial port, request a new check and choose USB serial.".into(),
             Ok(board) => {
                 let verdict = if board.reference_match() {
                     "Reference fields match. Vehicle support remains unverified."
@@ -503,6 +568,7 @@ mod tests {
             (5, 1, 0x01011001, false),
         ] {
             let report = BoardReport {
+                setup: false,
                 request_id: 17,
                 serial: true,
                 release: 0x102,

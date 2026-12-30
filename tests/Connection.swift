@@ -188,7 +188,7 @@ func testConnection() throws {
     waitFor("waiting")
     let r = s.request!
     precondition(reply["code"] as? String == r.code && r.survey == (action == "survey"))
-    precondition(r.board == (action == "board") && !s.busy && !s.adapterActive)
+    precondition(r.board == (action == "board" || action == "adapter_check") && r.adapterCheck == (action == "adapter_check") && !s.busy && !s.adapterActive)
     precondition(r.vinSearch == (action == "identify") && r.inspection == (action == "inspection"))
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     precondition(r.freeze == (action == "freeze"))
@@ -1717,12 +1717,12 @@ func testConnection() throws {
   }
   if boardOnly {
     let prompt = Connection(client: .persist, helper: bundled, args: ["--app", "--usb"]).usbPrompt
-    for term in ["check_connection", "usb_identification", "arm true", "watch_id", "state is armed", "reference_layout_only", "within 60 seconds", "vehicle end", "action board", "coverage.app_session.board"] {
+    for term in ["check_connection", "usb_identification", "arm true", "watch_id", "state is armed", "reference_layout_only", "within 60 seconds", "vehicle end", "action board", "action adapter_check", "metadata.one_matching_serial_port", "stable_samples", "coverage.app_session.board"] {
       precondition(prompt.contains(term))
     }
     for client in Client.allCases where client != .persist {
       let prompt = Connection(client: client, helper: bundled, args: ["--app","--usb"]).usbPrompt
-      precondition(prompt.contains("rr-diagnostics MCP") && prompt.contains("action board"))
+      precondition(prompt.contains("rr-diagnostics MCP") && prompt.contains("action board") && prompt.contains("action adapter_check"))
       precondition(!prompt.contains("mcp_call") && !prompt.contains("mcp_tools"))
     }
     s.adopt(analyze(log: fixture), rawMode: false, log: fixture, synthetic: true)
@@ -1762,6 +1762,16 @@ func testConnection() throws {
     precondition(!s.boardRequestCurrent(id, serial: true))
     _ = call("request_session", ["action": "board"], reject: true)
     precondition(call("collect_usb", ["wait_seconds": 90])["synthetic"] as? Bool == true)
+    s.transportSerial = false
+    let setup = ask("adapter_check")
+    precondition(s.page == .assistant && s.request?.adapterCheck == true)
+    precondition(!s.canShare && s.requestedCapture == nil && s.boardRequestCurrent(setup, serial: true))
+    precondition(!s.boardRequestCurrent(setup, serial: false))
+    s.decline(setup)
+    waitFor("closed")
+    _ = call("request_session", ["action": "adapter_check"], reject: true)
+    _ = call("collect_usb", ["wait_seconds": 90])
+    s.transportSerial = true
     let next = ask("board")
     precondition(next != id && !s.boardRequestCurrent(id, serial: true))
     s.decline(next)

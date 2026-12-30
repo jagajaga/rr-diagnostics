@@ -126,9 +126,26 @@ impl Pipe for Pipes {
     }
 }
 
+fn direct_failure(error: String, mode: Option<&Mode>, serial: bool) -> String {
+    if !serial || !error.starts_with("Cannot claim interface") {
+        return error;
+    }
+    let next = match mode {
+        None => {
+            "USB self-check requires Direct USB. With the vehicle unplugged, choose Read board identity and USB serial."
+        }
+        Some(Mode::Identify | Mode::StartupOnly | Mode::CheckPin8) => {
+            "Keep the vehicle unplugged. Select USB serial and review the operation again."
+        }
+        _ => "USB serial is available. Review the transport and bench setup before retrying.",
+    };
+    format!("{error}\n{next}")
+}
+
 fn probe(mode: Option<Mode>) -> Result<(String, String), String> {
     let (target, device, layout) = board::inspect(false)?;
-    let (mut usb, claims, bulk) = claim(&device, layout)?;
+    let (mut usb, claims, bulk) = claim(&device, layout)
+        .map_err(|e| direct_failure(e, mode.as_ref(), serial::path().is_ok()))?;
     board::recheck(&target, &device)?;
     let Some(mode) = mode else {
         return run(&mut usb).map(|note| (note, String::new()));
@@ -693,6 +710,19 @@ mod tests {
                 assert!(crate::analyze(log).body_memory.is_none());
             }
         }
+    }
+
+    #[test]
+    fn direct_failure_only_suggests_an_available_transport() {
+        let msg = "Cannot claim interface 0: exclusive access. No control request sent.";
+        assert_eq!(direct_failure(msg.into(), None, false), msg);
+        assert!(direct_failure(msg.into(), None, true).contains("Read board identity"));
+        let error = direct_failure(msg.into(), Some(&Mode::StartupOnly), true);
+        assert!(
+            error.starts_with(msg)
+                && error.contains("Select USB serial")
+                && error.contains("vehicle unplugged")
+        );
     }
 
     #[test]

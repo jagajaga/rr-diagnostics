@@ -525,9 +525,9 @@ A missing reply, conflicting state, changed version, unexpected frame or trailin
 |---|---|
 | [Discovery](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-discovery-20260912T2030.trace) reports type 5, state 2, zero tick. The [cold open](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-open-close-20260912T2031.trace) reply arrives 62.854 ms after jump acknowledgement. | Separate sessions. That driver sent open immediately and received board info afterwards. |
 | [Already running](https://github.com/dgcarr/Mongoose-USB-2-OBDII-Linux-Driver/blob/d146b1ee52cb4dbd1c53301b9a4817f7364f2050/analysis/captures/linux-inspect-20260912T2036.trace) reports status 7 with a specific message, then a zero open tick. | Only that exact message is accepted for status 7. A tick comparison across open cannot establish identity. |
-| The [serial bench report](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/evidence/F2_MONGOOSE_FIRMWARE_STATE_2026-09-06.md) observed running firmware by the first check at 241 ms. | The [polling policy](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/adr/ADR-0018-mongoose-firmware-handshake-and-resource-routes.md) is a host timeout. Actual startup time on the target V168 remains unknown. |
+| The [serial bench report](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/evidence/F2_MONGOOSE_FIRMWARE_STATE_2026-09-06.md) observed running firmware by the first check at 241 ms. | The [polling policy](https://github.com/Oleg-mk/jlr-scanner/blob/a8148bd628215323a26d48229b248b5a73d80881/docs/adr/ADR-0018-mongoose-firmware-handshake-and-resource-routes.md) is a host timeout. One operator reported a nonzero tick after 102 ms. That interval includes polling latency. |
 
-The [cold-start tests](src/wire/tests/startup_tests.rs) simulate a USB peer and a serial pseudo-terminal. The [original serial reply](docs/serial-board.md) and B1 USB recording verify identification separately. The separate physical board observation confirms identification only.
+The [cold-start tests](src/wire/tests/startup_tests.rs) simulate a USB peer and a serial pseudo-terminal. The [original serial reply](docs/serial-board.md) and B1 USB recording verify identification separately. See the separate [physical observations](docs/serial-board.md#physical-adapter-observation) for the limits of the startup and pin 8 results.
 
 ## Hardware evidence needed
 
@@ -536,7 +536,7 @@ The [cold-start tests](src/wire/tests/startup_tests.rs) simulate a USB peer and 
 3. Validate against an isolated bench and independent CAN monitor before any vehicle traffic. Verify disconnect behavior, power requirements, bus selection, timing and responder identity. For each vehicle variant obtain the correct module part numbers, diagnostic descriptions and known-good read-only traces. Test profiles separately.
 4. Keep writes absent until exact procedures, preconditions, abort and recovery paths, feedback and explicit operation-specific confirmations can be verified on appropriate equipment. No simulator value, address or timing is a service specification.
 
-No physical adapter, vehicle, workshop calibration or interactive desktop was tested. The build host reported no devices. No diagnostic packet was sent to a vehicle.
+The build host had no physical adapter or vehicle. The separate physical checks above did not validate vehicle communication or workshop calibration. No diagnostic packet was sent to a vehicle.
 
 ## Local MCP connection
 
@@ -551,6 +551,12 @@ The [two-call USB watch](MCP.md#prepare-a-usb-watch) stores transient device IDs
 ## USBPcap recordings
 
 The [offline importer](docs/usb-traces.md) checks a single USB session, compares board replies and extracts supported CAN or DS2 recordings. Four original public USB files and two generated fixtures exercise the Mac reader in both classic pcap and Wireshark pcapng. A [published serial reply](docs/serial-board.md) also exercises both disconnected identification paths over a virtual Mac serial port. The serial driver and importer reject DS2 responses that begin before matching transmit confirmation, while allowing a split local echo.
+
+## Guided adapter check
+
+The [guided request](MCP.md#one-approval-for-a-disconnected-adapter) uses the same USB observation binding as board identification below. It has a distinct request byte (`u`) and reply flag (5). The relay checks request identity, action and release. A valid success requires serial transport, matching versions and state 1. Result codes 5 through 8 indicate startup, pin 8, HS and MS failures respectively. An uncertain cleanup takes precedence over stage failure.
+
+The disconnected pipe in [wire.rs](src/wire.rs) limits outgoing packets to board and startup commands, fixed line and listen settings, filter management and channel closure. It rejects active CAN settings and diagnostic transmission. The app checks USB identity before startup, between stages and after completion. The combined check has no vehicle power test and cannot continue into a diagnostic session. Bench operations retain their independent power and approval checks.
 
 ## Disconnected board check
 

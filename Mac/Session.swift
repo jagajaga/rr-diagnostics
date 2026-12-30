@@ -696,6 +696,9 @@ struct TimelineShare: Identifiable {
       clearTimelineShare()
       sharedBoardSummary = nil
       boardReview = .idle
+      if next?.adapterCheck == true && !busy && !adapterActive && !importing {
+        page = .assistant
+      }
       requestedCapture =
         next?.board == false && next?.timeline == false && next?.scanAction == nil
           && next?.measurement == nil && next?.ds2.isEmpty == true && next?.moduleRead.isEmpty == true && originalLog != nil
@@ -717,12 +720,16 @@ struct TimelineShare: Identifiable {
     refreshRequest()
     guard let r = request else { return false }
     return r.id == id && r.board && !r.shared && r.scanAction == nil && r.measurement == nil
-      && requestedCapture == nil && serial == transportSerial && !busy && !adapterActive
+      && requestedCapture == nil && serial == (r.adapterCheck || transportSerial)
+      && !busy && !adapterActive && !importing
   }
   func cancelBoardReview() { boardReview = .idle }
 
-  func prepareBoard(_ id: UInt64) async {
-    let serial = transportSerial
+  func prepareBoard(_ id: UInt64, approvedSetupCode: String? = nil) async {
+    guard let r = request, r.id == id, r.board,
+      approvedSetupCode == (r.adapterCheck ? r.code : nil)
+    else { return }
+    let serial = r.adapterCheck || transportSerial
     guard boardRequestCurrent(id, serial: serial) else {
       if request?.id == id && !busy {
         boardReview = .blocked("The board request is unavailable. Check the code and adapter activity.")
@@ -734,6 +741,10 @@ struct TimelineShare: Identifiable {
     let check = await Task.detached { [relay] in relay.reviewBoard(id: id, serial: serial) }.value
     busy = false
     finishBoardReview(id, serial: serial, check: check)
+    if let code = approvedSetupCode, case .confirm(let pending) = boardReview,
+      pending.id == id, pending.code == code, request?.adapterCheck == true {
+      readAndShareBoard(pending)
+    }
   }
 
   func finishBoardReview(_ id: UInt64, serial: Bool, check: BoardCheckProtocol?) {

@@ -392,6 +392,8 @@ try:
     rejected('request_session',action='current')
     rejected('collect_usb',wait_seconds=0)
     assert not json.loads(call('coverage'))['usb_identification']
+    access = json.loads(call('coverage'))['request_access']
+    assert not access['app_configured'] and not access['usb_review_configured']
     assert json.loads(call('coverage'))['operator_capture']
     assert json.loads(call('coverage'))['sdd169'] == bool(index)
     assert 'sdd_candidates' not in json.loads(call('diagnose_session'))
@@ -1189,19 +1191,19 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             time.sleep(.01)
 
     def ask_board(action="board"):
-        if action == "board":
+        if action in ("board", "adapter_check"):
             inventory = json.loads(call("collect_usb", wait_seconds=90))
             assert inventory["synthetic"] and inventory["metadata"]["status"] == "reference_layout_only"
         request = json.loads(call("request_session", action=action))
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"U", "current": b"C", "survey": b"S", "identify": b"V", "vin29": b"O",
+        expected = {"board": b"U", "adapter_check": b"u", "current": b"C", "survey": b"S", "identify": b"V", "vin29": b"O",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "freeze29": b"Z", "telemetry": b"P", "telemetry29": b"X",
                     "calibration": b"K", "obd29": b"E", "readiness29": b"q", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
-        if action == "board":
+        if action in ("board", "adapter_check"):
             assert peer.recv(18, socket.MSG_WAITALL) == bytes([1,0]) + bytes([3])*16
             assert set(request) == {"code", "action", "state"}
         assert wait_board("waiting") == request
@@ -2560,7 +2562,17 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     # USB inventory start
     with launch_board_helper("--usb") as proc:
         initialize_board()
+        access = json.loads(call("coverage"))["request_access"]
+        assert access["app_configured"] and access["usb_review_configured"]
+        assert not access["raw_commands"] and not access["ecu_writes"]
+        assert not access["adapter_check"]["vehicle_evidence"]
+        actions = access["request_session"]
+        assert actions["vehicle_unplugged"] == ["board", "adapter_check"]
+        assert actions["session"] == ["current", "release"]
+        assert sorted(actions["isolated_bench"]) == sorted(
+            "identify vin29 survey inspection address media freeze freeze29 calibration obd29 readiness29 fault29 cal29 telemetry telemetry29 timeline heater body parking parts archive".split())
         for key in ["serial", "confirmed", "command", "transport", "execute", "binding", "registry_id"]:
+            rejected("request_session", action="adapter_check", **{key: True})
             rejected("request_session", action="board", **{key: True})
         wait_board("idle")
         good = bytes([0, 1, 0, 0, 5, 1, 1, 1, 16, 0, 1, 1, 8, 0])
@@ -2699,5 +2711,34 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
                 assert not any(key in report for key in ("bootloader", "firmware", "kind", "status"))
                 release_board()
                 assert peer.recv(1) == b""
+        rejected("request_session", action="adapter_check")
+        rejected("request_session", action="adapter_check", serial=True)
+        setup_ok = bytes([1]) + good[1:]
+        for flags, result in [(4, setup_ok), (5, good), (5, setup_ok[:-1]),
+                              (5, setup_ok[:5] + bytes([2]) + setup_ok[6:]), (0, fixture.read_bytes())]:
+            with ask_board("adapter_check") as peer:
+                reply_board(peer, result, flags)
+                wait_board("closed")
+        for stage, outcome in enumerate(("startup_failed", "pin8_failed", "hs_setup_failed", "ms_setup_failed"), 5):
+            with ask_board("adapter_check") as peer:
+                reply_board(peer, bytes([1, 1, 0, stage]) + bytes(10), 5)
+                data = wait_board("ready")["board"]
+                assert data["result"] == outcome and not data["vehicle_verified"]
+                assert data["pin8_setup_acknowledged"] == (stage >= 7)
+                assert data["hs_setup_acknowledged"] == (stage == 8)
+                assert not data["ms_setup_acknowledged"] and "firmware" not in data
+                release_board()
+        with ask_board("adapter_check") as peer:
+            reply_board(peer, setup_ok, 5)
+            status = wait_board("ready")
+            assert status["action"] == "adapter_check"
+            data = status["board"]
+            assert data["result"] == "setup_acknowledged" and data["pin8_setup_acknowledged"]
+            assert data["hs_setup_acknowledged"] and data["ms_setup_acknowledged"]
+            assert not data["electrical_silence_verified"]
+            assert not data["can_reception_verified"] and not data["electrical_routing_verified"] and not data["vehicle_verified"]
+            assert "No operator-selected log" in call("diagnose_session")
+            release_board()
+        rejected("request_session", action="adapter_check")
         print("Board approval, typed relay replies, revocation and capture isolation passed")
 # Board end

@@ -1025,11 +1025,11 @@ impl Diagnostics {
         )
     }
     #[tool(
-        description = "With --app, ask the operator for the current snapshot (current), a UDS VIN search (identify), a 29-bit OBD Mode 09 VIN read with a support check and two matching replies (vin29), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a single module part inventory (parts) or fault and snapshot read (archive) for a saved 2007–12 scan with that module’s VIN on the Mac, a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 on 11-bit CAN (freeze) or 29-bit CAN (freeze29), a Mode 09 calibration ID and CVN read on 11-bit CAN (calibration) or 29-bit CAN (cal29), a 29-bit Mode 01 emissions read with per-source support masks through 40, rechecks, pressure, voltage and compliance where advertised (obd29), a dedicated 29-bit Mode 01 read for monitor readiness, lamp status and counters (readiness29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh Mode 01 OBD recording on 11-bit CAN (telemetry) or 29-bit CAN (telemetry29), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). Both VIN operations expose the full VIN if sharing is approved. The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. The obd29 and telemetry29 reads check relevant advertised MAP and MAF scales (4F and 50) before and after sampling. Telemetry allows up to 36 data and scale requests without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, within 60 seconds of a stable collect_usb result with reference_layout_only, board rechecks USB metadata once and asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release clears access and pending USB evidence. Only local approval permits board commands.",
+        description = "With --app, ask the operator for the current snapshot (current), a UDS VIN search (identify), a 29-bit OBD Mode 09 VIN read with a support check and two matching replies (vin29), a two-bus fault scan requiring each responder’s VIN (survey), a fixed-route fault scan including addresses without a VIN reply (address), a detailed scan for faults, indexed snapshots and ECU parts (inspection), a single module part inventory (parts) or fault and snapshot read (archive) for a saved 2007–12 scan with that module’s VIN on the Mac, a 2010–12 MS-CAN media fault scan (media), a Mode 02 read of stored OBD frame 00 on 11-bit CAN (freeze) or 29-bit CAN (freeze29), a Mode 09 calibration ID and CVN read on 11-bit CAN (calibration) or 29-bit CAN (cal29), a 29-bit Mode 01 emissions read with per-source support masks through 40, rechecks, pressure, voltage and compliance where advertised (obd29), a dedicated 29-bit Mode 01 read for monitor readiness, lamp status and counters (readiness29), a separate 29-bit stored, pending and permanent emissions fault read (fault29), a fresh Mode 01 OBD recording on 11-bit CAN (telemetry) or 29-bit CAN (telemetry29), a new raw HS/MS CAN recording (timeline), or a DS2 fault read (heater, parking or body). Both VIN operations expose the full VIN if sharing is approved. The Mac chooses transport, folder and duration. DS2 needs a matching independent reference open on the Mac for 2007–09, with heater restricted to the 3.6 TDV8. Only the operator can select the file and controller. The new log contains a VIN label and module identification. Timeline shares all frames after separate approval and does not request ECU data. Electrical silence is unverified. Media cannot check optical continuity. Address requires a matching vehicle VIN from PBM or PCM, then may request faults despite local VIN silence or a refusal with NRC 11 or 31. Only complete address scans can be shared under this grant. No caller-supplied addresses, PIDs or commands. Calibration reads emissions software identifiers without changing any settings. The obd29 and telemetry29 reads check relevant advertised MAP and MAF scales (4F and 50) before and after sampling. Telemetry allows up to 36 data and scale requests without SDD. Only a complete recording can be shared. All fresh scans are isolated bench operations requiring local approval and then approval to share the new log. With --app --usb, within 60 seconds of a stable collect_usb result with reference_layout_only, board rechecks USB metadata once and asks the operator to approve a board identity read and share numeric results with the vehicle end disconnected. Show the code to the operator. Wait for coverage.app_session.state ready. For board inspect only coverage.app_session.board. release clears access and pending USB evidence. Only local approval permits board commands. For a single guided adapter_check use --app --usb with vehicle physically unplugged. First require check_connection ready, collect_usb with wait_seconds 3 or a prepared watch, stable reference_layout_only and one matching serial port. Then request_session action adapter_check within 60 seconds. Show the code and wait for local approval. It reads the board, starts installed firmware if needed, checks pin 8, HS and MS listen setup and closes each channel. Read coverage.app_session.board only for that action and code. Release after the result. No CAN reception or electrical silence verified. No vehicle evidence.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     fn request_session(&self, Parameters(p): Parameters<AppRequest>) -> Result<String, String> {
-        if p.action == "board" && !self.usb {
+        if matches!(p.action.as_str(), "board" | "adapter_check") && !self.usb {
             return Err("Board requests require --app --usb and Mac operator approval.".into());
         }
         let app = self
@@ -1039,15 +1039,20 @@ impl Diagnostics {
         let mut inventory = self.inventory.lock().unwrap();
         if p.action == "release" {
             inventory.reset();
-        } else if p.action == "board" {
+        } else if matches!(p.action.as_str(), "board" | "adapter_check") {
             let observation = inventory.observation.take()
                 .ok_or("Run collect_usb with wait_seconds 90 first. A stable matching adapter is required for each board request.")?;
-            return app.request_board(observation.recheck()?);
+            let binding = observation.recheck()?;
+            return if p.action == "adapter_check" {
+                app.request_adapter_check(binding)
+            } else {
+                app.request_board(binding)
+            };
         }
         app.request(p.action)
     }
     #[tool(
-        description = "Start here. Coverage, supported profiles, limits, app_session state and any approved board identity result. No direct ECU access or writes.",
+        description = "Start here. Coverage, supported profiles, limits, app_session state, request_access by scope and any approved adapter result. No direct ECU access or writes.",
         annotations(read_only_hint = true)
     )]
     fn coverage(&self, Parameters(_): Parameters<NoArguments>) -> String {
@@ -1055,6 +1060,24 @@ impl Diagnostics {
         json!({
             "usb_identification": self.usb,
             "app_session": view.status,
+            "request_access": {
+                "app_configured": self.app.is_some(),
+                "usb_review_configured": self.app.is_some() && self.usb,
+                "request_session": {
+                    "session": ["current","release"],
+                    "vehicle_unplugged": ["board","adapter_check"],
+                    "isolated_bench": AppClient::bench_requests()
+                },
+                "adapter_check": {
+                    "requires":["check_connection ready","stable reference_layout_only","one_matching_serial_port","local approval"],
+                    "transport":"usb_serial",
+                    "result":"app_session.board",
+                    "vehicle_evidence":false
+                },
+                "request_measurement": "isolated bench with matching SDD and local approval",
+                "raw_commands":false,
+                "ecu_writes":false
+            },
             "scope": SCOPE,
             "profiles": profiles(),
             "operator_capture": view.capture.is_some(),

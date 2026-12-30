@@ -2,7 +2,7 @@
 
 Native SwiftUI diagnostics for Apple Silicon with a Rust capture reader, experimental MongoosePro JLR driver and MCP server. GPL-3.0-only. **Systems** opens with an empty session. The default profile is a 2008 3.6 TDV8. Select another model year and engine in the sidebar.
 
-**USB serial identification worked on one [physical Mongoose](docs/serial-board.md). Vehicle communication remains unverified.** CAN operations are for an isolated bench. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
+**USB serial identification, firmware startup and a pin 8 setup acknowledgement were reported on one [physical Mongoose](docs/serial-board.md). Vehicle communication remains unverified.** CAN operations are for an isolated bench. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
 
 [Download the Apple Silicon build](https://github.com/jagajaga/rr-diagnostics/releases/latest) · [Connect an AI client](MCP.md) · [System coverage and sources](COVERAGE.md) · [2008 TDV8 research guide](docs/2008-tdv8.md)
 
@@ -115,7 +115,7 @@ On an isolated test bench, open **USB devices** and choose **Read OBD freeze fra
 1. Open a diagnostic response log or unfiltered classic CAN capture in **Session**. **Open responses** supports ISO-TP, KWP and [classical DS2 frames or serial JSONL](TECHNICAL.md#legacy-ds2-framing). For raw traffic use candump or CSV with the header `epoch,seq,ms,id,dlc,data`. The app builds its source list from the file.
 2. Select any source. **Signal explorer** shows timestamps, bytes and available interpretations. Unknown payloads remain accessible.
 3. To test a field, enter an optional hex prefix, zero-based starting bit, width from 1 to 32, signedness, byte order, scale and offset. Start counts from the beginning of the payload including the prefix. Big endian counts from the most significant bit and little endian from the least. The plot displays up to 3,000 recent points. CSV exports the full selected series.
-4. **AI connection** sets up Claude-Persist for macOS, Codex, Cursor, Claude Desktop or VS Code. [First USB check](MCP.md#first-cable-check-with-claude-persist-for-macos) covers the plug-in watch and optional one-time board check. Codex and the other clients also offer **Copy USB request** when USB identification is selected. **Ask in app** lets you review a request and share an unsaved recording. Other clients can use the manual configuration. Share only logs you intend the client to read. See [the tool reference](MCP.md).
+4. **AI connection** sets up Claude-Persist for macOS, Codex, Cursor, Claude Desktop or VS Code. [First USB check](MCP.md#first-cable-check-with-claude-persist-for-macos) covers the plug-in watch and [one approval for disconnected adapter setup](MCP.md#one-approval-for-a-disconnected-adapter). Codex and the other clients also offer **Copy USB request** when USB identification is selected. **Ask in app** lets you review a request and share an unsaved recording. Other clients can use the manual configuration. Share only logs you intend the client to read. See [the tool reference](MCP.md).
 
 ![Signal explorer showing synthetic responses](docs/explorer.png)
 

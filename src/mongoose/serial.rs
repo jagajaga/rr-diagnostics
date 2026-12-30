@@ -117,6 +117,85 @@ mod tests {
         reply
     }
 
+    #[test]
+    fn guided_check_over_serial_has_no_echo_or_vehicle_commands() {
+        for cold in [false, true] {
+            let (mut peer, host) = TTYPort::pair().unwrap();
+            peer.set_timeout(Duration::from_secs(2)).unwrap();
+            let other = std::thread::spawn(move || {
+                let mut sequence = 0u16;
+                let mut expect = |route: u16, op: u16, body: &[u8], reply: &[u8]| {
+                    sequence += 1;
+                    let len = 12 + body.len() as u16;
+                    let mut expected = Vec::new();
+                    for field in [len, len ^ 0x51e6, route, 0, op, sequence, 0, 0] {
+                        expected.extend(field.to_le_bytes());
+                    }
+                    expected.extend(body);
+                    let mut actual = vec![0; expected.len()];
+                    peer.read_exact(&mut actual).unwrap();
+                    assert_eq!(actual, expected);
+                    let n = 20 + reply.len() as u16;
+                    let tick = u16::from(op == 0x109 && reply.get(1) == Some(&1));
+                    for v in [
+                        n,
+                        n ^ 0x51e6,
+                        0,
+                        route,
+                        op | 0x8000,
+                        sequence,
+                        0,
+                        0,
+                        0,
+                        0,
+                        tick,
+                        0,
+                    ] {
+                        peer.write_all(&v.to_le_bytes()).unwrap();
+                    }
+                    peer.write_all(reply).unwrap();
+                };
+                let mut board = synthetic_reply();
+                if cold {
+                    expect(1, 0x109, &[], &board[24..]);
+                    expect(1, 0x103, &[], &[0]);
+                }
+                board[25] = 1;
+                // Board tick occupies the last four bytes of the reply header.
+                expect(1, 0x109, &[], &board[24..]);
+                expect(0x301, 6, &[0, 0, 0, 0, 128, 37, 0, 0], &[]);
+                expect(0x301, 18, &[1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0], &[]);
+                expect(0x301, 16, &[1, 0, 0, 0, 22, 0, 0, 0, 2, 0, 0, 0], &[]);
+                expect(0x301, 7, &[], &[]);
+                for (route, rate, hi, lo) in [(0x501, 500000u32, 6, 14), (0x1501, 125000, 3, 11)] {
+                    let mut listen = vec![0, 0, 0, 16];
+                    listen.extend(rate.to_le_bytes());
+                    expect(route, 6, &listen, &[]);
+                    expect(route, 18, &[1, 0, 0, 0, hi, 0, 0, 0, lo, 0, 0, 0], &[]);
+                    for width in [0, 1] {
+                        expect(
+                            route,
+                            13,
+                            &[0, 0, 0, 0, 0, width, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0],
+                            &[50 + width, 0, 0, 0],
+                        );
+                    }
+                    for handle in [51, 50] {
+                        expect(route, 14, &[0, 0, 0, 0, handle, 0, 0, 0], &[]);
+                    }
+                    expect(route, 7, &[], &[]);
+                }
+                peer
+            });
+            let mut pipe = Cdc(host);
+            let result = crate::wire::adapter_check(&mut pipe, || true);
+            let mut peer = other.join().unwrap();
+            assert_eq!(result.unwrap().state, 1);
+            peer.set_timeout(Duration::from_millis(50)).unwrap();
+            assert_eq!(peer.read(&mut [0]).unwrap_err().kind(), ErrorKind::TimedOut);
+        }
+    }
+
     fn one_request(reply: [u8; 184], check: impl FnOnce(&mut Cdc)) {
         let (mut peer, host) = TTYPort::pair().unwrap();
         peer.set_timeout(Duration::from_secs(2)).unwrap();

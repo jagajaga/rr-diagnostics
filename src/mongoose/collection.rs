@@ -167,6 +167,12 @@ fn advise(report: &mut Value, stable: bool) {
         report["next"] = json!(
             "Run a USB watch with wait_seconds 90. Two matching samples are required for board review."
         );
+    } else if report["metadata"]["status"] == "reference_layout_only"
+        && report["metadata"]["one_matching_serial_port"] == true
+    {
+        report["next"] = json!(
+            "With the operator present and vehicle unplugged, request_session action adapter_check asks for one serial setup approval. For identification alone use action board. Choose one. Stop after the result. No vehicle evidence."
+        );
     } else if report["metadata"]["status"] == "reference_layout_only" {
         report["next"] = json!(
             "With the operator present and the vehicle end disconnected, request_session action board asks for local review. Stop after the result. The layout cannot establish firmware or vehicle support."
@@ -427,7 +433,18 @@ mod tests {
             ("unverified_identifier", false, false),
         ] {
             let mut r = json!({"metadata":{"status":status},"next":"stop"});
+            let mut serial = r.clone();
+            serial["metadata"]["one_matching_serial_port"] = json!(true);
+            advise(&mut serial, stable);
+            assert_eq!(
+                serial["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("action adapter_check"),
+                recommend
+            );
             advise(&mut r, stable);
+            assert!(!r["next"].as_str().unwrap().contains("action adapter_check"));
             assert_eq!(
                 r["next"].as_str().unwrap().contains("action board"),
                 recommend

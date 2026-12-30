@@ -13,6 +13,20 @@ impl Pipe for Cold {
         assert!(self.fake.queue.is_empty());
         self.fake.send(data)?;
         let op = word(data, 8);
+        if op == 13 {
+            self.fake.queue[1][11] = word(data, 10) as u8;
+            // The common peer appends traffic behind every pass filter. A detached
+            // adapter has only the 28-byte reply, split into 13-byte transfers.
+            self.fake.queue.truncate(3);
+            self.fake.queue[2].truncate(2);
+            if self.fault == "traffic" {
+                // Unsolicited frame in place of the expected filter response.
+                self.fake.queue.clear();
+                self.fake
+                    .queue
+                    .push_front(Fake::incoming(CAN, 0x720, &[0xab; 8]));
+            }
+        }
         if !matches!(op, 0x103 | 0x109) {
             return Ok(());
         }
@@ -257,4 +271,85 @@ fn disconnected_serial_startup_stops_after_the_ready_reply() {
         "{note}"
     );
     assert!(!matches!(peer.read(&mut [0; 16]), Ok(1..)));
+}
+
+#[test]
+fn guided_adapter_does_not_send_diagnostic_payloads() {
+    let mut peer = Cold::default();
+    let board = adapter_check(&mut peer, || true).unwrap();
+    assert!(board.reference_match() && board.state == 1);
+    assert_eq!(
+        peer.fake.ops,
+        [
+            0x100, 0x109, 0x103, 0x109, 6, 0x12, 0x10, 7, 6, 0x12, 13, 13, 14, 14, 7, 6, 0x12, 13,
+            13, 14, 14, 7
+        ]
+    );
+    for frame in &peer.fake.requests[4..8] {
+        assert_eq!(word(frame, 4), pin8::LINE);
+    }
+    for (failure, fault) in [
+        (6, AdapterFailure::Pin8),
+        (0x12, AdapterFailure::Pin8),
+        (0x10, AdapterFailure::Pin8),
+        (7, AdapterFailure::Cleanup),
+    ] {
+        let mut warm = Fake {
+            fail_at: failure,
+            ..Default::default()
+        };
+        assert_eq!(adapter_check(&mut warm, || true).unwrap_err(), fault);
+        assert_eq!(warm.ops.last(), Some(&7));
+        assert!(!warm.ops.iter().any(|op| matches!(op, 0x103 | 3 | 8 | 12)));
+    }
+    let mut changed = Fake::default();
+    assert_eq!(
+        adapter_check(&mut changed, || false).unwrap_err(),
+        AdapterFailure::Changed
+    );
+    assert_eq!(changed.ops, [0x100, 0x109]);
+    let mut mismatch = Fake {
+        fw_bad: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        adapter_check(&mut mismatch, || true).unwrap_err(),
+        AdapterFailure::Startup
+    );
+    assert_eq!(mismatch.ops, [0x100, 0x109]);
+}
+
+#[test]
+fn guided_adapter_blocks_active_frames_and_wrong_pin_pairs() {
+    let mut fake = Fake::default();
+    let mut gate = Detached(&mut fake);
+    for cmd in [
+        request(CAN, 8, 1, &[0; 16]),
+        request(MS, 8, 1, &[]),
+        request(pin8::LINE, 8, 1, &[]),
+        request(DEVICE, 3, 1, &[]),
+        request(CAN, 6, 1, &[0, 0, 0, 0, 0x20, 0xa1, 7, 0]),
+        request(MS, 0x12, 1, &[1, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0]),
+    ] {
+        assert!(gate.send(&cmd).is_err());
+    }
+    assert!(fake.ops.is_empty());
+    let mut traffic = Cold {
+        fault: "traffic",
+        ..Default::default()
+    };
+    assert_eq!(
+        adapter_check(&mut traffic, || true).unwrap_err(),
+        AdapterFailure::Hs
+    );
+    assert_eq!(traffic.fake.ops.last(), Some(&7));
+    assert!(!traffic.fake.requests.iter().any(|b| word(b, 4) == MS));
+    let mut failed = Cold::default();
+    failed.fake.fail_at = 13;
+    assert_eq!(
+        adapter_check(&mut failed, || true).unwrap_err(),
+        AdapterFailure::Hs
+    );
+    assert_eq!(failed.fake.ops.last(), Some(&7));
+    assert!(!failed.fake.requests.iter().any(|b| word(b, 4) == MS));
 }

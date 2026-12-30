@@ -52,6 +52,8 @@ pub(crate) const TIMELINE_LIMIT: usize = 128 * 1024 * 1024;
 // Snapshot flags use only bits 0 (raw) and 1 (synthetic). A board result
 // has a separate, fixed wire format and can never carry a recording.
 const BOARD_REPLY: u8 = 4;
+const ADAPTER_REPLY: u8 = 5;
+const ADAPTER_REQUEST: u8 = b'u';
 // B and W carried no USB observation. Neither may start a review.
 const BOARD_REQUEST: u8 = b'U';
 const BOARD_HEADER: usize = 5 + std::mem::size_of::<crate::mongoose::BoardMatch>();
@@ -138,6 +140,7 @@ pub struct RelayRequest {
     pub code: String,
     pub survey: bool,
     pub board: bool,
+    pub adapter_check: bool,
     pub vin_search: bool,
     pub inspection: bool,
     pub address: bool,
@@ -178,7 +181,7 @@ impl Peer {
         if self.request.is_none() {
             loop {
                 let need = match self.header[0] {
-                    BOARD_REQUEST => BOARD_HEADER,
+                    BOARD_REQUEST | ADAPTER_REQUEST => BOARD_HEADER,
                     b'M' => 12,
                     b'G' if self.used < 6 => 6,
                     b'G' => {
@@ -209,8 +212,9 @@ impl Peer {
             let module = module_action(self.header[0]);
             let measurement = match self.header[0] {
                 _ if ds2.is_some() || module.is_some() => None,
-                b'C' | b'S' | BOARD_REQUEST | b'V' | b'I' | b'D' | b'A' | b'F' | b'K' | b'E'
-                | READINESS29 | b'J' | b'L' | b'O' | b'Z' | b'P' | b'X' | b'T' => None,
+                b'C' | b'S' | BOARD_REQUEST | ADAPTER_REQUEST | b'V' | b'I' | b'D' | b'A'
+                | b'F' | b'K' | b'E' | READINESS29 | b'J' | b'L' | b'O' | b'Z' | b'P' | b'X'
+                | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -228,7 +232,8 @@ impl Peer {
                 ),
                 measurement,
                 survey: self.header[0] == b'S',
-                board: self.header[0] == BOARD_REQUEST,
+                board: matches!(self.header[0], BOARD_REQUEST | ADAPTER_REQUEST),
+                adapter_check: self.header[0] == ADAPTER_REQUEST,
                 vin_search: self.header[0] == b'V',
                 inspection: self.header[0] == b'I',
                 address: self.header[0] == b'D',
@@ -373,8 +378,11 @@ impl AppRelay {
     // Copy only the matching outstanding observation. Never hold the relay
     // lock while the device and serial inventory are queried.
     pub fn review_board(&self, id: u64, serial: bool) -> Option<Arc<crate::BoardCheck>> {
-        let binding = self.board_binding(id)?;
-        Some(crate::mongoose::review_board(id, serial, binding))
+        let (binding, setup) = self.board_binding(id)?;
+        if setup && !serial {
+            return None;
+        }
+        Some(crate::mongoose::review_board(id, serial, binding, setup))
     }
     pub fn share_board(
         &self,
@@ -386,7 +394,7 @@ impl AppRelay {
             return false;
         }
         let bytes = report.payload();
-        bytes.len() == BOARD_BYTES && self.deliver(id, Delivery::Board(bytes))
+        bytes.len() == BOARD_BYTES && self.deliver(id, Delivery::Board(bytes, report.setup))
     }
 }
 
@@ -414,21 +422,24 @@ fn writable(socket: &UnixStream, until: Instant) -> bool {
 
 enum Delivery {
     Snapshot(u8, Vec<u8>),
-    Board(Vec<u8>),
+    Board(Vec<u8>, bool),
     Timeline(Arc<crate::TimelineReview>),
 }
 
 impl AppRelay {
-    fn board_binding(&self, id: u64) -> Option<crate::mongoose::BoardMatch> {
+    fn board_binding(&self, id: u64) -> Option<(crate::mongoose::BoardMatch, bool)> {
         let (listener, seq) = &mut *self.0.lock().unwrap();
         let listener = listener.as_mut()?;
         let request = listener.poll(seq)?;
         if request.id != id || !request.board || request.shared {
             return None;
         }
-        listener.peer.as_ref()?.header[5..BOARD_HEADER]
-            .try_into()
-            .ok()
+        Some((
+            listener.peer.as_ref()?.header[5..BOARD_HEADER]
+                .try_into()
+                .ok()?,
+            request.adapter_check,
+        ))
     }
 
     fn deliver(&self, id: u64, delivery: Delivery) -> bool {
@@ -443,14 +454,18 @@ impl AppRelay {
         }
         let (flags, bytes) = match delivery {
             Delivery::Timeline(review) if request.timeline => (1, review.bytes.clone()),
-            Delivery::Board(bytes)
+            Delivery::Board(bytes, setup)
                 if request.board
+                    && request.adapter_check == setup
                     && listener
                         .peer
                         .as_ref()
                         .is_some_and(|p| p.header[5..7] == bytes[1..3]) =>
             {
-                (BOARD_REPLY, Arc::new(bytes))
+                (
+                    if setup { ADAPTER_REPLY } else { BOARD_REPLY },
+                    Arc::new(bytes),
+                )
             }
             Delivery::Snapshot(flags, bytes) if !request.board && !request.timeline => {
                 (flags, Arc::new(bytes))
@@ -1416,6 +1431,29 @@ mod tests {
             report.request_id = id;
             relay.share_board(id, confirmed, std::sync::Arc::new(report))
         };
+        let mut setup = [0; BOARD_HEADER];
+        setup[0] = ADAPTER_REQUEST;
+        setup[5] = 1;
+        let mut socket = open(&setup);
+        let request = relay.poll().unwrap();
+        assert!(request.adapter_check && request.board && !request.shared);
+        assert!(relay.review_board(request.id, false).is_none());
+        assert!(!send(request.id, true));
+        assert!(!relay.share(request.id, true, false, false, "example".into()));
+        let mut result = payload;
+        result[0] = 1;
+        let mut report = crate::BoardReport::decode_for(&result, true).unwrap();
+        report.request_id = request.id;
+        let report = Arc::new(report);
+        assert!(!relay.share_board(request.id, false, report.clone()));
+        assert!(relay.share_board(request.id, true, report.clone()));
+        assert!(!relay.share_board(request.id, true, report));
+        let mut reply = [0; 5 + BOARD_BYTES];
+        socket.read_exact(&mut reply).unwrap();
+        assert_eq!(reply[0], ADAPTER_REPLY);
+        assert_eq!(&reply[5..], &result);
+        relay.dismiss(request.id);
+        drop(socket);
         for header in [
             &b"C1234"[..],
             b"S1234",
@@ -1530,7 +1568,7 @@ mod tests {
         assert_eq!(current.code, previous.code);
         assert!(relay.board_binding(previous.id).is_none());
         assert!(relay.review_board(previous.id, false).is_none());
-        assert_eq!(relay.board_binding(current.id).unwrap(), header[5..]);
+        assert_eq!(relay.board_binding(current.id).unwrap().0, header[5..]);
         let mut stale = crate::BoardReport::decode(&payload).unwrap();
         stale.request_id = previous.id;
         assert!(!relay.share_board(current.id, true, Arc::new(stale)));

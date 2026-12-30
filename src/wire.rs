@@ -48,6 +48,9 @@ const ISO: u16 = 0x0601;
 const NORMAL: Duration = Duration::from_secs(2);
 
 pub(crate) trait Pipe {
+    fn detached(&self) -> bool {
+        false
+    }
     fn needs_echo(&self) -> bool {
         true
     }
@@ -382,6 +385,9 @@ impl<T: Pipe> Link<'_, T> {
                 if startup && !self.rx.is_empty() {
                     return Err("Trailing data in adapter startup reply".into());
                 }
+                if self.pipe.detached() && !self.rx.is_empty() {
+                    return Err("Unexpected data after disconnected adapter reply".into());
+                }
                 if op == 0x100 {
                     return if b.len() == 12 {
                         Ok(b)
@@ -408,6 +414,9 @@ impl<T: Pipe> Link<'_, T> {
             buffered = buffered.saturating_sub(b.len() + 4);
             if startup {
                 return Err("Unexpected adapter startup response".into());
+            }
+            if self.pipe.detached() {
+                return Err("Unexpected data during disconnected adapter check".into());
             }
             self.ingest(&b)?;
         }
@@ -464,6 +473,28 @@ impl<T: Pipe> Link<'_, T> {
             }
         }
     }
+    fn ensure_running(
+        &mut self,
+        mode: &Mode,
+        board: BoardIdentity,
+        tick: u32,
+    ) -> Result<BoardIdentity, String> {
+        if !board.reference_match() {
+            return Err("Adapter identity mismatch".into());
+        }
+        let running = BoardIdentity { state: 1, ..board };
+        if board.state == 2 {
+            if tick != 0 {
+                return Err("Conflicting bootloader state and firmware tick".into());
+            }
+            self.command(DEVICE, 0x103, &[])?;
+            self.wait_running(mode, running, Instant::now() + Duration::from_secs(5))?;
+            mode.check_startup()?;
+        } else if matches!(mode, Mode::StartupOnly) && tick == 0 {
+            self.wait_running(mode, running, Instant::now() + Duration::from_secs(5))?;
+        }
+        Ok(running)
+    }
     fn run(&mut self, mode: Mode) -> Result<String, String> {
         let (board, tick) = self.identify(&mode)?;
         mode.check_startup()?;
@@ -483,23 +514,14 @@ impl<T: Pipe> Link<'_, T> {
             self.select_pin8()?;
             return Ok(format!("{info}. No diagnostic payload sent."));
         }
-        let running = BoardIdentity { state: 1, ..board };
         let started = Instant::now();
-        if board.state == 2 {
-            if tick != 0 {
-                return Err("Conflicting bootloader state and firmware tick".into());
-            }
-            self.command(DEVICE, 0x103, &[])?;
-            self.wait_running(&mode, running, Instant::now() + Duration::from_secs(5))?;
-            mode.check_startup()?;
-        }
+        let running = self.ensure_running(&mode, board, tick)?;
         if matches!(mode, Mode::StartupOnly) {
-            // A warm board may report state 1 before its first tick. Never
-            // jump a second time and never reach device or channel open.
-            if board.state == 1 && tick == 0 {
-                self.wait_running(&mode, running, Instant::now() + Duration::from_secs(5))?;
-            }
-            let source = if board.state == 2 { "Started" } else { "Already running" };
+            let source = if board.state == 2 {
+                "Started"
+            } else {
+                "Already running"
+            };
             return Ok(format!(
                 "{source} · {} · nonzero tick verified in {} ms. No channel opened.",
                 running.summary(),
@@ -738,6 +760,98 @@ impl BoardIdentity {
             version(self.bootloader)
         )
     }
+}
+
+// Keep the detached check independent of the vehicle session's read paths.
+// Even if an active operation were accidentally added, reject its outbound
+// packet before it reaches USB. This restricts host commands, not electrical behavior.
+struct Detached<'a, T>(&'a mut T);
+impl<T: Pipe> Pipe for Detached<'_, T> {
+    fn detached(&self) -> bool {
+        true
+    }
+    fn needs_echo(&self) -> bool {
+        self.0.needs_echo()
+    }
+    fn receive(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+        self.0.receive(timeout)
+    }
+    fn send(&mut self, b: &[u8]) -> Result<(), String> {
+        if b.len() < 16 {
+            return Err("Missing adapter header".into());
+        }
+        let data = &b[16..];
+        let allowed = match (word(b, 4), word(b, 8)) {
+            (DEVICE, 0x100 | 0x103 | 0x109) | (CAN | MS | pin8::LINE, 7) => data.is_empty(),
+            (pin8::LINE, 6) => data == [0, 0, 0, 0, 0x80, 0x25, 0, 0],
+            (pin8::LINE, 0x12) => data == [1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0],
+            (pin8::LINE, 0x10) => data == [1, 0, 0, 0, 0x16, 0, 0, 0, 2, 0, 0, 0],
+            (CAN, 6) => data == [0, 0, 0, 0x10, 0x20, 0xa1, 7, 0],
+            (MS, 6) => data == [0, 0, 0, 0x10, 0x48, 0xe8, 1, 0],
+            (CAN, 0x12) => data == [1, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0],
+            (MS, 0x12) => data == [1, 0, 0, 0, 3, 0, 0, 0, 11, 0, 0, 0],
+            (CAN | MS, 13) => matches!(data, [0, 0, 0, 0, 0, 0 | 1, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0]),
+            (CAN | MS, 14) => data.len() == 8 && data[..4] == [0; 4],
+            _ => false,
+        };
+        if !allowed || b != request(word(b, 4), word(b, 8), word(b, 10), data) {
+            return Err("Command outside disconnected check".into());
+        }
+        self.0.send(b)
+    }
+}
+
+pub(crate) fn adapter_check(
+    io: &mut impl Pipe,
+    stable: impl Fn() -> bool,
+) -> Result<BoardIdentity, AdapterFailure> {
+    let mut pipe = Detached(io);
+    let mut link = link(&mut pipe);
+    let (board, tick) = link
+        .identify(&Mode::StartupOnly)
+        .map_err(|_| AdapterFailure::Identity)?;
+    if !stable() {
+        return Err(AdapterFailure::Changed);
+    }
+    let running = link
+        .ensure_running(&Mode::StartupOnly, board, tick)
+        .map_err(|_| AdapterFailure::Startup)?;
+    for stage in [AdapterFailure::Pin8, AdapterFailure::Hs, AdapterFailure::Ms] {
+        if !stable() {
+            return Err(AdapterFailure::Changed);
+        }
+        let result = match stage {
+            AdapterFailure::Pin8 => link.select_pin8(),
+            _ => {
+                let (standard, extended) = if stage == AdapterFailure::Hs {
+                    (Bus::Hs11, Bus::Hs29)
+                } else {
+                    (Bus::Ms11, Bus::Ms29)
+                };
+                let node = standard.channel();
+                link.start_raw(standard, true)
+                    .and_then(|_| link.add_filter(node, &standard.filter(None)))
+                    .and_then(|_| link.add_filter(node, &extended.filter(None)))
+            }
+        };
+        if !link.close().is_empty() {
+            return Err(AdapterFailure::Cleanup);
+        }
+        if result.is_err() || link.count != 0 || !link.log.is_empty() {
+            return Err(stage);
+        }
+    }
+    Ok(running)
+}
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AdapterFailure {
+    Identity,
+    Startup,
+    Changed,
+    Pin8,
+    Hs,
+    Ms,
+    Cleanup,
 }
 
 // The disconnected check accepts a single matching reply for each request.

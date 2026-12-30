@@ -529,7 +529,7 @@ import SwiftUI
           s.allowRequests(true, home: home)
           precondition(s.listening)
           s.request = RelayRequest(
-            id: 1, code: "41C59032", survey: true, board: false, vinSearch: false, inspection: false, address: false,
+            id: 1, code: "41C59032", survey: true, board: false, adapterCheck: false, vinSearch: false, inspection: false, address: false,
             media: false, freeze: false, calibration: false, obd29: false, readiness29: false, fault29: false, cal29: false, vin29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11

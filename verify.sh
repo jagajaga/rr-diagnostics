@@ -56,6 +56,7 @@ RR_INSPECTION_REQUEST=1 check_package
 RR_IDENTIFY_REQUEST=1 check_package
 RR_BOARD_REQUEST=1 check_package
 RR_CODEX_VIEW=1 RR_BOARD_REQUEST=1 check_package
+RR_ADAPTER_SETUP=1 RR_BOARD_REQUEST=1 check_package
 RR_ARCHIVE_FIXTURE="$PWD/tests/fixtures/archive.log" check_package
 RR_PARTS_FIXTURE="$PWD/tests/fixtures/parts.log" check_package
 RR_FREEZE29_FIXTURE="$PWD/tests/fixtures/freeze29.log" check_package
