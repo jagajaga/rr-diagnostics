@@ -1,4 +1,5 @@
-//! Single-use, disconnected board check. The relay can ask for review, but
+//! Single-use disconnected checks and a separate, connected listen request.
+//! The relay can ask for review, but
 //! cannot choose the device, port, transport, opcode or any bytes to send.
 use super::{
     ACTIVE, Bench, Device, MaybeFuture, Pipe, UsbLayout, claim, collection, pipes, serial, session,
@@ -164,6 +165,27 @@ fn match_watch(
         );
     }
     Ok(())
+}
+
+// Only the specific USB revision observed with the serial receive sequence.
+// A fresh watch and the same registry entry, layout and callout are required.
+pub(crate) fn listen_29(
+    binding: collection::BoardMatch,
+    current: impl Fn() -> bool,
+) -> Result<(String, [u16; 4]), String> {
+    if binding[..2] != 0x0110u16.to_be_bytes() {
+        return Err("Recording requires USB revision 0110.".into());
+    }
+    let _guard = ACTIVE
+        .try_lock()
+        .map_err(|_| "Another adapter operation is active.")?;
+    if !current() {
+        return Err("Recording request expired.".into());
+    }
+    let (target, device, _) = inspect_for(true, Some(binding))?;
+    let name = target.port.as_deref().ok_or("Missing USB callout.")?;
+    let mut pipe = serial::open(name)?;
+    crate::wire::listen_29(&mut pipe, || recheck(&target, &device).is_ok() && current())
 }
 
 pub(crate) fn review_board(
@@ -383,6 +405,19 @@ impl BoardReport {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn listen_29_rejects_other_usb_revisions_before_open() {
+        for release in [0u16, 0x0102, 0x0111, 0x1001] {
+            let mut binding = [0; 18];
+            binding[..2].copy_from_slice(&release.to_be_bytes());
+            assert!(
+                listen_29(binding, || panic!("wrong revision"))
+                    .unwrap_err()
+                    .contains("0110")
+            );
+        }
+    }
 
     #[test]
     fn board_review_rejects_missing_or_different_connection() {

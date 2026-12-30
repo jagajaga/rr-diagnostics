@@ -75,6 +75,11 @@ pub(super) fn run(mode: Mode) -> Result<(String, String), String> {
 }
 
 #[cfg(test)]
+pub(crate) fn serial_test_pipe(port: TTYPort) -> impl Pipe {
+    Cdc(port)
+}
+
+#[cfg(test)]
 pub(crate) fn serial_survey_test(port: TTYPort, mode: Mode) -> (String, String) {
     exchange(&mut Cdc(port), mode)
 }

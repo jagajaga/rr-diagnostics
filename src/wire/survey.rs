@@ -12,6 +12,7 @@ use std::{
 #[derive(Default, uniffi::Object)]
 pub struct SurveyControl {
     stopped: AtomicBool,
+    activity: std::sync::Mutex<Vec<String>>,
     pub(super) step: AtomicU32,
 }
 #[uniffi::export]
@@ -23,11 +24,33 @@ impl SurveyControl {
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release)
     }
+    /// Current route and completed outcomes, never raw packets or VIN bytes.
+    pub fn recent_routes(&self) -> Vec<String> {
+        self.activity
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .take(3)
+            .cloned()
+            .collect()
+    }
     pub fn progress(&self) -> u32 {
         self.step.load(Ordering::Acquire)
     }
 }
 impl SurveyControl {
+    fn report(&self, index: usize, route: Route, detail: &str) {
+        let line = format!(
+            "{} · {} {:X} · {detail}",
+            route.module,
+            if route.bus.medium() { "MS" } else { "HS" },
+            route.target.0
+        );
+        let mut lines = self.activity.lock().unwrap();
+        lines.truncate(index);
+        lines.push(line);
+    }
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.stopped.load(Ordering::Acquire) {
             Err("Stopped by operator".into())
@@ -146,6 +169,14 @@ pub fn survey_routes(year: u16) -> Vec<CandidateRoute> {
     plan(year).into_iter().map(Route::candidate).collect()
 }
 
+fn no_reply(service: &str, negative: Option<u8>) -> String {
+    match negative {
+        Some(0x21) => format!("{service} · Busy (21)"),
+        Some(nrc) => format!("{service} · Refused ({nrc:02X})"),
+        None => format!("{service} · No reply"),
+    }
+}
+
 #[derive(PartialEq)]
 pub(super) enum Scan {
     Quick,
@@ -161,6 +192,10 @@ impl<T: Pipe> Link<'_, T> {
         control: &SurveyControl,
         scan: Scan,
     ) -> Result<(), String> {
+        // On the 2008 diesel the opening pair can be busy or silent while
+        // RLM, IPC and ACM supply a consistent VIN. Only the quick survey
+        // continues VIN discovery. Never request faults by address here.
+        let extended_search = scan == Scan::Quick && year == 2008 && engine == "3.6 TDV8";
         let inspection = scan == Scan::Inspection;
         let media = scan == Scan::Media;
         let until = match scan {
@@ -209,13 +244,13 @@ impl<T: Pipe> Link<'_, T> {
                 target,
                 module,
             } = route;
-            // Do not go past the two standard VIN anchors without a matching vehicle.
-            if !media && i == 2 && identity.is_none() {
+            if !media && !extended_search && i == 2 && identity.is_none() {
                 return Err(
                     "No matching VIN from parking brake or powertrain. Remaining routes skipped."
                         .into(),
                 );
             }
+            control.report(i, route, "Checking VIN · 22 F190");
             control.step.store(i as u32 + 1, Ordering::Release);
             if current != Some(bus) {
                 if let Some(node) = self.channel.take() {
@@ -262,6 +297,7 @@ impl<T: Pipe> Link<'_, T> {
                 }
                 identity = Some(vin.into());
                 matched += 1;
+                control.report(i, route, "VIN matched · Reading faults · 19 02 AF");
                 writeln!(self.journal, "VIN match · {year} {}", profile.engine).unwrap();
                 control.check()?;
                 let fault_response = if inspection || media {
@@ -276,20 +312,26 @@ impl<T: Pipe> Link<'_, T> {
                         return Err("Invalid media fault list. Scan stopped.".into());
                     }
                     answered += 1;
-                    records += (data.len() - 3) / 4;
+                    let count = (data.len() - 3) / 4;
+                    records += count;
+                    control.report(i, route, &format!("Fault records · {count} under mask AF"));
                     if inspection {
                         remaining -=
                             self.collect_indexed(route, control, &data, until, remaining)?;
                         self.part_numbers(route, control, until)?;
                     }
-                } else if inspection {
-                    writeln!(
-                        self.journal,
-                        "Fault list unavailable · snapshots and part numbers skipped"
-                    )
-                    .unwrap();
+                } else {
+                    control.report(i, route, &no_reply("Faults", self.inbox.last_negative));
+                    if inspection {
+                        writeln!(
+                            self.journal,
+                            "Fault list unavailable · snapshots and part numbers skipped"
+                        )
+                        .unwrap();
+                    }
                 }
             } else {
+                control.report(i, route, &no_reply("VIN", self.inbox.last_negative));
                 writeln!(self.journal, "No verified VIN here · skipped fault request").unwrap();
                 if media && i == 0 {
                     return Err("No verified ACM gateway VIN. Remaining routes skipped.".into());
@@ -298,6 +340,9 @@ impl<T: Pipe> Link<'_, T> {
             self.inbox.rx = None;
             self.remove_filter(bus.channel())?;
             control.check()?;
+        }
+        if identity.is_none() {
+            return Err("No matching VIN from any candidate. No faults requested.".into());
         }
         writeln!(self.journal,"\n{} candidates · {matched} VIN matches · {answered} fault replies · {records} records under mask AF. Other responses unknown.",routes.len()).unwrap();
         Ok(())

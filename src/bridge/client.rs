@@ -49,6 +49,7 @@ enum Outcome {
 enum Payload {
     Capture(Arc<Analysis>, u8, Option<Mode01Evidence>, Option<Value>),
     Board(crate::BoardReport),
+    Reception([u16; 4]),
 }
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -68,7 +69,9 @@ fn receive(
     let setup = kind == ADAPTER_REQUEST;
     let board = kind == BOARD_REQUEST || setup;
     let ds2 = ds2_action(kind);
-    let valid = if board {
+    let valid = if kind == LISTEN_REQUEST {
+        header[0] == LISTEN_REPLY && size == LISTEN_BYTES
+    } else if board {
         header[0] == (if setup { ADAPTER_REPLY } else { BOARD_REPLY }) && size == BOARD_BYTES
     } else if module_action(kind).is_some() {
         header[0] == 0 && (1..=crate::capture::module_read::LIMIT).contains(&size)
@@ -121,7 +124,13 @@ fn receive(
         return Err(io::Error::other("Expired response"));
     }
     socket.set_nonblocking(true)?;
-    let payload = if board {
+    let payload = if kind == LISTEN_REQUEST {
+        let counts = std::array::from_fn(|i| u16::from_be_bytes([bytes[2 * i], bytes[2 * i + 1]]));
+        if !valid_reception(counts) {
+            return Err(io::Error::other("Invalid CAN reception counts"));
+        }
+        Payload::Reception(counts)
+    } else if board {
         Payload::Board(
             crate::BoardReport::decode_for(&bytes, setup)
                 .ok_or_else(|| io::Error::other("Invalid board report"))?,
@@ -323,6 +332,15 @@ impl Pending {
                 view.status["state"] = json!("ready");
                 match payload {
                     Payload::Board(report) => view.status["board"] = report.json(),
+                    Payload::Reception([hs, hs_ids, ms, ms_ids]) => {
+                        view.status["reception"] = json!({
+                            "hs":{"frames":hs,"distinct_ids":hs_ids},
+                            "ms":{"frames":ms,"distinct_ids":ms_ids},
+                            "id_bits":29, "seconds_per_bus":2,
+                            "electrical_silence_verified":false,
+                            "ecu_diagnosis":false
+                        });
+                    }
                     Payload::Capture(data, flags, mode01, fault29) => {
                         view.mode01 = *mode01;
                         view.fault29 = fault29.clone();
@@ -470,6 +488,12 @@ impl AppClient {
     ) -> Result<String, String> {
         self.submit("adapter_check".into(), None, Some(binding))
     }
+    pub fn request_listen_29(
+        &self,
+        binding: crate::mongoose::BoardMatch,
+    ) -> Result<String, String> {
+        self.submit("listen_29".into(), None, Some(binding))
+    }
     pub fn request_board(&self, binding: crate::mongoose::BoardMatch) -> Result<String, String> {
         self.submit("board".into(), None, Some(binding))
     }
@@ -510,7 +534,8 @@ impl AppClient {
             "current" => b'C',
             "adapter_check" if board.is_some() => ADAPTER_REQUEST,
             "board" if board.is_some() => BOARD_REQUEST,
-            "board" | "adapter_check" => return Err("Run a fresh USB watch before board review.".into()),
+            "listen_29" if board.is_some() => LISTEN_REQUEST,
+            "board" | "adapter_check" | "listen_29" => return Err("Run a fresh USB watch before board review.".into()),
             "release" => {
                 *current = None;
                 return Ok(json!({"state":"idle"}).to_string());
@@ -518,7 +543,7 @@ impl AppClient {
             other => bench_actions()
                 .find(|(_, name)| *name == other)
                 .map(|(kind, _)| *kind)
-                .ok_or("Expected current, identify, vin29, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, readiness29, fault29, cal29, telemetry, telemetry29, timeline, heater, parking, body, board, adapter_check or release")?,
+                .ok_or("Expected current, identify, vin29, survey, inspection, parts, archive, address, media, freeze, freeze29, calibration, obd29, readiness29, fault29, cal29, telemetry, telemetry29, timeline, heater, parking, body, board, adapter_check, listen_29 or release")?,
         };
         if let Some(request) = current.as_mut()
             && request.view().status["state"] != "closed"
@@ -547,6 +572,46 @@ mod tests {
             .unwrap();
         writer.write_all(bytes).unwrap();
         receive(reader, kind, Instant::now() + REQUEST, None)
+    }
+
+    #[test]
+    fn listen_29_requires_fresh_usb_and_only_accepts_typed_counts() {
+        let client = AppClient::default();
+        assert!(
+            client
+                .request("listen_29".into())
+                .unwrap_err()
+                .contains("USB watch")
+        );
+        assert_eq!(client.snapshot().status["state"], "idle");
+        for counts in [[0u16; 4], [500, 33, 490, 35], [0, 0, 50000, 1]] {
+            let bytes: Vec<_> = counts.into_iter().flat_map(u16::to_be_bytes).collect();
+            let Outcome::Ready(Payload::Reception(received), _) =
+                read_recording(LISTEN_REQUEST, LISTEN_REPLY, &bytes).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(received, counts);
+            for kind in [b'C', BOARD_REQUEST, ADAPTER_REQUEST, b'T'] {
+                assert!(read_recording(kind, LISTEN_REPLY, &bytes).is_err());
+            }
+            for flag in 0..LISTEN_REPLY {
+                assert!(read_recording(LISTEN_REQUEST, flag, &bytes).is_err());
+            }
+        }
+        for counts in [
+            [0u16, 1, 0, 0],
+            [1, 0, 0, 0],
+            [0, 0, 1, 2],
+            [1, 1, 50000, 1],
+            [65535, 1, 65535, 1],
+        ] {
+            let bytes: Vec<_> = counts.into_iter().flat_map(u16::to_be_bytes).collect();
+            assert!(read_recording(LISTEN_REQUEST, LISTEN_REPLY, &bytes).is_err());
+        }
+        for size in [0, 7, 9, BOARD_BYTES] {
+            assert!(read_recording(LISTEN_REQUEST, LISTEN_REPLY, &vec![0; size]).is_err());
+        }
     }
 
     #[test]

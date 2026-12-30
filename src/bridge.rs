@@ -53,6 +53,21 @@ pub(crate) const TIMELINE_LIMIT: usize = 128 * 1024 * 1024;
 // has a separate, fixed wire format and can never carry a recording.
 const BOARD_REPLY: u8 = 4;
 const ADAPTER_REPLY: u8 = 5;
+const LISTEN_REQUEST: u8 = b'l';
+const LISTEN_REPLY: u8 = 6;
+#[cfg(any(test, feature = "mcp"))]
+const LISTEN_BYTES: usize = 8;
+
+// Frames and distinct identifiers on HS, then MS. The local recording never
+// crosses the socket as part of this grant, even when both buses are silent.
+fn valid_reception(counts: [u16; 4]) -> bool {
+    u32::from(counts[0]) + u32::from(counts[2]) <= 50_000
+        && counts.chunks_exact(2).all(|pair| {
+            let (frames, ids) = (pair[0], pair[1]);
+            ids <= frames && (frames == 0) == (ids == 0)
+        })
+}
+
 const ADAPTER_REQUEST: u8 = b'u';
 // B and W carried no USB observation. Neither may start a review.
 const BOARD_REQUEST: u8 = b'U';
@@ -141,6 +156,7 @@ pub struct RelayRequest {
     pub survey: bool,
     pub board: bool,
     pub adapter_check: bool,
+    pub listen29: bool,
     pub vin_search: bool,
     pub inspection: bool,
     pub address: bool,
@@ -167,6 +183,7 @@ struct Peer {
     used: usize,
     deadline: Instant,
     request: Option<RelayRequest>,
+    listening: bool,
 }
 impl Drop for Peer {
     fn drop(&mut self) {
@@ -181,7 +198,7 @@ impl Peer {
         if self.request.is_none() {
             loop {
                 let need = match self.header[0] {
-                    BOARD_REQUEST | ADAPTER_REQUEST => BOARD_HEADER,
+                    BOARD_REQUEST | ADAPTER_REQUEST | LISTEN_REQUEST => BOARD_HEADER,
                     b'M' => 12,
                     b'G' if self.used < 6 => 6,
                     b'G' => {
@@ -212,9 +229,9 @@ impl Peer {
             let module = module_action(self.header[0]);
             let measurement = match self.header[0] {
                 _ if ds2.is_some() || module.is_some() => None,
-                b'C' | b'S' | BOARD_REQUEST | ADAPTER_REQUEST | b'V' | b'I' | b'D' | b'A'
-                | b'F' | b'K' | b'E' | READINESS29 | b'J' | b'L' | b'O' | b'Z' | b'P' | b'X'
-                | b'T' => None,
+                b'C' | b'S' | BOARD_REQUEST | ADAPTER_REQUEST | LISTEN_REQUEST | b'V' | b'I'
+                | b'D' | b'A' | b'F' | b'K' | b'E' | READINESS29 | b'J' | b'L' | b'O' | b'Z'
+                | b'P' | b'X' | b'T' => None,
                 b'M' | b'G' => {
                     let start = if self.header[0] == b'G' { 6 } else { 5 };
                     let Some(m) = RelayMeasurement::decode(&self.header[start..self.used]) else {
@@ -232,8 +249,12 @@ impl Peer {
                 ),
                 measurement,
                 survey: self.header[0] == b'S',
-                board: matches!(self.header[0], BOARD_REQUEST | ADAPTER_REQUEST),
+                board: matches!(
+                    self.header[0],
+                    BOARD_REQUEST | ADAPTER_REQUEST | LISTEN_REQUEST
+                ),
                 adapter_check: self.header[0] == ADAPTER_REQUEST,
+                listen29: self.header[0] == LISTEN_REQUEST,
                 vin_search: self.header[0] == b'V',
                 inspection: self.header[0] == b'I',
                 address: self.header[0] == b'D',
@@ -314,6 +335,7 @@ impl Listener {
                     used: 0,
                     deadline: Instant::now() + Duration::from_secs(3),
                     request: None,
+                    listening: false,
                 });
             }
         }
@@ -323,6 +345,13 @@ impl Listener {
         }
         self.peer.as_ref()?.request.clone()
     }
+}
+
+#[derive(Default, uniffi::Record)]
+pub struct ListenResult {
+    pub log: String,
+    pub error: String,
+    pub shared: bool,
 }
 
 #[derive(Default, uniffi::Object)]
@@ -384,6 +413,41 @@ impl AppRelay {
         }
         Some(crate::mongoose::review_board(id, serial, binding, setup))
     }
+    pub fn listen_29(&self, id: u64, confirmed: bool) -> ListenResult {
+        let Some(binding) = self.claim_listen(id, confirmed) else {
+            return ListenResult {
+                error: "Request expired, already used or unconfirmed.".into(),
+                ..Default::default()
+            };
+        };
+        // Do not block revocation while waiting for the adapter.
+        let current = || {
+            self.poll()
+                .is_some_and(|r| r.id == id && r.listen29 && !r.shared)
+        };
+        match crate::mongoose::listen_29(binding, current) {
+            Ok((log, counts)) => {
+                let shared = self.deliver(id, Delivery::Reception(counts));
+                if !shared {
+                    self.dismiss(id);
+                }
+                ListenResult {
+                    log,
+                    shared,
+                    ..Default::default()
+                }
+            }
+            Err(error) => {
+                // A failed attempt can never be reported as two silent buses.
+                self.dismiss(id);
+                ListenResult {
+                    error,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
     pub fn share_board(
         &self,
         id: u64,
@@ -423,15 +487,34 @@ fn writable(socket: &UnixStream, until: Instant) -> bool {
 enum Delivery {
     Snapshot(u8, Vec<u8>),
     Board(Vec<u8>, bool),
+    Reception([u16; 4]),
     Timeline(Arc<crate::TimelineReview>),
 }
 
 impl AppRelay {
+    fn claim_listen(&self, id: u64, confirmed: bool) -> Option<crate::mongoose::BoardMatch> {
+        if !confirmed {
+            return None;
+        }
+        let (listener, seq) = &mut *self.0.lock().unwrap();
+        let listener = listener.as_mut()?;
+        let request = listener.poll(seq)?;
+        if request.id != id || !request.listen29 || request.shared {
+            return None;
+        }
+        let peer = listener.peer.as_mut()?;
+        if peer.listening {
+            return None;
+        }
+        peer.listening = true;
+        peer.header[5..BOARD_HEADER].try_into().ok()
+    }
+
     fn board_binding(&self, id: u64) -> Option<(crate::mongoose::BoardMatch, bool)> {
         let (listener, seq) = &mut *self.0.lock().unwrap();
         let listener = listener.as_mut()?;
         let request = listener.poll(seq)?;
-        if request.id != id || !request.board || request.shared {
+        if request.id != id || !request.board || request.listen29 || request.shared {
             return None;
         }
         Some((
@@ -454,8 +537,19 @@ impl AppRelay {
         }
         let (flags, bytes) = match delivery {
             Delivery::Timeline(review) if request.timeline => (1, review.bytes.clone()),
+            Delivery::Reception(counts)
+                if request.listen29
+                    && valid_reception(counts)
+                    && listener.peer.as_ref().is_some_and(|p| p.listening) =>
+            {
+                (
+                    LISTEN_REPLY,
+                    Arc::new(counts.into_iter().flat_map(u16::to_be_bytes).collect()),
+                )
+            }
             Delivery::Board(bytes, setup)
                 if request.board
+                    && !request.listen29
                     && request.adapter_check == setup
                     && listener
                         .peer
@@ -1412,6 +1506,59 @@ mod tests {
     }
 
     #[test]
+    fn listen_29_is_one_use_and_cannot_share_a_capture_or_board_result() {
+        let dir = std::env::temp_dir().join(format!("rrl-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let relay = AppRelay::new();
+        assert_eq!(relay.start(dir.display().to_string()), "");
+        let open = |kind| {
+            let mut socket = UnixStream::connect(endpoint(&dir, false).unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            socket.write_all(&[kind, 1, 2, 3, 4]).unwrap();
+            assert!(relay.poll().is_none());
+            socket.write_all(&[7; 18]).unwrap();
+            (socket, relay.poll().unwrap())
+        };
+        for kind in [BOARD_REQUEST, ADAPTER_REQUEST] {
+            let (_socket, req) = open(kind);
+            assert!(!req.listen29 && relay.claim_listen(req.id, true).is_none());
+            assert!(!relay.deliver(req.id, Delivery::Reception([0; 4])));
+            relay.dismiss(req.id);
+        }
+        let (mut socket, req) = open(LISTEN_REQUEST);
+        assert!(req.listen29 && req.board && !req.adapter_check && !req.shared);
+        assert!(relay.review_board(req.id, true).is_none());
+        assert!(!relay.deliver(req.id, Delivery::Board(vec![7; BOARD_BYTES], false)));
+        assert!(!relay.share(req.id, true, true, false, "example".into()));
+        assert!(!relay.deliver(req.id, Delivery::Reception([0; 4])));
+        assert!(!relay.listen_29(req.id, false).error.is_empty());
+        assert!(relay.claim_listen(req.id - 1, true).is_none());
+        assert_eq!(relay.claim_listen(req.id, true), Some([7; 18]));
+        assert!(relay.claim_listen(req.id, true).is_none());
+        assert!(!relay.deliver(req.id, Delivery::Reception([2, 3, 0, 0])));
+        assert!(relay.deliver(req.id, Delivery::Reception([320, 3, 0, 0])));
+        assert!(!relay.deliver(req.id, Delivery::Reception([0; 4])));
+        let mut reply = [0; 5 + LISTEN_BYTES];
+        socket.read_exact(&mut reply).unwrap();
+        assert_eq!(reply, [LISTEN_REPLY, 0, 0, 0, 8, 1, 64, 0, 3, 0, 0, 0, 0]);
+        relay.dismiss(req.id);
+        let (_socket, next) = open(LISTEN_REQUEST);
+        assert!(!relay.deliver(req.id, Delivery::Reception([0; 4])));
+        // Wrong revision must fail before any hardware access, without
+        // returning a misleading 'zero frames' result to the client.
+        let result = relay.listen_29(next.id, true);
+        assert!(!result.shared && result.log.is_empty() && !result.error.is_empty());
+        assert!(relay.poll().is_none());
+        let (socket, next) = open(LISTEN_REQUEST);
+        drop(socket);
+        assert!(relay.claim_listen(next.id, true).is_none());
+        relay.stop();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn board_result_requires_one_current_confirmed_board_request() {
         let dir = std::env::temp_dir().join(format!("rrb-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -1623,6 +1770,7 @@ mod tests {
                 used: 0,
                 deadline: Instant::now() + Duration::from_secs(3),
                 request: None,
+                listening: false,
             };
             (sender, peer)
         };

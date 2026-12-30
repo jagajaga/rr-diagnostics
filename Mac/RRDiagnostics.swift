@@ -296,7 +296,7 @@ import SwiftUI
         guard let first = session.monitorKey else { exit(1) }
         if ProcessInfo.processInfo.environment["RR_MONITOR_REQUEST"] == "1" {
           session.request = RelayRequest(
-            id: 1, code: "D45C2107", survey: false, board: false, adapterCheck: false, vinSearch: false, inspection: false, address: false,
+            id: 1, code: "D45C2107", survey: false, board: false, adapterCheck: false, listen29: false, vinSearch: false, inspection: false, address: false,
             media: false, freeze: false, calibration: false, obd29: false, readiness29: false, fault29: false, cal29: false, vin29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false,
             measurement: RelayMeasurement(year: 2008, engine: "3.6 TDV8", key: first,
               additionalKeys: Array(session.monitorKeys.dropFirst())),
@@ -645,7 +645,8 @@ import SwiftUI
       guard session.listening else { exit(1) }
       session.page = .assistant
       session.request = RelayRequest(
-        id: 1, code: "D45C2107", survey: false, board: moduleRead.isEmpty && ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !readiness29 && !fault29 && !cal29 && !vin29 && !freeze29 && !telemetry && !telemetry29 && !timeline, adapterCheck: ProcessInfo.processInfo.environment["RR_ADAPTER_SETUP"] == "1", vinSearch: search,
+        id: 1, code: "D45C2107", survey: false, board: moduleRead.isEmpty && ds2.isEmpty && !search && !inspection && !address && !media && !freeze && !calibration && !obd29 && !readiness29 && !fault29 && !cal29 && !vin29 && !freeze29 && !telemetry && !telemetry29 && !timeline, adapterCheck: ProcessInfo.processInfo.environment["RR_ADAPTER_SETUP"] == "1",
+        listen29: ProcessInfo.processInfo.environment["RR_LISTEN_29"] == "1", vinSearch: search,
         inspection: inspection, address: address, media: media, freeze: freeze, calibration: calibration, obd29: obd29, readiness29: readiness29, fault29: fault29, cal29: cal29, vin29: vin29, freeze29: freeze29, ds2: ds2, moduleRead: moduleRead, telemetry: telemetry, telemetry29: telemetry29, timeline: timeline, measurement: nil, shared: false)
       if !moduleRead.isEmpty {
         guard let file = ProcessInfo.processInfo.environment["RR_MODULE_REFERENCE"] else { exit(1) }
@@ -783,6 +784,18 @@ import SwiftUI
         if view == "verified" { archivePreview = opened }
       }
       print("Archive · synthetic package check passed")
+    }
+    if ProcessInfo.processInfo.environment["RR_VERIFY_PROGRESS"] == "1" {
+      session.page = .adapter
+      session.activeSurvey = SurveyControl()
+      session.surveyStep = 12
+      session.surveyActivity = [
+        "IPC · HS 18DA60F1 · VIN matched · Reading faults · 19 02 AF",
+        "OCS · HS 18DA5AF1 · VIN · No reply",
+        "RCM · HS 18DA58F1 · VIN · Refused (31)"
+      ]
+      session.busy = true
+      session.adapterActive = true
     }
     for width in [960, 1380] {
       let host = NSHostingView(

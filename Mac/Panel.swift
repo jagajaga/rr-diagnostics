@@ -14,6 +14,21 @@ extension View {
       .padding(.horizontal, 9).padding(.vertical, 5).background(color.opacity(0.10), in: Capsule())
   }
 }
+struct SurveyActivity: View {
+  let lines: [String]
+  var body: some View {
+    if !lines.isEmpty {
+      VStack(alignment: .leading, spacing: 6) {
+        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+          Text(line).font(.callout.monospaced())
+            .foregroundStyle(index == 0 ? mint : Color.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
 struct Trace: View {
   let samples: [Double]
   var positions: [Double]? = nil
@@ -630,6 +645,9 @@ struct Desk: View {
               } else {
                 Text("Candidate addresses").foregroundStyle(.secondary)
               }
+            }
+            if s.activeSurvey != nil && s.surveyAction == action {
+              SurveyActivity(lines: s.surveyActivity)
             }
             if action == .media {
               Text(targets.map(\.module).joined(separator: "   ")).font(.callout.monospaced())

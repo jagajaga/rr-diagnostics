@@ -529,7 +529,7 @@ import SwiftUI
           s.allowRequests(true, home: home)
           precondition(s.listening)
           s.request = RelayRequest(
-            id: 1, code: "41C59032", survey: true, board: false, adapterCheck: false, vinSearch: false, inspection: false, address: false,
+            id: 1, code: "41C59032", survey: true, board: false, adapterCheck: false, listen29: false, vinSearch: false, inspection: false, address: false,
             media: false, freeze: false, calibration: false, obd29: false, readiness29: false, fault29: false, cal29: false, vin29: false, freeze29: false, ds2: "", moduleRead: "", telemetry: false, telemetry29: false, timeline: false, measurement: nil, shared: false)
         }
         s.transportSerial = idx == 11
@@ -1742,6 +1742,11 @@ private final class BoardPreviewCheck: BoardCheckProtocol {
     precondition(Int(host.bounds.width) == width && Int(host.bounds.height) == 740)
     try rep.representation(using: .png, properties: [:])!.write(
       to: URL(fileURLWithPath: "out/board-\(label)-\(width).png"))
+  }
+  if s.request?.listen29 == true {
+    let label = s.unsavedLog == nil ? "listen" : "listen-unsaved"
+    for w in [960, 1380] { try preview(label, w) }
+    return
   }
   s.finishBoardReview(id, serial: true, check: nil)
   guard case .blocked(let reason) = s.boardReview, !reason.isEmpty else { fatalError("Missing reason") }

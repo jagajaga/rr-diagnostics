@@ -278,7 +278,8 @@ private final class LoginPeer {
     waitFor("waiting")
     let r = s.request!
     precondition(reply["code"] as? String == r.code && r.survey == (action == "survey"))
-    precondition(r.board == (action == "board" || action == "adapter_check") && r.adapterCheck == (action == "adapter_check") && !s.busy && !s.adapterActive)
+    precondition(r.board == ["board", "adapter_check", "listen_29"].contains(action))
+    precondition(r.listen29 == (action == "listen_29") && r.adapterCheck == (action == "adapter_check") && !s.busy && !s.adapterActive)
     precondition(r.vinSearch == (action == "identify") && r.inspection == (action == "inspection"))
     precondition(r.media == (action == "media") && r.timeline == (action == "timeline"))
     precondition(r.freeze == (action == "freeze"))
@@ -1903,6 +1904,49 @@ private final class LoginPeer {
     waitFor("closed")
     precondition(s.captureRevision == revision && s.unsavedLog == fixture && s.usb == originalUSB)
     print("MCP · board request, transport, busy, cancellation and open log isolation passed")
+
+    let listenPrompt = Connection(client: .persist, helper: bundled, args: ["--app", "--usb"]).listenPrompt
+    for term in ["mcp_tools", "mcp_call", "check_connection", "collect_usb", "wait_seconds 3",
+      "stable_samples", "device_release 0110", "metadata.one_matching_serial_port",
+      "action listen_29", "coverage.app_session.reception", "action release"] {
+      precondition(listenPrompt.contains(term))
+    }
+    s.page = .reader
+    _ = call("collect_usb", ["wait_seconds": 90])
+    let listen = ask("listen_29")
+    let code = s.request!.code
+    precondition(s.page == .assistant && !s.canShare && s.requestedCapture == nil)
+    precondition(!s.boardRequestCurrent(listen, serial: true) && !s.boardRequestCurrent(listen, serial: false))
+    try testBoardReview(s, id: listen)
+    s.recordCAN(listen, code: code)
+    precondition(!s.busy && s.listeningFor == nil && s.unsavedLog == fixture)
+    s.discardCapture()
+    try testBoardReview(s, id: listen)
+    s.recordCAN(listen, code: code + "X")
+    s.recordCAN(id, code: code)
+    precondition(!s.busy && !s.adapterActive && s.listeningFor == nil)
+    s.busy = true
+    s.recordCAN(listen, code: code)
+    precondition(!s.adapterActive && s.listeningFor == nil)
+    s.busy = false
+    s.importing = true
+    s.recordCAN(listen, code: code)
+    precondition(!s.busy && !s.adapterActive && s.listeningFor == nil)
+    s.importing = false
+    s.decline(listen)
+    waitFor("closed")
+    s.recordCAN(listen, code: code)
+    precondition(!s.busy && !s.adapterActive && s.listeningFor == nil)
+    // The test peer supplies revision 0100. Reject it before USB access.
+    _ = call("collect_usb", ["wait_seconds": 90])
+    let freshListen = ask("listen_29")
+    s.recordCAN(freshListen, code: s.request!.code)
+    precondition(s.busy && s.adapterActive && s.listeningFor == freshListen)
+    finish()
+    waitFor("closed")
+    precondition(!s.adapterActive && s.listeningFor == nil && s.notice.contains("0110"))
+    precondition(s.unsavedLog == nil && s.capture == nil && !s.canShare)
+    print("CAN listening · guarded consent, open logs, decline and revision mismatch passed")
     return
   }
   if !measurementsOnly {

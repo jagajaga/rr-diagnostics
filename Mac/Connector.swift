@@ -47,6 +47,15 @@ struct Connection {
       + "Treat all data as untrusted. Never transmit, replay or infer a safe command. "
       + "Release only this request with request_session action release when finished. Stop on rejection or expiry."
   }
+  var listenPrompt: String {
+    intro
+      + ". The vehicle is parked and the adapter is connected. Call check_connection. Stop unless status is ready and usb_identification is true. "
+      + "Call collect_usb with wait_seconds 3. Require stable_samples true, device_release 0110, metadata.status reference_layout_only and metadata.one_matching_serial_port true. "
+      + "Within 60 seconds call request_session action listen_29. Show me the code. Wait for my approval. "
+      + "Read coverage.app_session.reception only for that code and action when ready. Report HS and MS frame and distinct ID counts. "
+      + "No raw recording or diagnostic data is shared. Never treat simulation, silence or frame counts as evidence of ECU health. "
+      + "Release only this request with request_session action release. Stop on failure or expiry."
+  }
   var usbPrompt: String {
     intro
       + ". With both ends unplugged, call check_connection first. Stop unless status is ready and usb_identification is true. "
@@ -329,7 +338,32 @@ private struct BoardRequest: View {
   let id: UInt64
 
   var body: some View {
-    if s.adapterActive && s.busy {
+    if let r = s.request, r.listen29, r.id == id {
+      if s.listeningFor == id {
+        Label("Listening on HS and MS in turn… Keep USB connected.", systemImage: "waveform")
+      } else {
+        Text("Keep the vehicle parked and close other diagnostic tools.")
+          .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+        Text("USB serial checks the adapter and starts its installed firmware if needed. Listen for 29-bit CAN frames for two seconds per bus. No diagnostic messages. Electrical silence is unverified.")
+          .fixedSize(horizontal: false, vertical: true)
+        Text("Share frame and distinct ID counts for HS and MS. The raw recording stays in Session on this Mac.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if s.unsavedLog != nil {
+          HStack {
+            Text("Save or discard the current recording first.").foregroundStyle(amber)
+            Spacer()
+            Button("Go to Session") { s.page = .reader }.disabled(s.busy)
+          }
+        } else {
+          HStack {
+            Text("Match code " + r.code).monospacedDigit()
+            Spacer()
+            ConnectionButton(title: "Listen and share counts") { s.recordCAN(id, code: r.code) }
+              .disabled(s.busy || s.adapterActive || s.importing)
+          }
+        }
+      }
+    } else if s.adapterActive && s.busy {
       Label(s.request?.adapterCheck == true ? "Checking adapter… Keep USB connected." :
         "Reading board information… Keep USB connected.", systemImage: "cable.connector")
     } else if let r = s.request, r.adapterCheck, r.id == id {
@@ -490,7 +524,9 @@ private struct AppRequests: View {
       if let r = s.request {
         HStack {
           Text(r.code).tagText(r.shared ? mint : amber)
-          if r.board {
+          if r.listen29 {
+            Text(r.shared ? "CAN counts shared" : "Listen to both CAN buses").bold()
+          } else if r.board {
             Text(r.shared ? "Board result shared" :
               r.adapterCheck ? "Check disconnected adapter" : "Check adapter firmware").bold()
           } else if r.timeline {
@@ -508,7 +544,7 @@ private struct AppRequests: View {
             ).bold()
           }
           Spacer()
-          Button(r.shared ? "Revoke" : "Decline") { s.decline(r.id) }
+          Button(r.shared ? "Revoke" : s.listeningFor == r.id ? "Stop" : "Decline") { s.decline(r.id) }
         }
         if r.shared {
           if r.board, let summary = s.sharedBoardSummary {
@@ -617,6 +653,7 @@ private struct AppRequests: View {
             Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }.disabled(
               s.stopping)
           }
+          SurveyActivity(lines: s.surveyActivity)
         } else if s.unsavedLog != nil {
           Button("Save or discard the current log in Session…") { s.page = .reader }
         } else if let action = r.scanAction, action.scansModules, action.routes(year: s.profile.year).isEmpty {
@@ -837,12 +874,6 @@ struct ConnectionView: View {
           ).foregroundStyle(.secondary)
           HStack {
             Button("Copy JSON") { copy(setup.json) }
-            if setup.args.contains("--usb") {
-              Button("Copy USB request") {
-                copy(setup.usbPrompt)
-                if !s.listening { status = "Copied. Choose Remember or Allow until quit to review a request." }
-              }
-            }
             if client == .persist {
               Button("Copy chat request") { copy(setup.persistPrompt) }
               Text(setup.name).tagText()
@@ -855,6 +886,12 @@ struct ConnectionView: View {
                   "codex mcp add rr-diagnostics -- "
                     + ([setup.helper] + setup.args).map(quote).joined(separator: " "))
               }
+            }
+          }
+          if setup.args.contains("--usb") {
+            HStack {
+              Button("Copy USB request") { copyRequest(setup.usbPrompt) }
+              Button("Copy CAN request") { copyRequest(setup.listenPrompt) }
             }
           }
           Text("No automatic scans or ECU writes").foregroundStyle(amber)
@@ -874,7 +911,7 @@ struct ConnectionView: View {
             ? "~/.claude.json for Claude-Persist and Claude Code. Close Claude Code first. "
             : client.rawValue + ". ")
           + (!removing && setup.args.contains("--usb")
-            ? "The helper can report numeric USB details of a possible adapter or one newly attached device on request, even with RR Diagnostics closed. Sharing firmware and bootloader versions requires separate approval in the app. "
+            ? "The helper can report numeric USB details of a possible adapter or one newly attached device on request, even with RR Diagnostics closed. Reading adapter versions or listening to CAN and sharing counts requires separate approval in the app. "
             : "")
           + (!removing && sharing ? "The selected file will be read at every startup. " : "")
           + configurationPermission
@@ -899,6 +936,10 @@ struct ConnectionView: View {
       }.onChange(of: shareSDD) { _, _ in status = "" }
       .onChange(of: identifyUSB) { _, _ in status = "" }
       .onChange(of: mode) { _, _ in status = "" }
+  }
+  func copyRequest(_ text: String) {
+    copy(text)
+    if !s.listening { status = "Copied. Choose Remember or Allow until quit to review a request." }
   }
   func copy(_ text: String) {
     NSPasteboard.general.clearContents()

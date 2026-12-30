@@ -6,6 +6,8 @@ pub(crate) mod fault29;
 pub(crate) mod freeze;
 pub(crate) mod freeze29;
 mod jlr;
+mod listen;
+pub(crate) use listen::listen_29;
 pub(crate) mod measurement;
 pub(crate) mod monitor;
 pub(crate) mod obd29;
@@ -176,6 +178,7 @@ struct Link<'a, T: Pipe> {
     rx: Vec<u8>,
     log: String,
     count: usize,
+    listen_ids: Option<std::collections::HashSet<u32>>,
     channel: Option<u16>,
     opened: bool,
     filters: Vec<u32>,
@@ -227,6 +230,11 @@ impl<T: Pipe> Link<'_, T> {
         // even one with a plausible future sequence, is never bus traffic.
         if word(b, 4) & 0x8000 != 0 {
             return Err("Unexpected adapter reply outside the matching command".into());
+        }
+        if self.listen_ids.is_some()
+            && (word(b, 0) != 0 || Some(word(b, 2)) != self.channel || word(b, 4) != 9)
+        {
+            return Err("Unexpected indication during CAN recording".into());
         }
         if let Some(guard) = self.segmented.as_mut() {
             guard.check(b, self.seq, self.tx == Transmission::Confirmed)?;
@@ -302,8 +310,16 @@ impl<T: Pipe> Link<'_, T> {
                     self.inbox.timestamp = long(b, 16);
                     self.inbox.frames.push_back(b[28..].to_vec());
                 }
+                // Only count during the acknowledged filter window. Drain
+                // traffic during setup and removal without retaining it.
+                if self.listen_ids.is_some() && self.filters.is_empty() {
+                    return Ok(());
+                }
                 if self.count >= 50000 {
                     return Err("Capture limit reached".into());
+                }
+                if let Some(ids) = &mut self.listen_ids {
+                    ids.insert(id);
                 }
                 let us = long(b, 16);
                 let name = if self.channel == Some(MS) {
@@ -868,6 +884,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         rx: vec![],
         log: String::new(),
         count: 0,
+        listen_ids: None,
         channel: None,
         opened: false,
         filters: vec![],
@@ -967,6 +984,7 @@ mod tests {
     mod freeze_tests;
     mod heater_tests;
     mod inspection_tests;
+    mod listen_tests;
     mod measurement_tests;
     mod media_tests;
     mod obd29_tests;
@@ -1466,7 +1484,15 @@ mod tests {
     #[test]
     fn survey_requires_identity_and_clean_channel_switch() {
         for (fault, year, vin_requests, fault_requests, opened, why) in [
-            ("silent", 2008, 2, 0, 1, "Remaining routes skipped"),
+            ("silent", 2007, 2, 0, 1, "Remaining routes skipped"),
+            (
+                "silent",
+                2008,
+                20,
+                0,
+                2,
+                "No matching VIN from any candidate",
+            ),
             ("negative", 2010, 2, 0, 1, "Remaining routes skipped"),
             ("other", 2008, 1, 0, 1, "Unknown VIN"),
             ("", 2007, 1, 0, 1, "wrong model year"),

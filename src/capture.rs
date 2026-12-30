@@ -91,6 +91,9 @@ pub struct Analysis {
     pub truncated: bool,
     pub responders: Vec<String>,
     pub vins: Vec<String>,
+    /// Complete F190 responses with seven in-payload zeros. Each adds one
+    /// classic CAN frame to the diagnostic log.
+    pub padded_vins: u32,
     pub events: Vec<String>,
     pub samples: Vec<Reading>,
     pub skipped: u32,
@@ -363,6 +366,26 @@ fn decode(
         [0x7f, sid, nrc] => Some(format!("Negative response to {sid:02X} · NRC {nrc:02X}")),
         _ => None,
     }
+}
+
+// These three MY07–09 routes returned 27-byte F190 replies on a 2008 TDV8.
+// Seven zeros are part of the declared payload, not transport padding.
+// Never apply this to another DID, OBD VIN, K-line or arbitrary CAN source.
+pub(crate) fn padded_vin_source(source: &str) -> bool {
+    matches!(source, "hs0 18DAF12B" | "hs0 18DAF160" | "ms0 18DAF180")
+}
+
+pub(crate) fn valid_padded_vin(data: &[u8]) -> bool {
+    if data.len() != 27 || !data.starts_with(&[0x62, 0xf1, 0x90]) || data[20..] != [0; 7] {
+        return false;
+    }
+    let vin = &data[3..20];
+    vin.iter()
+        .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        && std::str::from_utf8(vin)
+            .ok()
+            .and_then(|v| crate::identify(v.into()))
+            .is_some_and(|p| (2007..=2009).contains(&p.year))
 }
 
 struct Pending {
@@ -1010,7 +1033,7 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         if pci >> 4 != 2 && pending.remove(&key).is_some() {
             out.damaged += 1
         }
-        let data = match pci {
+        let mut data = match pci {
             1..=7 if b.len() > pci as usize => b[1..=pci as usize].to_vec(),
             0x10..=0x1f if b.len() == 8 => {
                 let total = usize::from(pci & 15) * 256 + usize::from(b[1]);
@@ -1053,6 +1076,15 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
                 continue;
             }
         };
+        // Preserve the original frames in the recording and raw view. Only
+        // normalize a fully reassembled response for diagnostic consumers.
+        if padded_vin_source(&key) && valid_padded_vin(&data) {
+            data.truncate(20);
+            out.padded_vins += 1;
+            out.events.push(format!(
+                "{t:.3}  {key}  F190 · 27 bytes including seven trailing zeros"
+            ));
+        }
         retain(&mut out, t, key, data, &mut sources, Some(&conversion));
     }
     out.damaged += pending.len() as u32;

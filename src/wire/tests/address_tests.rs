@@ -536,3 +536,190 @@ fn address_scan_remembers_an_anchor_refusal_until_the_fault_pass() {
     assert_eq!(a.address_results[0].fault_response, "skipped");
     assert_eq!(a.address_results[1].fault_response, "empty");
 }
+
+fn padded_vin() -> Vec<u8> {
+    let mut reply = identity(2008);
+    reply.extend([0; 7]);
+    reply
+}
+
+#[test]
+fn padded_vin_complete_fourth_frame_needed_for_same_vehicle() {
+    let mut peer = Peer::new(2008);
+    for (i, w) in peer.windows.iter_mut().enumerate() {
+        if i < 2 || i >= 4 {
+            let extended = matches!(w.rx, 0x18daf12b | 0x18daf160 | 0x18daf180);
+            let vin = if extended {
+                padded_vin()
+            } else {
+                identity(2008)
+            };
+            w.read(VIN, &vin, false);
+        }
+        if i >= 2 {
+            w.read(FAULTS, EMPTY, false);
+        }
+    }
+    let mode = peer.mode();
+    let (note, log) = exchange(&mut peer, mode);
+    assert_eq!(log.matches("#101B62F19053414C").count(), 3);
+    assert_eq!(log.matches("#2300000000000000").count(), 3);
+    let raw = crate::inspect_log(log.clone(), true);
+    assert!(raw.vins.is_empty() && raw.padded_vins == 0);
+    assert_eq!(
+        raw.packets
+            .iter()
+            .filter(|p| p.bytes == [0x23, 0, 0, 0, 0, 0, 0, 0])
+            .count(),
+        3
+    );
+    let decoded = peer.finish((note, log), true);
+    assert_eq!(decoded.padded_vins, 3);
+    assert_eq!(decoded.vins, ["SALLMAM738A123456"]);
+    assert_eq!(
+        decoded
+            .packets
+            .iter()
+            .filter(|p| p.bytes == identity(2008))
+            .count(),
+        20
+    );
+    assert!(
+        decoded
+            .address_results
+            .iter()
+            .all(|r| r.identity == "matched")
+    );
+}
+
+#[test]
+fn padded_vin_never_authorizes_a_read_with_a_bad_reply() {
+    for case in [
+        "other route",
+        "wrong size",
+        "wrong prefix",
+        "missing",
+        "sequence",
+        "nonzero",
+        "lowercase",
+        "other vehicle",
+        "other year",
+    ] {
+        let mut peer = Peer::new(2008);
+        let last = if case == "other route" { 4 } else { 9 };
+        peer.windows.truncate(last + 1);
+        for (i, w) in peer.windows.iter_mut().take(last).enumerate() {
+            if i < 2 || i >= 4 {
+                w.read(VIN, &identity(2008), false);
+            }
+            if i >= 2 {
+                w.read(FAULTS, EMPTY, false);
+            }
+        }
+        let w = &mut peer.windows[last];
+        let mut data = padded_vin();
+        match case {
+            "wrong size" => data.push(0),
+            "wrong prefix" => data[3] = b'X',
+            "nonzero" => data[26] = 1,
+            "lowercase" => data[6] = b'l',
+            "other vehicle" => data[19] = b'7',
+            "other year" => data[..20].copy_from_slice(&identity(2010)),
+            _ => {}
+        }
+        w.read(VIN, &data, false);
+        let no_flow = matches!(case, "other route" | "wrong prefix" | "wrong size");
+        let frames = &mut w.steps.back_mut().unwrap().1;
+        match case {
+            "missing" => frames.truncate(2),
+            "sequence" => frames[2][0] = 0x24,
+            _ if no_flow => {
+                w.steps.pop_back();
+            }
+            _ => {}
+        }
+        // The peer fails if the driver sends a flow control not explicitly
+        // listed here, a fault request to this route or another filter.
+        let a = peer.run(false);
+        if case == "other vehicle" {
+            assert_eq!(a.vins.len(), 2);
+        } else {
+            assert_eq!(a.vins.len(), 1);
+            assert_eq!(a.padded_vins, 0, "{case}");
+        }
+    }
+}
+
+#[test]
+fn padded_vin_import_checks_source_year_and_every_tail_byte() {
+    let body = "(1.0) ms0 18DAF180#101B62F19053414C\n(1.1) ms0 18DAF180#214C4D414D373338\n(1.2) ms0 18DAF180#2241313233343536\n(1.3) ms0 18DAF180#2300000000000000\n";
+    for code in ["37", "38", "39"] {
+        let a = crate::analyze(body.replace("373338", &format!("3733{code}")));
+        assert_eq!(a.padded_vins, 1);
+        assert_eq!(a.packets[0].bytes.len(), 20);
+        assert_eq!(a.uds_sources[0].module_candidate.as_deref(), Some("ACM"));
+    }
+    for other in [
+        body.replace("ms0", "hs0"),
+        body.replace("18DAF180", "72F"),
+        body.replace("62F190", "490201"),
+        body.replace("373338", "373336"),
+        body.replace("101B", "101A"),
+        body.replace("101B", "101C"),
+        body.replace("#2300000000000000", "#23000000000000"),
+        body.replace("214C", "216C"),
+        body.replace("214C", "2149"),
+        body.replace("214C", "2100"),
+    ] {
+        let a = crate::analyze(other);
+        assert!(a.vins.is_empty() && a.padded_vins == 0);
+    }
+    for i in 0..7 {
+        let mut tail = [0; 7];
+        tail[i] = 0x20;
+        let other = body.replace(
+            "#2300000000000000",
+            &format!("#23{}", crate::gateway::hex(&tail)),
+        );
+        let a = crate::analyze(other);
+        assert!(a.vins.is_empty() && a.padded_vins == 0 && a.skipped == 1);
+        assert_eq!(&a.packets[0].bytes[20..], &tail);
+    }
+}
+
+#[test]
+fn survey_2008_diesel_after_busy_and_silent_opening() {
+    let mut peer = Peer::new(2008);
+    peer.windows.drain(..2);
+    let mut id = identity(2008);
+    id.extend([0; 7]);
+    for w in &mut peer.windows {
+        match w.rx {
+            0x18daf12a => w.read(VIN, &[0x7f, 0x22, 0x21], false),
+            0x18daf12b | 0x18daf160 | 0x18daf180 => {
+                w.read(VIN, &id, w.rx == 0x18daf160);
+                w.read(FAULTS, ONE, false);
+            }
+            0x18daf1c0 => w.read(VIN, UNSUPPORTED, false),
+            _ => w.read(VIN, &[], false),
+        }
+    }
+    let control = peer.control.clone();
+    let (note, log) = exchange(
+        &mut peer,
+        Mode::Survey(2008, "3.6 TDV8".into(), control.clone()),
+    );
+    assert!(
+        note.contains("3 VIN matches · 3 fault replies · 3 records"),
+        "{note}"
+    );
+    assert!(peer.windows.is_empty());
+    assert_eq!(control.progress(), 20);
+    let activity = control.recent_routes();
+    assert_eq!(activity.len(), 3);
+    assert_eq!(activity[0], "TPM · MS 18DADAF1 · VIN · No reply");
+    assert_eq!(activity[1], "VIM · MS 18DAC0F1 · VIN · Refused (31)");
+    let a = crate::analyze(crate::annotate_scan(log, note, "survey".into(), 2008));
+    assert_eq!((a.padded_vins, a.vins.len(), a.faults.len()), (3, 1, 3));
+    assert_eq!(a.scan_outcome.unwrap().survey_fault_reads_skipped.len(), 17);
+}

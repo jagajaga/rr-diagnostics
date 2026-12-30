@@ -170,9 +170,15 @@ fn advise(report: &mut Value, stable: bool) {
     } else if report["metadata"]["status"] == "reference_layout_only"
         && report["metadata"]["one_matching_serial_port"] == true
     {
-        report["next"] = json!(
-            "With the operator present and vehicle unplugged, request_session action adapter_check asks for one serial setup approval. For identification alone use action board. Choose one. Stop after the result. No vehicle evidence."
-        );
+        report["next"] = if report["device_release"] == "0110" {
+            json!(
+                "With the operator present and a parked vehicle connected, request_session action listen_29 asks to record two seconds per bus for USB revision 0110 and share counts only. With the vehicle unplugged, request_session action adapter_check asks for setup approval or use action board for identification alone. Choose one."
+            )
+        } else {
+            json!(
+                "With the operator present and vehicle unplugged, request_session action adapter_check asks for one serial setup approval. For identification alone use action board. Choose one. Stop after the result. No vehicle evidence."
+            )
+        };
     } else if report["metadata"]["status"] == "reference_layout_only" {
         report["next"] = json!(
             "With the operator present and the vehicle end disconnected, request_session action board asks for local review. Stop after the result. The layout cannot establish firmware or vehicle support."
@@ -435,6 +441,18 @@ mod tests {
             let mut r = json!({"metadata":{"status":status},"next":"stop"});
             let mut serial = r.clone();
             serial["metadata"]["one_matching_serial_port"] = json!(true);
+            for revision in ["0110", "0111"] {
+                let mut connected = serial.clone();
+                connected["device_release"] = json!(revision);
+                advise(&mut connected, stable);
+                assert_eq!(
+                    connected["next"]
+                        .as_str()
+                        .unwrap()
+                        .contains("action listen_29"),
+                    recommend && revision == "0110"
+                );
+            }
             advise(&mut serial, stable);
             assert_eq!(
                 serial["next"]
@@ -443,7 +461,9 @@ mod tests {
                     .contains("action adapter_check"),
                 recommend
             );
+            r["device_release"] = json!("0110");
             advise(&mut r, stable);
+            assert!(!r["next"].as_str().unwrap().contains("action listen_29"));
             assert!(!r["next"].as_str().unwrap().contains("action adapter_check"));
             assert_eq!(
                 r["next"].as_str().unwrap().contains("action board"),

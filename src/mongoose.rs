@@ -6,15 +6,15 @@ mod trace;
 mod trace_tests;
 pub use trace::{UsbTraceReview, inspect_usb_trace};
 mod collection;
-pub(crate) use board::review_board;
 pub use board::{BoardCheck, BoardReport};
+pub(crate) use board::{listen_29, review_board};
 pub(crate) use collection::BoardMatch;
 mod serial;
 pub use collection::{
     BoardObservation, UsbBaseline, collect_usb, prepare_usb, watch_usb, watch_usb_until,
 };
 #[cfg(test)]
-pub(crate) use serial::serial_survey_test;
+pub(crate) use serial::{serial_survey_test, serial_test_pipe};
 pub(crate) fn serial_status() -> String {
     serial::path()
         .map(|name| format!("USB serial available · {name}"))

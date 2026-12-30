@@ -138,7 +138,7 @@ enum AdapterAction: String, CaseIterable {
         "Each module must return a matching VIN before we read faults, stored snapshots and part numbers. Up to 32 snapshots per module and 64 in total. New requests stop after 180 seconds."
     case .survey:
       return
-        "Check VIN (22 F1 90) at each candidate address. Read faults (19 02 AF) only after a matching VIN. Includes ISO-TP flow control."
+        "Check VIN (22 F1 90) at each candidate address. Read faults (19 02 AF) only after a matching VIN from that address. The 2008 TDV8 search continues if both opening addresses are silent or busy. Includes ISO-TP flow control."
     case .uds:
       return
         "Read VIN (22 F1 90) at fixed JLR addresses. Request faults (19 02 AF) only after an L322 VIN matches the address width. Includes ISO-TP flow control."
@@ -631,6 +631,7 @@ enum RequestAccess: String, CaseIterable {
   private(set) var surveyAction = AdapterAction.survey
   @Published var activeSurvey: SurveyControl?
   @Published var surveyStep = 0
+  @Published var surveyActivity: [String] = []
   @Published var stopping = false
   func stopSurvey() {
     activeSurvey?.stop()
@@ -811,7 +812,7 @@ enum RequestAccess: String, CaseIterable {
       clearTimelineShare()
       sharedBoardSummary = nil
       boardReview = .idle
-      if next?.adapterCheck == true && !busy && !adapterActive && !importing {
+      if (next?.adapterCheck == true || next?.listen29 == true) && !busy && !adapterActive && !importing {
         page = .assistant
       }
       requestedCapture =
@@ -822,6 +823,7 @@ enum RequestAccess: String, CaseIterable {
     if next != request { request = next }
   }
   func decline(_ id: UInt64) {
+    if listeningFor == id { listeningFor = nil }
     relay.dismiss(id: id)
     refreshRequest()
   }
@@ -834,14 +836,63 @@ enum RequestAccess: String, CaseIterable {
   func boardRequestCurrent(_ id: UInt64, serial: Bool) -> Bool {
     refreshRequest()
     guard let r = request else { return false }
-    return r.id == id && r.board && !r.shared && r.scanAction == nil && r.measurement == nil
+    return r.id == id && r.board && !r.listen29 && !r.shared && r.scanAction == nil && r.measurement == nil
       && requestedCapture == nil && serial == (r.adapterCheck || transportSerial)
       && !busy && !adapterActive && !importing
   }
   func cancelBoardReview() { boardReview = .idle }
 
+  @Published private(set) var listeningFor: UInt64?
+  func recordCAN(_ id: UInt64, code: String) {
+    refreshRequest()
+    guard let r = request, r.id == id, r.code == code, r.listen29, !r.shared,
+      !busy, !adapterActive, !importing, unsavedLog == nil else { return }
+    let previous = captureRevision
+    busy = true
+    adapterActive = true
+    listeningFor = id
+    let recording = Task.detached { [relay] in
+      let result = relay.listen29(id: id, confirmed: true)
+      let analysis = result.log.isEmpty ? nil : inspectLog(log: result.log, raw: true)
+      return (result, analysis)
+    }
+    Task {
+      defer {
+        listeningFor = nil
+        adapterActive = false
+        busy = false
+      }
+      let (result, analysis) = await recording.value
+      refreshRequest()
+      guard result.error.isEmpty else {
+        if listeningFor == id { notice = result.error }
+        return
+      }
+      guard captureRevision == previous, unsavedLog == nil else {
+        notice = "The open session changed. The new recording was discarded."
+        return
+      }
+      let summary: String
+      if let analysis {
+        adopt(analysis, rawMode: true, log: result.log)
+        let perSource = counts
+        func frames(_ bus: String) -> Int {
+          perSource.filter { $0.key.hasPrefix(bus + " ") }.values.reduce(0, +)
+        }
+        summary = "HS \(frames("hs0")) · MS \(frames("ms0")) frames. Save the raw log in Session."
+      } else {
+        summary = "No 29-bit frames received. The open session is unchanged."
+      }
+      if result.shared && request?.id == id {
+        sharedBoardSummary = summary
+      } else {
+        notice = summary
+      }
+    }
+  }
+
   func prepareBoard(_ id: UInt64, approvedSetupCode: String? = nil) async {
-    guard let r = request, r.id == id, r.board,
+    guard let r = request, r.id == id, r.board, !r.listen29,
       approvedSetupCode == (r.adapterCheck ? r.code : nil)
     else { return }
     let serial = r.adapterCheck || transportSerial
@@ -864,7 +915,7 @@ enum RequestAccess: String, CaseIterable {
 
   func finishBoardReview(_ id: UInt64, serial: Bool, check: BoardCheckProtocol?) {
     let current = boardRequestCurrent(id, serial: serial)
-    guard let r = request, r.id == id, r.board, !r.shared else { return }
+    guard let r = request, r.id == id, r.board, !r.listen29, !r.shared else { return }
     guard current, let check else {
       boardReview = .blocked("The request or transport changed. Check the code and review again.")
       return
@@ -905,7 +956,7 @@ enum RequestAccess: String, CaseIterable {
       let report = await read.value
       usb = report.summary()
       refreshRequest()
-      guard let r = request, r.id == review.id, r.board, !r.shared,
+      guard let r = request, r.id == review.id, r.board, !r.listen29, !r.shared,
         relay.shareBoard(id: r.id, confirmed: true, report: report)
       else {
         notice = "Board result kept on this Mac. Review USB devices for details."
@@ -1040,7 +1091,11 @@ enum RequestAccess: String, CaseIterable {
   func tick() {
     if listening { refreshRequest() }
     if let control = activeTimeline { timelineProgress = control.progress() }
-    if let control = activeSurvey { surveyStep = Int(control.progress()) }
+    if let control = activeSurvey {
+      surveyStep = Int(control.progress())
+      let routes = control.recentRoutes()
+      if routes != surveyActivity { surveyActivity = routes }
+    }
     if let control = activeMonitor {
       let fresh = control.drain()
       if !fresh.isEmpty { pendingReadings.append(contentsOf: fresh) }
@@ -1300,6 +1355,7 @@ enum RequestAccess: String, CaseIterable {
     activeDS2 = serialControl
     if survey != nil { surveyAction = action }
     activeSurvey = survey
+    surveyActivity = []
     surveyStep = 0
     stopping = false
     adapterActive = true

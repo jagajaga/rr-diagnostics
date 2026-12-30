@@ -273,7 +273,16 @@ impl<T: Pipe> Link<'_, T> {
                 }
                 1 if total == 0 && frame.len() == 8 => {
                     total = (pci as usize & 15) * 256 + frame[1] as usize;
-                    if total < 8 || !read.expected(&frame[2..], total) {
+                    let padded = matches!(read, Read::Vin)
+                        && total == 27
+                        && frame[2..] == [0x62, 0xf1, 0x90, b'S', b'A', b'L']
+                        && bus.extended()
+                        && crate::capture::padded_vin_source(&format!(
+                            "{} {:X}",
+                            if bus.medium() { "ms0" } else { "hs0" },
+                            target.1
+                        ));
+                    if total < 8 || !(read.expected(&frame[2..], total) || padded) {
                         return Err("Unexpected first frame. Flow control withheld.".into());
                     }
                     payload.extend(&frame[2..]);
@@ -293,6 +302,14 @@ impl<T: Pipe> Link<'_, T> {
                 }
                 _ => return Err("Unexpected ISO-TP sequence".into()),
             }
+        }
+        if matches!(read, Read::Vin) && payload.len() == 27 {
+            if !crate::capture::valid_padded_vin(&payload) {
+                return Err("Invalid padded F190 response".into());
+            }
+            // Only the reassembled result is normalized. Link::ingest has
+            // already kept all four original frames in the capture.
+            payload.truncate(20);
         }
         if matches!(read, Read::Faults) {
             writeln!(

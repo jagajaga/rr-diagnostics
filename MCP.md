@@ -7,6 +7,15 @@
 3. In **Session requests**, choose **Remember** for automatic startup or **Allow until quit** for one session. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run [`check_connection`](#check-the-open-app-before-inserting-the-cable) before `collect_usb`. Keep both ends unplugged during this first check. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
 4. Wait for the chat to confirm that the Mac has saved its starting USB list. Then **plug only the USB end into the Mac**. Leave the vehicle end disconnected. Approve a macOS accessory prompt if shown. No Terminal commands or manual log transfer are needed. An unknown device that was already present can be missed. Repeat with it unplugged at the start.
 
+### Record 29-bit CAN activity
+
+For a parked vehicle connected to the reference USB serial adapter, choose **Copy CAN request**. Save any unsaved log and close other diagnostic tools. Compare the code and select **Listen and share counts**. The app starts the adapter’s installed firmware if needed, requests listen-only mode and records two seconds on HS followed by two seconds on MS. This sends no diagnostic query. Electrical silence has not been measured. The raw recording stays in **Session** until saved or discarded.
+
+1. Require a ready `check_connection` with USB permission, then call `collect_usb` with `wait_seconds` set to 3. Require a stable reference layout, revision 0110 and one matching callout.
+2. Within 60 seconds, call `request_session` with `action` set to `listen_29`. Show the returned code. Wait for the matching ready state after local approval.
+3. Read `coverage.app_session.reception`. Both `hs` and `ms` have `frames` and `distinct_ids`. No raw frames or VINs cross this grant. Do not call `diagnose_session` for it. A zero count cannot establish absence of faults.
+4. Release the session. A new request needs a fresh USB observation and approval.
+
 ### Remember local requests
 
 Select **AI connection → Session requests → Remember** once. RR Diagnostics starts listening immediately and registers the app with [macOS Login Items](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp). If macOS asks for approval, choose **Open Login Items…** and allow RR Diagnostics. On each launch the app accepts new local requests. The configured MCP helper can reconnect on its next call. Quitting the app stops listening until the next launch.

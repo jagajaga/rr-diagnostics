@@ -53,8 +53,8 @@ impl MonitorPlan {
         let [vin] = a.vins.as_slice() else {
             return false;
         };
-        // One header, three classic frames for F190 and one frame per
-        // measurement or response pending. Do not ignore unrelated rows.
+        // One header, three classic frames for F190 (four only after exact
+        // padding verification), and one per measurement or response pending.
         if meta.operation != "measurement"
             || meta.cleanup_uncertain
             || a.damaged != 0
@@ -62,7 +62,8 @@ impl MonitorPlan {
             || a.sequence_gaps != 0
             || a.truncated != meta.incomplete
             || !(2..=256).contains(&a.packets.len())
-            || lines != a.packets.len() + 3
+            || a.padded_vins > 1
+            || lines != a.packets.len() + 3 + a.padded_vins as usize
             || !crate::identify(vin.clone())
                 .is_some_and(|p| p.year == self.year && p.engine == self.engine)
             || a.packets.iter().any(|p| p.source != self.source)
@@ -111,4 +112,30 @@ impl MonitorPlan {
             && (meta.incomplete
                 || (meta.unanswered_windows == 0 && (self.items.len() == 1 || n == limit)))
     }
+}
+
+#[test]
+fn padded_vin_measurement_grant_requires_exact_frame_count() {
+    // Synthetic response shape only. No selection from the live catalogue.
+    let plan = MonitorPlan {
+        year: 2008,
+        engine: "3.6 TDV8".into(),
+        source: "hs0 18DAF160".into(),
+        items: vec![(0x1234, 1)],
+    };
+    let body = "(1.0) hs0 18DAF160#101B62F19053414C\n(1.1) hs0 18DAF160#214C4D414D373338\n(1.2) hs0 18DAF160#2241313233343536\n(1.3) hs0 18DAF160#2300000000000000\n(1.4) hs0 18DAF160#046212340A\n";
+    let log = crate::annotate_scan(
+        body.into(),
+        "5 received frames".into(),
+        "measurement".into(),
+        2008,
+    );
+    let a = crate::analyze(log.clone());
+    assert!(plan.matches(log.lines().count(), &a));
+    assert!(!plan.matches(log.lines().count() - 1, &a));
+    assert!(!plan.matches(log.lines().count() + 1, &a));
+    assert!(!plan.matches(
+        log.lines().count(),
+        &crate::analyze(log.replace("#2300", "#2301"))
+    ));
 }

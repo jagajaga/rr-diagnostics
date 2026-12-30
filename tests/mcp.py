@@ -1191,19 +1191,19 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             time.sleep(.01)
 
     def ask_board(action="board"):
-        if action in ("board", "adapter_check"):
+        if action in ("board", "adapter_check", "listen_29"):
             inventory = json.loads(call("collect_usb", wait_seconds=90))
             assert inventory["synthetic"] and inventory["metadata"]["status"] == "reference_layout_only"
         request = json.loads(call("request_session", action=action))
         assert request["state"] == "waiting" and "board" not in request
         peer, _ = listener.accept()
         peer.settimeout(3)
-        expected = {"board": b"U", "adapter_check": b"u", "current": b"C", "survey": b"S", "identify": b"V", "vin29": b"O",
+        expected = {"board": b"U", "adapter_check": b"u", "listen_29": b"l", "current": b"C", "survey": b"S", "identify": b"V", "vin29": b"O",
                     "inspection": b"I", "address": b"D", "media": b"A", "freeze": b"F", "freeze29": b"Z", "telemetry": b"P", "telemetry29": b"X",
                     "calibration": b"K", "obd29": b"E", "readiness29": b"q", "fault29": b"J", "cal29": b"L", "timeline": b"T", "heater": b"H", "parking": b"R",
                     "body": b"Y"}[action]
         assert peer.recv(5, socket.MSG_WAITALL) == expected + bytes.fromhex(request["code"])
-        if action in ("board", "adapter_check"):
+        if action in ("board", "adapter_check", "listen_29"):
             assert peer.recv(18, socket.MSG_WAITALL) == bytes([1,0]) + bytes([3])*16
             assert set(request) == {"code", "action", "state"}
         assert wait_board("waiting") == request
@@ -1219,6 +1219,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
     with launch_board_helper() as proc:
         initialize_board()
         rejected("request_session", action="board")
+        rejected("request_session", action="listen_29")
         wait_board("idle")
 
         rejected("collect_usb", wait_seconds=90, arm=True)
@@ -2576,10 +2577,16 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
         assert not access["adapter_check"]["vehicle_evidence"]
         actions = access["request_session"]
         assert actions["vehicle_unplugged"] == ["board", "adapter_check"]
+        assert actions["parked_vehicle"] == ["listen_29"]
+        assert access["listen_29"]["result"] == "app_session.reception"
+        assert not access["listen_29"]["diagnostic_requests"]
+        assert not access["listen_29"]["electrical_silence_verified"]
+        rejected("request_session", action="listen_29")
         assert actions["session"] == ["current", "release"]
         assert sorted(actions["isolated_bench"]) == sorted(
             "identify vin29 survey inspection address media freeze freeze29 calibration obd29 readiness29 fault29 cal29 telemetry telemetry29 timeline heater body parking parts archive".split())
         for key in ["serial", "confirmed", "command", "transport", "execute", "binding", "registry_id"]:
+            rejected("request_session", action="listen_29", **{key: True})
             rejected("request_session", action="adapter_check", **{key: True})
             rejected("request_session", action="board", **{key: True})
         wait_board("idle")
@@ -2749,4 +2756,34 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
             release_board()
         rejected("request_session", action="adapter_check")
         print("Board approval, typed relay replies, revocation and capture isolation passed")
+
+        # Synthetic transport and socket fixtures only. The real app validates
+        # the bound adapter revision and owns the private recording.
+        rejected("request_session", action="listen_29")
+        call("collect_usb", wait_seconds=3)  # Test peer changes before recheck.
+        rejected("request_session", action="listen_29")
+        counts = bytes.fromhex("0140 0003 0000 0000")
+        for flags, result in [(0, fixture.read_bytes()), (4, good), (5, setup_ok),
+                              (6, counts[:-1]), (6, counts + b"x"), (6, bytes.fromhex("0001 0002 0000 0000")),
+                              (6, bytes.fromhex("0000 0000 0001 0000")), (6, bytes.fromhex("C350 0001 0001 0001"))]:
+            with ask_board("listen_29") as peer:
+                reply_board(peer, result, flags)
+                wait_board("closed")
+        with ask_board("listen_29") as peer:
+            rejected("request_session", action="current")
+            reply_board(peer, counts, 6)
+            status = wait_board("ready")
+            assert set(status) == {"code", "action", "state", "reception"}
+            assert status["action"] == "listen_29"
+            assert status["reception"] == {
+                "hs":{"frames":320, "distinct_ids":3}, "ms":{"frames":0, "distinct_ids":0},
+                "seconds_per_bus":2, "id_bits":29, "electrical_silence_verified":False,
+                "ecu_diagnosis":False,
+            }
+            assert "No operator-selected log" in call("diagnose_session")
+            rejected("inspect_packets", offset=0)
+            release_board()
+            assert peer.recv(1) == b""
+        rejected("request_session", action="listen_29")
+        print("Count-only CAN grants, malformed results, capture isolation and release passed")
 # Board end
