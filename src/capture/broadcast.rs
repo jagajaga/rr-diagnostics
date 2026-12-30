@@ -169,6 +169,8 @@ fn collect(a: &Analysis) -> BTreeMap<&str, Block> {
             continue;
         };
         let n = match id {
+            "17D1FFF0" if p.source == "hs0 17D1FFF0" => 28,
+            "13DC2080" if p.source == "ms0 13DC2080" => 28,
             "401" | "00000401" => 28,
             "400" | "00000400" => 36,
             _ => continue,
@@ -194,6 +196,14 @@ pub(super) fn detect(a: &mut Analysis) {
         let Some((_, profile)) = block.identity() else {
             continue;
         };
+        // The 2008 diesel broadcasts the same VIN on two buses. Each
+        // source must independently meet the existing repetition rules.
+        // Never reconstruct one identity across buses or authorize a scan.
+        if matches!(source, "hs0 17D1FFF0" | "ms0 13DC2080")
+            && (profile.year != 2008 || profile.engine != "3.6 TDV8")
+        {
+            continue;
+        }
         results.push(block.describe(source, &profile));
         // Only the 2010 recordings support looking for this companion.
         let other = format!("{}0", &source[..source.len() - 1]);

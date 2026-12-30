@@ -352,6 +352,8 @@ For two single-module collections with the same VIN, source and status availabil
 
 For a shared raw recording, inspect `diagnose_session.configuration_broadcasts`. Review the profile hypothesis, source, ordered cycles, repeated slots, missing slots, single observations, conflicts and recording gaps. These are passive observations. The raw recording can contain private identifiers. The summaries omit the reconstructed VIN and payload.
 
+On the 2008 3.6 TDV8, look for hs0 17D1FFF0 or ms0 13DC2080. Each source needs independent repetition. A block can suggest a profile while responder_count stays zero. Leave ECU status unknown. A local HS watch can be shared as the current raw recording after operator review.
+
 Use `compare_broadcasts` with two explicitly supplied raw logs in `before` and `after`. Each inline log is limited to 256 KiB. No paths or USB options are accepted. The tool requires the same single observed VIN block source and matching identifiers. Compare `changed_offsets` only within the returned block, starting at zero. Check `excluded_slots` (starting at one), `compared_bytes` and gap counts before interpreting an empty difference list. Zero recorded gaps cannot rule out lost traffic. [Evidence and limitations](docs/configuration.md#compare-raw-recordings) cover why these results cannot authorize settings changes.
 
 ## Review a configuration summary

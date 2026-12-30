@@ -1975,12 +1975,16 @@ private final class LoginPeer {
     }
     let watch = s.adapterReview(.hsWatch, route: .hs11)
     precondition(watch.serial && watch.warning.contains("No diagnostic requests"))
-    let activityLog = "# rr-hs-watch-v1\n# window 1/12\n(1.000000) hs0 720#01020304\n"
+    let ids = ["0100010253414C4C", "024D414D32343841", "0330303030303014", "0415161718191A1B"]
+    let activityLog = "# rr-hs-watch-v1\n# window 1/12\n" +
+      (0..<8).map { "(\($0).000000) hs0 17D1FFF0#\(ids[$0 % 4])\n" }.joined()
     s.runAdapter(.hsWatch, route: .hs11, serial: true, runWatch: { _ in
       VehicleCapture(note: "HS watch", log: activityLog)
     })
     finish()
-    precondition(s.raw && s.unsavedLog == activityLog && s.capture?.packets.count == 1)
+    precondition(s.raw && s.unsavedLog == activityLog && s.capture?.packets.count == 8)
+    precondition(s.usb.contains("2008 · 3.6 TDV8 candidate") && !s.usb.contains("SALLM"))
+    precondition(s.capture?.vins.isEmpty == true && s.capture?.responders.isEmpty == true)
     s.discardCapture()
     let probeURL = root.appendingPathComponent("probe.log")
     try probeLog.write(to: probeURL, atomically: true, encoding: .utf8)

@@ -2,6 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
+**Passive vehicle identification** checks for repeated VIN fragments observed on one 2008 3.6 TDV8. Look in Configuration → Raw CAN for the suggested profile and coverage. [How the two sources were checked](https://github.com/jagajaga/rr-diagnostics/blob/main/docs/configuration.md#passive-identification-on-the-2008-36-tdv8). No automatic profile changes or new permissions.
+
 **2008 3.6 TDV8** now checks both cluster and suspension VINs before continuing an address scan when the first two addresses are busy or silent. The optional SDD index can decode a matching stored suspension snapshot. These changes have been tested offline. Live coverage remains unverified.
 
 **Watch HS traffic** in USB devices compares 12 windows of CAN traffic over USB serial. It requests listen mode and sends no diagnostic payloads. Save the raw recording before another check. See [what the counts mean](https://github.com/jagajaga/rr-diagnostics/blob/main/TECHNICAL.md#investigating-a-silent-controller).

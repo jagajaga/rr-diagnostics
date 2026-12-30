@@ -43,6 +43,14 @@ The installer includes `ccf_data.xsd` and `sdd-ccf-data.xslt` under `CURRENT_JLR
 
 A change only locates a difference between the two recordings. It cannot identify a setting or a defective module. Never use these blocks as backups or programming data.
 
+### Passive identification on the 2008 3.6 TDV8
+
+On one car, nine separate HS captures contained 60 frames at extended ID 17D1FFF0. Across them, all 28 numbered slots appeared and 20 repeated consistently. The first three slots contained the VIN at zero-based offsets 3–19 after removing the slot numbers. The VIN matched three directed diagnostic responses. A short MS capture at 13DC2080 included slots 24–28 and 1–3. All eight matched HS byte for byte. No single HS clip contained an entire cycle and no MS slot repeated within that short capture.
+
+The reader checks each exact source separately. It requires the same first three slots at least twice, another repeated slot and a recognized 2008 3.6 TDV8 profile. It never uses the MS fragments to fill HS gaps. These observations cannot authenticate a vehicle, prove settings or confirm that any particular ECU is responding. They never authorize a diagnostic operation.
+
+**USB devices → Watch HS traffic** requests 20 seconds of HS 29-bit reception between two short 11-bit windows. At the observed rate of one slot every 250 ms, a cycle takes about seven seconds. Missed frames or changed conditions may prevent identification. Check the repeat counts in **Configuration → Raw CAN**. Keep the unredacted recording private.
+
 ### What two 2010 recordings show
 
 The [TERRANZ logger](https://github.com/TERRANZ/l322FBHMonitor/tree/61aebe29bad2ae7d113c274dc76019fa5395c731) recorded a 2010 L322 on a 125 kbit/s bus. [Jaguar CCF research](https://github.com/5555l/ccf_parser/blob/479ac82672cf85291834cc1586331590fcc2cdba/README.md) suggested looking for numbered fragments at numeric ID `401` in hex. The Jaguar companion ID is different. The observations below come from the L322 files.

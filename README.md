@@ -20,7 +20,7 @@ Before connecting the adapter, [check the running app and helper](MCP.md#check-t
 
 ## Investigate a silent controller
 
-**USB devices → Watch HS traffic** requests listen mode over USB serial. The app shows 12 two-second windows and compares IDs with the first window of each CAN format. Save the raw recording before another check. This tool sends no diagnostic requests. Electrical silence and reception on real hardware remain unverified. A change in the IDs alone cannot identify an ECU or prove ignition state.
+**USB devices → Watch HS traffic** requests listen mode over USB serial. The app shows 12 two-second windows and compares IDs with the first window of each CAN format. On the 2008 3.6 TDV8 it also checks for [repeated VIN fragments](docs/configuration.md#passive-identification-on-the-2008-36-tdv8). Check **Configuration → Raw CAN** for the suggested profile and slot counts. Save the raw recording before another check. This tool sends no diagnostic requests. Electrical silence and reception on real hardware remain unverified. A change in the IDs alone cannot identify an ECU or prove ignition state.
 
 In **USB devices**, choose **Check OBD protocol** to record emissions replies and adapter confirmations, including a silent window. Save this as raw CAN. For a 2008 3.6 TDV8, **Read HS software IDs** checks the cluster VIN and then requests software numbers on the engine, gearbox and ABS routes. Save that session as diagnostic responses. These [two experimental bench checks](TECHNICAL.md#investigating-a-silent-controller) use USB serial. A missing reply leaves fault status unknown.
 

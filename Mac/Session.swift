@@ -1491,6 +1491,11 @@ enum RequestAccess: String, CaseIterable {
           pendingReadings.append(contentsOf: recording.drain())
           result.samples = pendingReadings
         }
+        if action == .hsWatch, !stopping, !result.truncated,
+          let block = result.configurationBroadcasts.first(where: { $0.source == "hs0 17D1FFF0" }) {
+          usb = "Repeated VIN fragments · \(block.vehicle) candidate · \(block.coverage)\n"
+            + "See Configuration for details. Selected profile unchanged.\n" + usb
+        }
         adopt(result, rawMode: rawLog, log: savedLog)
         sessionJournal = usb
         if action.identifiesVehicle {

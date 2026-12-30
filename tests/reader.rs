@@ -1776,6 +1776,60 @@ fn broadcast_candidates_only_in_raw_recordings() {
 }
 
 #[test]
+fn broadcast_2008_diesel_requires_independent_repeats() {
+    let source = "hs0 17D1FFF0";
+    let ms = "ms0 13DC2080";
+    let petrol = BROADCAST.replace("ms0 401", source);
+    let hs = petrol.replace("024D414D45344141", "024D414D32343841");
+    let other = hs.replace(source, ms);
+    for (log, bus) in [(&hs, source), (&other, ms)] {
+        let a = inspect_log(format!("# rr-hs-watch-v1\n{log}"), true);
+        assert!(a.vins.is_empty() && a.faults.is_empty() && a.responders.is_empty());
+        let [block] = a.configuration_broadcasts.as_slice() else {
+            panic!()
+        };
+        assert_eq!(
+            (block.source.as_str(), block.year, block.engine.as_str()),
+            (bus, 2008, "3.6 TDV8")
+        );
+        assert_eq!((block.complete_cycles, block.repeated), (2, 28));
+        assert_eq!(
+            compare_broadcasts(log.clone(), log.clone()).blocks[0].compared_bytes,
+            196
+        );
+        assert!(
+            !summary(&a)["configuration_broadcasts"]
+                .to_string()
+                .contains("SALLM")
+        );
+    }
+    for bad in [
+        petrol,
+        hs.replace("hs0", "ms0"),
+        other.replace("ms0", "hs0"),
+        hs.replacen("17D1FFF0#02", "17D1FFF0#04", 1),
+        hs.replacen("17D1FFF0#03", "17D1FFF0#00", 1),
+        hs.replacen("17D1FFF0#03", "13DC2080#03", 1),
+        hs.replacen("17D1FFF0#01", "17D1FFF0#0100", 1),
+        hs.replacen("30303030303014", "30303030303114", 1),
+        hs.replacen(source, ms, 28),
+        format!("# rr-hs-watch-v1\n{hs}# result Incomplete session\n"),
+    ] {
+        assert!(inspect_log(bad, true).configuration_broadcasts.is_empty());
+    }
+    assert!(
+        !compare_broadcasts(hs.clone(), other.clone())
+            .error
+            .is_empty()
+    );
+    assert!(
+        !compare_broadcasts(format!("{hs}{other}"), hs)
+            .error
+            .is_empty()
+    );
+}
+
+#[test]
 fn broadcast_excludes_dissent_missing_and_singles() {
     let other = BROADCAST
         .replace("401#0415", "401#04FF")
