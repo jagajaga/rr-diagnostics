@@ -1,4 +1,5 @@
 import Foundation
+import ServiceManagement
 
 func testConnection() throws {
   let fm = FileManager.default
@@ -74,6 +75,90 @@ func testConnection() throws {
   print("Settings merge, remove, invalid settings and MCP checks passed")
 }
 
+// Keep login tests independent of the builder account's actual Login Items.
+private final class LoginPeer {
+  var status = SMAppService.Status.notRegistered
+  var pending = false
+  var fail = false
+  var added = 0
+  var removed = 0
+  var item: RequestLoginItem {
+    RequestLoginItem(status: { self.status }, register: {
+      self.added += 1
+      if self.fail { throw CocoaError(.fileWriteNoPermission) }
+      self.status = self.pending ? .requiresApproval : .enabled
+    }, unregister: {
+      self.removed += 1
+      if self.fail { throw CocoaError(.fileWriteNoPermission) }
+      self.status = .notRegistered
+    })
+  }
+}
+
+@MainActor private func testLoginChoices() throws {
+  let name = "rr-login-" + UUID().uuidString
+  let defaults = UserDefaults(suiteName: name)!
+  let root = URL(fileURLWithPath: "/tmp/" + name)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+  defer {
+    defaults.removePersistentDomain(forName: name)
+    try? FileManager.default.removeItem(at: root)
+  }
+  let peer = LoginPeer()
+  func launch() -> Session {
+    let s = Session(loadLibrary: false, requestDefaults: UserDefaults(suiteName: name)!,
+                    requestHome: root, loginItem: peer.item)
+    s.restoreRequestAccess()
+    return s
+  }
+  let s = launch()
+  precondition(s.requestAccess == .off && !s.listening && peer.added == 0)
+  s.setRequestAccess(.temporary)
+  precondition(s.listening && s.requestAccess == .temporary && peer.added == 0)
+  let busy = launch()
+  busy.setRequestAccess(.remember)
+  precondition(!busy.remembersRequests && !busy.listenerProblem.isEmpty && peer.added == 0)
+  s.allowRequests(false)
+  precondition(!launch().listening)
+  peer.pending = true
+  s.setRequestAccess(.remember)
+  precondition(s.listening && s.loginProblem.contains("Allow RR") && peer.added == 1)
+  peer.status = .enabled
+  s.refreshLoginItem()
+  precondition(s.loginProblem.isEmpty)
+  let collision = launch()
+  precondition(collision.remembersRequests && !collision.listening && !collision.listenerProblem.isEmpty)
+  s.allowRequests(false)
+  collision.retryListener()
+  precondition(collision.listening && collision.listenerProblem.isEmpty && peer.added == 1)
+  collision.allowRequests(false)
+  peer.status = .notRegistered
+  let reopened = launch()
+  precondition(reopened.listening && reopened.canRetryLogin && peer.added == 1)
+  peer.pending = false
+  peer.fail = true
+  reopened.updateLoginItem()
+  precondition(reopened.listening && !reopened.loginProblem.isEmpty && reopened.canRetryLogin)
+  peer.fail = false
+  reopened.updateLoginItem()
+  precondition(reopened.loginProblem.isEmpty && peer.status == .enabled)
+  peer.fail = true
+  reopened.setRequestAccess(.off)
+  precondition(!reopened.listening && !reopened.remembersRequests && !reopened.loginProblem.isEmpty)
+  precondition(!launch().listening)
+  peer.fail = false
+  reopened.updateLoginItem()
+  precondition(peer.status == .notRegistered && reopened.loginProblem.isEmpty)
+  peer.status = .enabled
+  let removals = peer.removed
+  reopened.setRequestAccess(.remember)
+  reopened.setRequestAccess(.temporary)
+  precondition(peer.removed == removals && reopened.listening && !reopened.remembersRequests)
+  reopened.allowRequests(false)
+  precondition(!launch().listening)
+  print("Login choices · pending approval, disabled item, busy listener, recovery and revocation passed")
+}
+
 @MainActor func testRelay(
   linkOnly: Bool = false, boardOnly: Bool = false, identifyOnly: Bool = false, vin29Only: Bool = false, inspectionOnly: Bool = false,
   mediaOnly: Bool = false, timelineOnly: Bool = false, measurementsOnly: Bool = false,
@@ -85,7 +170,12 @@ func testConnection() throws {
   let root = URL(fileURLWithPath: "/tmp/rr-" + UUID().uuidString)
   try fm.createDirectory(at: root, withIntermediateDirectories: false)
   defer { try? fm.removeItem(at: root) }
-  let s = Session(loadLibrary: false)
+  let suite = "rr-access-" + UUID().uuidString
+  let defaults = UserDefaults(suiteName: suite)!
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let login = LoginPeer()
+  let s = Session(loadLibrary: false, requestDefaults: defaults, requestHome: root, loginItem: login.item)
+  var responder = s
   if linkOnly {
     precondition(s.updateHold == nil)
     s.busy = true
@@ -146,7 +236,7 @@ func testConnection() throws {
         fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
       if (params["name"] as? String) == "check_connection" {
         for _ in 0..<200 {
-          s.tick()
+          responder.tick()
           if poll(&fd, 1, 20) != 0 { break }
         }
       }
@@ -232,8 +322,39 @@ func testConnection() throws {
     waitFor("idle")
     print("Connection check · real Mac relay answered without a grant or USB request")
     if linkOnly {
+      try testLoginChoices()
+      s.setRequestAccess(.remember)
+      precondition(login.added == 1 && s.listening)
+      let sample = try String(contentsOfFile: "tests/sample.log", encoding: .utf8)
+      s.adopt(analyze(log: sample), rawMode: false, log: sample, synthetic: true)
+      let id = ask("current")
+      s.share(id, revision: s.captureRevision)
+      waitFor("ready")
+      precondition(call("check_connection")["status"] as? String == "busy")
       s.allowRequests(false)
+      waitFor("closed")
       precondition(call("check_connection")["status"] as? String == "unavailable")
+      responder = Session(loadLibrary: false, requestDefaults: UserDefaults(suiteName: suite)!,
+                          requestHome: root, loginItem: login.item)
+      responder.restoreRequestAccess()
+      precondition(responder.listening && responder.requestAccess == .remember && login.added == 1,
+                   "Remember must reopen the listener without registering again")
+      precondition(responder.request == nil && responder.capture == nil && !responder.adapterActive)
+      precondition(call("check_connection")["status"] as? String == "ready")
+      precondition(call("coverage")["operator_capture"] as? Bool == false)
+      waitFor("closed")
+      let next = call("request_session", ["action": "current"])
+      for _ in 0..<100 where responder.request == nil {
+        responder.tick()
+        Thread.sleep(forTimeInterval: 0.01)
+      }
+      precondition(responder.request != nil && responder.request?.code == next["code"] as? String)
+      precondition(!responder.canShare && !responder.adapterActive)
+      responder.setRequestAccess(.off)
+      waitFor("closed")
+      precondition(login.removed == 1 && !responder.listening)
+      precondition(call("check_connection")["status"] as? String == "unavailable")
+      print("MCP · the same helper reconnected after app restart without restoring capture access")
       return
     }
   }

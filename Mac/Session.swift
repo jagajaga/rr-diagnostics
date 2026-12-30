@@ -1,5 +1,6 @@
 import SwiftUI
 import Darwin
+import ServiceManagement
 import UniformTypeIdentifiers
 
 enum CanRoute: String, CaseIterable {
@@ -476,6 +477,23 @@ struct TimelineShare: Identifiable {
   }
 }
 
+struct RequestLoginItem {
+  let status: () -> SMAppService.Status
+  let register: () throws -> Void
+  let unregister: () throws -> Void
+
+  static let system = RequestLoginItem(
+    status: { SMAppService.mainApp.status },
+    register: { try SMAppService.mainApp.register() },
+    unregister: { try SMAppService.mainApp.unregister() })
+}
+
+enum RequestAccess: String, CaseIterable {
+  case off = "Off"
+  case temporary = "Allow until quit"
+  case remember = "Remember"
+}
+
 @MainActor final class Session: ObservableObject {
   let options = profiles()
   @Published var configuration = ConfigurationReview()
@@ -627,6 +645,102 @@ struct TimelineShare: Identifiable {
   @Published var specificFields = false
   private let relay = AppRelay()
   @Published private(set) var listening = false
+  @Published private(set) var remembersRequests = false
+  @Published private(set) var listenerProblem = ""
+  private let loginItem: RequestLoginItem
+  private static let registeredKey = "RegisteredForLocalRequests"
+  @Published private(set) var loginProblem = ""
+  @Published private(set) var canRetryLogin = false
+
+  func refreshLoginItem() {
+    guard remembersRequests || requestDefaults.bool(forKey: Self.registeredKey) else { return }
+    canRetryLogin = false
+    let status = loginItem.status()
+    if !remembersRequests {
+      if status == .notRegistered {
+        requestDefaults.removeObject(forKey: Self.registeredKey)
+        loginProblem = ""
+      } else {
+        loginProblem = "Requests won’t resume. Remove RR Diagnostics from Login Items to stop automatic launch."
+        canRetryLogin = true
+      }
+      return
+    }
+    switch status {
+    case .enabled: loginProblem = ""
+    case .requiresApproval:
+      loginProblem = "Allow RR Diagnostics in Login Items to open it at login."
+    case .notRegistered:
+      loginProblem = "Automatic launch is off. Requests resume when you open RR Diagnostics."
+      canRetryLogin = true
+    default:
+      loginProblem = "macOS can’t find this login item. Open RR Diagnostics from Applications."
+    }
+  }
+
+  // Register only on a user action. A change in System Settings must stick.
+  // Never remove a login item that was already present when we opted in.
+  func updateLoginItem() {
+    loginProblem = ""
+    canRetryLogin = false
+    do {
+      if remembersRequests {
+        if loginItem.status() == .notRegistered {
+          try loginItem.register()
+          requestDefaults.set(true, forKey: Self.registeredKey)
+        }
+      } else if requestDefaults.bool(forKey: Self.registeredKey) {
+        if loginItem.status() != .notRegistered { try loginItem.unregister() }
+        requestDefaults.removeObject(forKey: Self.registeredKey)
+      }
+      refreshLoginItem()
+    } catch {
+      loginProblem = (remembersRequests
+        ? "Requests resume on launch. Couldn’t add the login item. "
+        : "Requests won’t resume on launch. Couldn’t remove the login item. ") + error.localizedDescription
+      canRetryLogin = true
+    }
+  }
+
+  func retryListener() {
+    guard remembersRequests, !listening else { return }
+    allowRequests(true, home: requestHome)
+  }
+
+  private let requestDefaults: UserDefaults
+  private let requestHome: URL
+  private static let rememberKey = "RememberLocalRequests"
+  var requestAccess: RequestAccess {
+    if remembersRequests { return .remember }
+    return listening ? .temporary : .off
+  }
+
+  // Restore willingness to receive requests only. A new process has no
+  // pending request, approval, device observation or capture to share.
+  func restoreRequestAccess() {
+    guard requestDefaults.bool(forKey: Self.rememberKey) else {
+      refreshLoginItem()
+      return
+    }
+    remembersRequests = true
+    allowRequests(true, home: requestHome)
+    refreshLoginItem()
+    if !listening || !loginProblem.isEmpty { page = .assistant }
+  }
+
+  func setRequestAccess(_ choice: RequestAccess) {
+    if choice == .off {
+      allowRequests(false)
+    } else if !listening {
+      allowRequests(true, home: requestHome)
+      // A failed bind must never enroll a new user at the next login.
+      if !listening && choice == .remember { return }
+    }
+    remembersRequests = choice == .remember
+    requestDefaults.set(remembersRequests, forKey: Self.rememberKey)
+    updateLoginItem()
+  }
+
   @Published var request: RelayRequest?
   @Published private(set) var requestedCapture: UUID?
   @Published private(set) var sharedBoardSummary: String?
@@ -676,8 +790,9 @@ struct TimelineShare: Identifiable {
     if enabled {
       let problem = relay.start(home: home.path)
       listening = problem.isEmpty
-      if !listening { notice = problem }
+      listenerProblem = problem
     } else {
+      listenerProblem = ""
       relay.stop()
       listening = false
       refreshRequest()
@@ -861,7 +976,12 @@ struct TimelineShare: Identifiable {
   @Published var busy = false
   private var input = ""
   var title: String { "\(profile.year)  ·  \(profile.engine)" }
-  init(loadLibrary: Bool = true) {
+  init(loadLibrary: Bool = true, requestDefaults: UserDefaults = .standard,
+       requestHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+       loginItem: RequestLoginItem = .system) {
+    self.requestDefaults = requestDefaults
+    self.requestHome = requestHome
+    self.loginItem = loginItem
     let p = options.first { $0.year == 2008 && $0.engine == "3.6 TDV8" }!
     profile = p
     if loadLibrary && FileManager.default.fileExists(atPath: libraryURL.path) {

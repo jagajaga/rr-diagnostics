@@ -834,6 +834,7 @@ struct RRDiagnostics: App {
 
   init() {
     let model = Session()
+    model.restoreRequestAccess()
     session = model
     updates = ReleaseUpdates(session: model)
   }

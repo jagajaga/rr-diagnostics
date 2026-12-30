@@ -103,6 +103,7 @@ done
 RR_EVENT_FIXTURE="$PWD/tests/fixtures/events.log" RR_EVENT_OPEN=1 check_package
 RR_EVENT_FIXTURE="$PWD/tests/fixtures/events.log" RR_EVENT_OPEN=1 RR_EVENT_CLOCK=1 check_package
 RR_CCF_PAIR=1 check_package
+RR_MCP_VIEW=1 check_package
 RR_CCF_PAIR=1 RR_MCP_VIEW=1 check_package
 RR_CCF_FIXTURE="$PWD/tests/fixtures/ccf.xml" check_package
 for screen in Session Systems "Fault codes"; do

@@ -4,8 +4,18 @@
 
 1. Move RRDiagnostics.app to Applications and open **AI connection → Claude-Persist**. Keep **Ask in app** selected. Turn on **Allow USB identification on request**. Close Claude Code before changing its settings.
 2. Choose **Set up Claude-Persist** and review the permission. This registers `rr-diagnostics-persist` under `mcpServers` in `~/.claude.json`. Claude Code can also use this server. Existing `rr-diagnostics` entries are separate.
-3. Turn on **Allow until quit** for board requests. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run [`check_connection`](#check-the-open-app-before-inserting-the-cable) before `collect_usb`. Keep both ends unplugged during this first check. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
+3. In **Session requests**, choose **Remember** for automatic startup or **Allow until quit** for one session. Choose **Copy USB request** and paste it into a trusted chat in Claude-Persist on this Mac. Allow Mac access for this request. The desktop client uses `mcp_tools` to discover the server and `mcp_call` to run [`check_connection`](#check-the-open-app-before-inserting-the-cable) before `collect_usb`. Keep both ends unplugged during this first check. Keep the Mac app open. The [desktop documentation](https://github.com/jagajaga/claude-persist-apps/tree/18e9ce198dd43057f8bab59797d0806aa3b58fce#your-mac-for-your-chats) specifies server 1.0.196 or newer for Mac access.
 4. Wait for the chat to confirm that the Mac has saved its starting USB list. Then **plug only the USB end into the Mac**. Leave the vehicle end disconnected. Approve a macOS accessory prompt if shown. No Terminal commands or manual log transfer are needed. An unknown device that was already present can be missed. Repeat with it unplugged at the start.
+
+### Remember local requests
+
+Select **AI connection → Session requests → Remember** once. RR Diagnostics starts listening immediately and registers the app with [macOS Login Items](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp). If macOS asks for approval, choose **Open Login Items…** and allow RR Diagnostics. On each launch the app accepts new local requests. The configured MCP helper can reconnect on its next call. Quitting the app stops listening until the next launch.
+
+* **Off** stops the listener, revokes the active session and cancels automatic listening. It is the default.
+* **Allow until quit** keeps the listener available for this run and cancels automatic listening on later launches.
+* Both choices remove a login item added by **Remember**. An existing login item that you added yourself is left alone. If you disable startup in System Settings, the app respects that choice. Opening the app manually still restores the listener until you change **Remember**.
+
+The preference applies to local requests from clients running under your Mac account. It never restores an approval, recording or open cable session. Each check or share needs its own review. USB identification and file access configured separately in a helper remain in its client settings. Change them in **Connect an AI client**. Claude-Persist controls its own **Let chats use this Mac** setting and must be running for remote chat access. Restart it after updating if the helper version is stale.
 
 ### Prepare a USB watch
 
@@ -25,14 +35,14 @@ A single snapshot or a watch that expires on first detection cannot establish st
 
 ### Check the open app before inserting the cable
 
-With RR Diagnostics open and **Allow until quit** enabled, call `check_connection` with `{}` through the configured helper. The **Test server** button verifies a fresh copy of the bundled helper. This check also tests whether the helper your chat actually uses can reach the app. It sends a five-byte local query to the private relay. It neither enumerates USB devices nor opens a review, and returns no capture or hardware details.
+With RR Diagnostics open and **Remember** or **Allow until quit** enabled, call `check_connection` with `{}` through the configured helper. The **Test server** button verifies a fresh copy of the bundled helper. This check also tests whether the helper your chat actually uses can reach the app. It sends a five-byte local query to the private relay. It neither enumerates USB devices nor opens a review, and returns no capture or hardware details.
 
 | Status | What to do |
 | --- | --- |
 | `ready` | Compare `app_version` and `helper_version` with the installed release. Require `usb_identification` to be true for a cable watch. If false, enable **Allow USB identification on request**, apply setup and restart your client. |
 | `disabled` | Select **Ask in app** and apply setup. |
-| `unavailable` | Check that the app is running on the same account with **Allow until quit** enabled. |
-| `busy` | Check `coverage.app_session`. Leave other requests alone. A closed request can still belong to another chat. |
+| `unavailable` | Check that the app is running on the same account with **Remember** or **Allow until quit** enabled. |
+| `busy` | Check `coverage.app_session`. Leave other requests alone. A closed request no longer blocks connection checks. Its final status remains available until release or a fresh request. |
 | `unconfirmed` | No valid version reply. Look for an older app, an unresponsive window or another pending review. |
 | `version_mismatch` or missing tool | Quit and reopen RR Diagnostics and your AI client. Confirm they use the same installed copy and check again. |
 
@@ -40,7 +50,7 @@ With RR Diagnostics open and **Allow until quit** enabled, call `check_connectio
 
 ### One approval for a disconnected adapter
 
-After client setup, keep **Allow until quit** on for this session. Close other diagnostic tools. **Copy USB request** now selects the guided route when a single matching Mac serial port is available. If absent, the copied prompt can ask for the separate identification-only check below.
+After client setup, choose **Remember** or **Allow until quit**. Close other diagnostic tools. **Copy USB request** now selects the guided route when a single matching Mac serial port is available. If absent, the copied prompt can ask for the separate identification-only check below.
 
 1. Require a matching, ready app and helper with USB identification enabled. Use the [USB watch](#prepare-a-usb-watch). If a known 18E1:0104 is already on USB with the vehicle end disconnected, a single `collect_usb` with `{"wait_seconds":3}` can sample it again. Require `stable_samples: true`, `metadata.status: reference_layout_only` and `metadata.one_matching_serial_port: true`.
 2. Within 60 seconds ask for `request_session` with `{"action":"adapter_check"}` once. Show the code. Match it in **AI connection**. Verify that the vehicle end is physically unplugged before pressing **Vehicle unplugged · Run and share**. The app selects USB serial automatically. This one approval authorizes the [fixed setup checks](docs/serial-board.md#one-guided-check) and sharing the limited result. It cannot authorize a recording or ECU access.
@@ -51,7 +61,7 @@ After client setup, keep **Allow until quit** on for this session. Close other d
 
 After updating the app, quit and reopen RR Diagnostics and your AI client so the app and MCP helper use the same board format. The app rejects the older request before approval. A rejected or expired request needs a new USB watch. Keep the same cable connected throughout. If the Mac reports a changed connection, decline the request, release the session and start a fresh watch. Reconnecting even the same cable can change its USB identity.
 
-In **AI connection**, select your client, **Ask in app** and **Allow USB identification on request**. Apply the setup, restart the client and turn on **Allow until quit**. **Copy USB request** supplies a prompt for the selected client. Keep the vehicle end disconnected throughout. Close other diagnostic tools. Disconnecting the vehicle is a physical check the operator must make.
+In **AI connection**, select your client, **Ask in app** and **Allow USB identification on request**. Apply the setup, restart the client and turn on **Remember** or **Allow until quit**. **Copy USB request** supplies a prompt for the selected client. Keep the vehicle end disconnected throughout. Close other diagnostic tools. Disconnecting the vehicle is a physical check the operator must make.
 
 1. After `collect_usb` reports a single 18E1:0104 with `metadata.status` equal to `reference_layout_only`, the same helper can ask for `request_session` with `{"action":"board"}` once within **60 seconds**. The helper rechecks device identity, revision and USB metadata before forwarding the request. A new watch, release, failed check or board request invalidates the previous observation. A late watch cannot restore a released observation. Compare the eight-character code in the chat and **AI connection**. Decline any unexpected request.
 2. Select **USB serial** if one matching macOS callout is available, or **Direct USB**. Choose **Review board check…**. The app independently checks the device and descriptors. The request panel shows either a specific problem or the code, transport, USB revision and sharing details. Check the code again. **Cancel** discards the review. **Read and share** authorizes one attempt with that transport and shares the board result. Approval expires after one minute. Keep the adapter connected until the check finishes.
@@ -65,7 +75,7 @@ USB access is optional and persists in the client settings. It works while RR Di
 ## Share a diagnostic session
 
 1. In **AI connection** select Claude-Persist, Codex, Cursor, Claude Desktop or VS Code, choose **Ask in app**, then **Set up**. Confirm and restart the client after configuration changes. Existing file-only setups need this step to enable app requests.
-2. Open a recording in **Session**. In **AI connection**, turn on **Allow until quit**. Ask the client to call `request_session` with `{"action":"current"}`. For Claude-Persist, **Copy chat request** supplies this prompt. No need to save an unsaved log.
+2. Open a recording in **Session**. In **AI connection**, turn on **Remember** or **Allow until quit**. Ask the client to call `request_session` with `{"action":"current"}`. For Claude-Persist, **Copy chat request** supplies this prompt. No need to save an unsaved log.
 3. Match the eight-character code in the chat and app. Reject unsolicited requests. Inspect the capture before choosing **Share snapshot**. The full log may contain VINs and private data. The client can send tool results to an AI provider.
 4. Wait for `coverage.app_session.state` to become `ready` with the same code. Use `diagnose_session` and the detail tools below. The synthetic flag reflects the app's example marker. A file without that marker may still contain simulated data.
 5. Choose **Revoke**, turn off the listener or call `request_session` with action `release`. A request expires after five minutes. Sharing expires after 15 minutes. Replacing or discarding a capture closes its grant. Revocation prevents new reads through that helper. It cannot retract data already delivered or stop an in-flight response.
@@ -80,7 +90,7 @@ A `survey` request asks the operator to review the experimental two-bus test on 
 
 Use this separate Mode 09 read on an independently monitored, isolated bench. The first adapter check still requires the vehicle end disconnected. Only the [USB serial board check](docs/serial-board.md) has been verified on one physical adapter. Vehicle access remains unverified.
 
-1. With **Ask in app** and **Allow until quit** enabled, call `request_session` with `{"action":"vin29"}`. Compare the eight-character code, select the transport on the Mac and approve **Read 29-bit OBD VIN**. The client cannot specify a VIN, address, diagnostic command or transport.
+1. With **Ask in app** and **Remember** or **Allow until quit** enabled, call `request_session` with `{"action":"vin29"}`. Compare the eight-character code, select the transport on the Mac and approve **Read 29-bit OBD VIN**. The client cannot specify a VIN, address, diagnostic command or transport.
 2. The app sends `09 00` to `18DB33F1` on HS-CAN, accepting up to eight sources. Exactly one must advertise VIN support. It requests `09 02` twice, requiring a matching recognized L322 VIN from that source, then repeats `09 00` to check all original masks. This permits four functional broadcasts and up to two physical ISO-TP flow controls. There is no fault read or write.
 3. **Sharing exposes the full VIN** in the approved response log. Compare it with the vehicle before separately approving sharing. A cancelled or incomplete read, an ambiguous source, changed VIN or failed support recheck cannot satisfy this request.
 4. Wait for the matching code and action with `coverage.app_session.state` equal to `ready`. Call `diagnose_session`. Check `scan_outcome.operation` for `vin29` and `vin_search` for the source, candidate profile and reason. The `step` field is null because this read has no UDS search position. A reply address alone cannot establish module identity. Release access with `request_session` and `{"action":"release"}` when done.
@@ -89,7 +99,7 @@ The local relay uses byte `O` and a four-byte review code. The app and helper ea
 
 ## Request one module
 
-Use a saved 2007–12 response scan containing one recognized VIN and the chosen module’s own VIN reply. Open the scan in **Session** and select the matching profile. Use **Ask in app** with **Allow until quit**. The first adapter check still requires a disconnected vehicle end. These module operations require an isolated bench and separate read and sharing approvals.
+Use a saved 2007–12 response scan containing one recognized VIN and the chosen module’s own VIN reply. Open the scan in **Session** and select the matching profile. Use **Ask in app** with **Remember** or **Allow until quit**. The first adapter check still requires a disconnected vehicle end. These module operations require an isolated bench and separate read and sharing approvals.
 
 | Arguments to `request_session` | Fixed read after the module returns the same VIN |
 | --- | --- |
@@ -193,7 +203,7 @@ Once the matching session is ready, use `diagnose_session`. For an existing resp
 
 ## Request a manufacturer measurement
 
-1. Enable the local SDD library for your client and select **Ask in app**. Restart the helper after changing settings. Enable **Allow until quit** in the Mac app. Select the same year and engine on the Mac.
+1. Enable the local SDD library for your client and select **Ask in app**. Restart the helper after changing settings. Enable **Remember** or **Allow until quit** in the Mac app. Select the same year and engine on the Mac.
 2. Ask the client to call `list_monitor_options` with the exact year and engine. Select one to six distinct catalogue keys with the same `module` and `source`. If another snapshot is active, release it first.
 3. For an isolated bench, call `request_measurement` with `year`, `engine` and the first `key`. To interleave readings, pass the other keys in order as an `additional_keys` array. The helper sends the catalogue selection and a random code to the local app. The Mac independently resolves the selection. Compare the code, review the target and every proposed read, and confirm in the app. A request alone starts no USB operation.
 4. Review the new response log. Approve **Share snapshot** separately if appropriate. It includes the VIN. When the matching request reaches `ready`, use `diagnose_session`. For a clean matched recording, `monitor.samples` contains candidate conversions with device timestamps. A missing series can indicate incomplete evidence. Inspect individual packets and session warnings. Release access with `request_session` and action `release`.
@@ -212,7 +222,7 @@ A client cannot choose transport, send bytes, start an unattended read or retrie
 
 Use this **only on an independently monitored, isolated bench**. First identify the adapter with the vehicle end disconnected. USB identification cannot establish electrical silence, channel routing or correct timing. A recording starts only after local review. There is no live stream to the client.
 
-1. Choose **AI connection → Ask in app** and enable **Allow until quit**. Select the configured client, then **Copy recording request** and paste it into your trusted chat. For Claude-Persist, the prompt names the Mac server and its client tools. No independent USB inventory permission is needed for this request.
+1. Choose **AI connection → Ask in app** and enable **Remember** or **Allow until quit**. Select the configured client, then **Copy recording request** and paste it into your trusted chat. For Claude-Persist, the prompt names the Mac server and its client tools. No independent USB inventory permission is needed for this request.
 2. The client calls `coverage` and, with the session idle, `request_session` with `{"action":"timeline"}`. Compare the displayed code. The app keeps the previous session private. The client cannot pass a path, duration, transport, marker or CAN payload.
 3. On the Mac select 15 seconds, 1 minute or 3 minutes, and Direct USB or USB serial. Choose **Review recording…**, check both bus settings and select a private local folder. **Mark event** uses the recorder’s elapsed time. **Stop** ends the run early. A refused, expired or disconnected request cancels the recording and invalidates access.
 4. Review the counts and local files. **Share recording…** covers all raw frames and markers from the new recording, including data across clip boundaries. The folder and session report stay local. Traffic can include private information and the client may send results to a provider. Sharing is optional. The app withholds empty recordings and recordings with known capture or cleanup errors.

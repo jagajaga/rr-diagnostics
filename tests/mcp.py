@@ -1266,7 +1266,15 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home, socket.socket(socket.AF_UN
                 before = wait_board("waiting")
                 assert json.loads(call("check_connection"))["status"] == "busy"
                 assert wait_board("waiting") == before
-                release_board()
+            closed = wait_board("closed")
+            response = pool.submit(call, "check_connection")
+            with listener.accept()[0] as check:
+                check.settimeout(3)
+                assert check.recv(5, socket.MSG_WAITALL) == b"?RR01"
+                check.sendall(b"!RR01" + version.encode())
+            assert json.loads(response.result(timeout=5))["status"] == "ready"
+            assert wait_board("closed") == closed
+            release_board()
     print("MCP connection check passed for version", version, "without USB access")
     # Connection check end
 

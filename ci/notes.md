@@ -4,7 +4,9 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 **In-app updates** are available under RR Diagnostics → Check for Updates… Enable daily checks if desired. Installation requires confirmation. Versions through 0.3.71 need one manual upgrade. Quit the old app and open the new copy from Applications. If the helper was in a temporary location, set up your AI client again and restart it.
 
-**One approval for a disconnected adapter.** Open AI connection and enable Allow until quit. The updated Copy USB request can ask for the [guided check](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#one-approval-for-a-disconnected-adapter). Match the code and confirm the vehicle end is unplugged. One click checks the board, starts the installed firmware if needed, requests pin 8 and both CAN listen settings, closes the channels and shares a limited result. No firmware image is written.
+**Open at login and reconnect.** Choose **AI connection → Session requests → Remember** once. Allow RR Diagnostics in Login Items if macOS asks. The app accepts fresh requests on launch. Your previous approvals and shared recordings stay closed. **Off** revokes the session and stops automatic listening. **Allow until quit** keeps access temporary. [How startup works](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#remember-local-requests).
+
+**One approval for a disconnected adapter.** The updated Copy USB request can ask for the [guided check](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md#one-approval-for-a-disconnected-adapter). Match the code and confirm the vehicle end is unplugged. One click checks the board, starts the installed firmware if needed, requests pin 8 and both CAN listen settings, closes the channels and shares a limited result. No firmware image is written.
 
 If Direct USB is busy, the app now points to USB serial when one matching port exists. Restart the app and AI client after upgrading. The helper exposes request scopes in coverage.
 

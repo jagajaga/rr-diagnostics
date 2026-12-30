@@ -422,10 +422,15 @@ impl AppClient {
 
     pub fn check_connection(&self) -> (&'static str, Option<String>) {
         // Keep the one-request relay available to an existing review.
-        let Ok(current) = self.0.try_lock() else {
+        let Ok(mut current) = self.0.try_lock() else {
             return ("busy", None);
         };
-        if current.is_some() {
+        // An app relaunch closes the old socket. Preserve the final status
+        // for its caller while allowing a fresh readiness check, just as
+        // submit() permits a new request once the old grant is closed.
+        if let Some(request) = current.as_mut()
+            && request.view().status["state"] != "closed"
+        {
             return ("busy", None);
         }
         drop(current); // Never hold the session lock while waiting for the UI.

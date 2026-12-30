@@ -1,4 +1,5 @@
 import SwiftUI
+import ServiceManagement
 
 enum Client: String, CaseIterable {
   case codex = "Codex"
@@ -461,9 +462,30 @@ private struct AppRequests: View {
       HStack {
         Text("Session requests").font(.headline)
         Spacer()
-        Toggle(
-          "Allow until quit", isOn: Binding(get: { s.listening }, set: { s.allowRequests($0) })
-        ).toggleStyle(.switch)
+        Picker("Session requests", selection: Binding(get: { s.requestAccess }, set: s.setRequestAccess)) {
+          ForEach(RequestAccess.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+      }
+      if !s.listenerProblem.isEmpty {
+        HStack {
+          Text("Can’t receive requests. " + s.listenerProblem)
+            .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          if s.remembersRequests { Button("Retry connection") { s.retryListener() } }
+        }
+      }
+      if !s.loginProblem.isEmpty {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(s.loginProblem).foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+          HStack {
+            Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+            if s.canRetryLogin { Button("Retry login item") { s.updateLoginItem() } }
+          }
+        }
+      } else if s.request == nil {
+        Text(s.remembersRequests
+          ? "Opens at login. Each new request still needs your approval."
+          : "Choose Remember to open RR Diagnostics at login. Each request still needs approval.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
       if let r = s.request {
         HStack {
@@ -639,14 +661,15 @@ private struct AppRequests: View {
           Spacer()
           Button("Copy recording request", action: copyRecording)
         }
-      } else {
-        Text(
-          s.listening
-            ? "Waiting for a local client. Check the request code before approving."
-            : "Turn this on to review requests from clients on this Mac. Each scan, recording and snapshot needs your approval."
-        ).foregroundStyle(.secondary)
+      } else if s.listening {
+        Text("Waiting for a local client. Check the request code before approving.").foregroundStyle(.secondary)
       }
-    }.card().sheet(item: $measurement) {
+    }.card()
+      .onAppear { s.refreshLoginItem() }
+      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+        s.refreshLoginItem()
+      }
+      .sheet(item: $measurement) {
       MeasurementConfirmation(s: s, review: $0)
     }.alert(item: $approval) { a in
       Alert(
@@ -817,7 +840,7 @@ struct ConnectionView: View {
             if setup.args.contains("--usb") {
               Button("Copy USB request") {
                 copy(setup.usbPrompt)
-                if !s.listening { status = "Copied. Turn on Allow until quit to review a board request." }
+                if !s.listening { status = "Copied. Choose Remember or Allow until quit to review a request." }
               }
             }
             if client == .persist {

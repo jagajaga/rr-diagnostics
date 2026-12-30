@@ -897,7 +897,7 @@ impl Diagnostics {
         Ok(correlations([p.off_1, p.on_1, p.off_2, p.on_2])?.to_string())
     }
     #[tool(
-        description = "Before inserting a cable, check the running Mac app and helper versions with a local round trip. Requires Ask in app and Allow until quit. No USB activity or session request. Before collect_usb require status ready and usb_identification true.",
+        description = "Before inserting a cable, check the running Mac app and helper versions with a local round trip. Requires Ask in app with Remember or Allow until quit. No USB activity or session request. Before collect_usb require status ready and usb_identification true.",
         annotations(read_only_hint = true, destructive_hint = false)
     )]
     async fn check_connection(
@@ -924,7 +924,7 @@ impl Diagnostics {
                 "Quit and reopen RR Diagnostics and your AI client using the same installed release."
             }
             "unavailable" => {
-                "Open RR Diagnostics on this account and turn on Allow until quit in AI connection."
+                "Open RR Diagnostics on this account. In AI connection choose Remember for automatic startup or Allow until quit."
             }
             _ => {
                 "No valid reply. Check for another pending request or an older app. Keep the cable disconnected."
