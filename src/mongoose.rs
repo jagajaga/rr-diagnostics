@@ -882,3 +882,40 @@ pub fn automatic_read(
         retry: false,
     })
 }
+
+pub fn inventory_capture(
+    log: &str,
+    source: &str,
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    let run = || -> Result<VehicleCapture, String> {
+        if !confirmed || !crate::address_log(log.into()) {
+            return Err("Requires confirmation and a completed address scan".into());
+        }
+        let req = crate::wire::targeted::plan_read(log, source)?;
+        if !crate::identify(req.vin.clone())
+            .is_some_and(|p| p.year == 2008 && p.engine == "3.6 TDV8")
+        {
+            return Err("Expected 2008 TDV8".into());
+        }
+        with_serial_board(|io, stable| {
+            crate::wire::inventory::inventory(
+                io,
+                &control,
+                || {
+                    if stable() {
+                        Ok(())
+                    } else {
+                        Err("USB connection changed".into())
+                    }
+                },
+                &req,
+            )
+        })
+    };
+    run().unwrap_or_else(|note| VehicleCapture {
+        note,
+        log: String::new(),
+    })
+}

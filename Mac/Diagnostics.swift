@@ -475,6 +475,8 @@ extension AddressResult {
     switch identity {
     case "matched": return "VIN matched"
     case "refused": return "VIN refused" + (vinNrc.map { String(format: " · %02X", $0) } ?? "")
+    case "blank": return "Blank VIN"
+    case "partial": return "Partial VIN"
     case "silent": return "No VIN reply"
     default: return "VIN unknown"
     }

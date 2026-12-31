@@ -159,6 +159,22 @@ fn reconstruct(log: &str, a: &Analysis) -> Option<Vec<AddressResult>> {
             Reply::Positive(data) if data.strip_prefix(&[0x62, 0xf1, 0x90])? == vin.as_bytes() => {
                 "matched"
             }
+            Reply::Positive(data)
+                if year == 2008
+                    && profile.engine == "3.6 TDV8"
+                    && r.source == "hs0 18DAF170"
+                    && super::partial_lighting_vin(data) =>
+            {
+                "partial"
+            }
+            Reply::Positive(data)
+                if year == 2008
+                    && profile.engine == "3.6 TDV8"
+                    && r.source == "hs0 18DAF119"
+                    && super::blank_transfer_vin(data) =>
+            {
+                "blank"
+            }
             Reply::Positive(_) => return None,
             Reply::Silent => "silent",
             Reply::Refused(_) => "refused",
@@ -178,7 +194,7 @@ fn reconstruct(log: &str, a: &Analysis) -> Option<Vec<AddressResult>> {
                 Reply::Silent => ("silent", None, None),
                 Reply::Refused(nrc) => ("refused", None, Some(nrc)),
                 Reply::Positive(data) => {
-                    if !valid_faults(data) {
+                    if !valid_faults(data) && !pcm_records(year, &profile.engine, &r.source, data) {
                         return None;
                     }
                     let count = (data.len() - 3) / 4;
@@ -209,6 +225,19 @@ fn reconstruct(log: &str, a: &Analysis) -> Option<Vec<AddressResult>> {
     Some(results)
 }
 
+// The PCM can report zero identifiers and more than one status for a code.
+// Retain the original packet. This does not grant archive or snapshot reads.
+pub(crate) fn pcm_records(year: u16, engine: &str, source: &str, data: &[u8]) -> bool {
+    let [0x59, 2, 0xff, rows @ ..] = data else {
+        return false;
+    };
+    year == 2008
+        && engine == "3.6 TDV8"
+        && source == "hs0 18DAF110"
+        && !rows.is_empty()
+        && rows.len() % 4 == 0
+        && rows.chunks_exact(4).all(|r| r[3] & 0xaf != 0)
+}
 pub(super) fn summarize(log: &str, a: &mut Analysis) {
     if !a
         .scan_outcome

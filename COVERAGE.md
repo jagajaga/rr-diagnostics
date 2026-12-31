@@ -1,6 +1,6 @@
 # What RR Diagnostics can establish
 
-The target vehicle is a 2008 Range Rover L322 3.6 TDV8. A [separate read-only serial capture](TECHNICAL.md#field-observations) on one vehicle returned matching VINs on three routes and fault data on four. Native end-to-end coverage remains unverified. The program can inspect evidence supplied by an operator and run bounded adapter checks. It cannot certify a car as fault-free.
+The target vehicle is a 2008 Range Rover L322 3.6 TDV8. A [native read-only serial scan](TECHNICAL.md#field-observations) on one vehicle returned nine matching VINs and 15 fault lists across 20 addresses. The remaining five were silent. The signed app still needs an end-to-end retest. The program can inspect evidence supplied by an operator and run bounded adapter checks. It cannot certify a car as fault-free.
 
 The [2008 network report](reports/2008%20TDV8%20network%20diagnostics.md) compares actual inspection photos with standard OBD data definitions. No request or response bytes were supplied by that inspection.
 

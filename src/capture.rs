@@ -34,7 +34,7 @@ pub(crate) mod parts;
 pub use parts::ModulePart;
 pub(crate) mod archive;
 pub use archive::SnapshotCoverage;
-mod address;
+pub(crate) mod address;
 pub use address::{AddressResult, address_log};
 mod extended;
 pub use extended::ExtendedRecord;
@@ -147,6 +147,7 @@ fn pid(data: &[u8]) -> Option<(&'static str, f64)> {
 // or establish a Service 02 freeze-frame layout.
 pub(crate) fn current_pid(data: &[u8]) -> Option<(&'static str, f64)> {
     match data {
+        [0x33, x] => Some(("Barometric pressure kPa", f64::from(*x))),
         [0x0f, x] => Some(("Intake air °C", f64::from(*x) - 40.)),
         [0x21, a, b] => Some((
             "Distance with MIL km",
@@ -196,6 +197,17 @@ pub(crate) fn telemetry29_sample(line: &str, scales: &Scales) -> Option<Reading>
     })
 }
 
+pub(crate) fn partial_lighting_vin(data: &[u8]) -> bool {
+    data.len() == 27 && data.starts_with(b"\x62\xf1\x90SALL") && data[7..] == [0; 20]
+}
+
+pub(crate) fn blank_transfer_vin(data: &[u8]) -> bool {
+    data.len() == 27
+        && data.starts_with(&[0x62, 0xf1, 0x90])
+        && data[3..20] == [32; 17]
+        && (data[20..] == [0; 7] || data[20..] == [32; 7])
+}
+
 fn decode(
     data: &[u8],
     source: &str,
@@ -203,6 +215,12 @@ fn decode(
     out: &mut Analysis,
     conversion: &Conversion,
 ) -> Option<String> {
+    if source == "hs0 18DAF170" && partial_lighting_vin(data) {
+        return Some("Lighting · incomplete VIN · address only".into());
+    }
+    if source == "hs0 18DAF119" && blank_transfer_vin(data) {
+        return Some("Transfer case · blank VIN field · address only".into());
+    }
     let records = match data {
         [0x43 | 0x47 | 0x4a, n, r @ ..] if r.len() == 2 * usize::from(*n) => Some((r, 2)),
         [0x58, n, r @ ..] if r.len() == 3 * usize::from(*n) => Some((r, 3)),
@@ -211,6 +229,13 @@ fn decode(
     };
     if let Some((bytes, width)) = records {
         for d in bytes.chunks_exact(width) {
+            if source == "hs0 18DAF110" && width == 4 && d[..3] == [0, 0, 0] {
+                out.events.push(format!(
+                    "{time:.3}  {source}  Unidentified zero DTC record · status {:02X}",
+                    d[3]
+                ));
+                continue;
+            }
             let code = if width == 4 {
                 format!("{}-{:02X}", dtc(d), d[2])
             } else {
@@ -369,7 +394,8 @@ fn decode(
     }
 }
 
-// These three MY07–09 routes returned 27-byte F190 replies on a 2008 TDV8.
+// These three MY07–09 routes were validated first. Additional observed
+// replies below are restricted to the 2008 3.6 profile.
 // Seven zeros are part of the declared payload, not transport padding.
 // Never apply this to another DID, OBD VIN, K-line or arbitrary CAN source.
 pub(crate) fn padded_vin_source(source: &str) -> bool {
@@ -1105,7 +1131,27 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         };
         // Preserve the original frames in the recording and raw view. Only
         // normalize a fully reassembled response for diagnostic consumers.
-        if padded_vin_source(&key) && valid_padded_vin(&data) {
+        if valid_padded_vin(&data)
+            && (padded_vin_source(&key)
+                || ((out
+                    .scan_outcome
+                    .as_ref()
+                    .is_some_and(|m| m.operation == "address")
+                    || matches!(
+                        key.as_str(),
+                        "hs0 18DAF12A"
+                            | "hs0 18DAF110"
+                            | "hs0 18DAF120"
+                            | "hs0 18DAF132"
+                            | "hs0 18DAF158"
+                            | "ms0 18DAF1DA"
+                    ))
+                    && crate::survey_routes(2008).iter().any(|r| r.source == key)
+                    && std::str::from_utf8(&data[3..20])
+                        .ok()
+                        .and_then(|v| crate::identify(v.into()))
+                        .is_some_and(|p| p.year == 2008 && p.engine == "3.6 TDV8")))
+        {
             data.truncate(20);
             out.padded_vins += 1;
             out.events.push(format!(

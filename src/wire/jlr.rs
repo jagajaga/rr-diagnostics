@@ -67,6 +67,7 @@ pub(super) struct Inbox {
 #[derive(Clone, Copy)]
 pub(super) enum Read {
     Vin,
+    SurveyVin2008,
     Faults,
     Part(u16),
     Measurement(u16, u16),
@@ -83,7 +84,7 @@ impl Read {
             Self::Extended([a, b, c, _]) => [6, 0x19, 6, a, b, c, 0xff, 0],
             Self::SnapshotIndex => [2, 0x19, 3, 0, 0, 0, 0, 0],
             Self::Snapshot([a, b, c], record) => [6, 0x19, 4, a, b, c, record, 0],
-            Self::Vin => [3, 0x22, 0xf1, 0x90, 0, 0, 0, 0],
+            Self::Vin | Self::SurveyVin2008 => [3, 0x22, 0xf1, 0x90, 0, 0, 0, 0],
             Self::Faults => [3, 0x19, 2, 0xaf, 0, 0, 0, 0],
         }
     }
@@ -102,7 +103,7 @@ impl Read {
             }
             Self::SnapshotIndex => size >= 2 && (size - 2) % 4 == 0 && data.starts_with(&[0x59, 3]),
             Self::Snapshot([a, b, c], _) => size >= 11 && data.starts_with(&[0x59, 4, a, b, c]),
-            Self::Vin => size == 20 && data.starts_with(&[0x62, 0xf1, 0x90]),
+            Self::Vin | Self::SurveyVin2008 => size == 20 && data.starts_with(&[0x62, 0xf1, 0x90]),
             Self::Faults => size >= 3 && (size - 3) % 4 == 0 && data.starts_with(&[0x59, 2]),
         }
     }
@@ -273,15 +274,23 @@ impl<T: Pipe> Link<'_, T> {
                 }
                 1 if total == 0 && frame.len() == 8 => {
                     total = (pci as usize & 15) * 256 + frame[1] as usize;
-                    let padded = matches!(read, Read::Vin)
+                    let padded = matches!(read, Read::Vin | Read::SurveyVin2008)
                         && total == 27
-                        && frame[2..] == [0x62, 0xf1, 0x90, b'S', b'A', b'L']
+                        && (frame[2..] == [0x62, 0xf1, 0x90, b'S', b'A', b'L']
+                            || (matches!(read, Read::SurveyVin2008)
+                                && bus == Bus::Hs29
+                                && target.1 == 0x18daf119
+                                && frame[2..] == [0x62, 0xf1, 0x90, 32, 32, 32]))
                         && bus.extended()
-                        && crate::capture::padded_vin_source(&format!(
-                            "{} {:X}",
-                            if bus.medium() { "ms0" } else { "hs0" },
-                            target.1
-                        ));
+                        && (matches!(read, Read::SurveyVin2008)
+                            && super::survey::plan(2008)
+                                .iter()
+                                .any(|r| r.bus == bus && r.target.1 == target.1)
+                            || crate::capture::padded_vin_source(&format!(
+                                "{} {:X}",
+                                if bus.medium() { "ms0" } else { "hs0" },
+                                target.1
+                            )));
                     if total < 8 || !(read.expected(&frame[2..], total) || padded) {
                         return Err("Unexpected first frame. Flow control withheld.".into());
                     }
@@ -303,7 +312,21 @@ impl<T: Pipe> Link<'_, T> {
                 _ => return Err("Unexpected ISO-TP sequence".into()),
             }
         }
-        if matches!(read, Read::Vin) && payload.len() == 27 {
+        if matches!(read, Read::Vin | Read::SurveyVin2008) && payload.len() == 27 {
+            if matches!(read, Read::SurveyVin2008)
+                && bus == Bus::Hs29
+                && target.1 == 0x18daf170
+                && crate::capture::partial_lighting_vin(&payload)
+            {
+                return Ok(Some(payload));
+            }
+            if matches!(read, Read::SurveyVin2008)
+                && bus == Bus::Hs29
+                && target.1 == 0x18daf119
+                && crate::capture::blank_transfer_vin(&payload)
+            {
+                return Ok(Some(payload));
+            }
             if !crate::capture::valid_padded_vin(&payload) {
                 return Err("Invalid padded F190 response".into());
             }

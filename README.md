@@ -2,7 +2,7 @@
 
 Native SwiftUI diagnostics for Apple Silicon with a Rust capture reader, experimental MongoosePro JLR driver and MCP server. GPL-3.0-only. **Systems** opens ready to connect to a 2008 3.6 TDV8. Select another model year and engine in the sidebar.
 
-**USB serial identification, firmware startup and a pin 8 setup acknowledgement were reported on one [physical Mongoose](docs/serial-board.md). A separate serial capture on one 2008 TDV8 received diagnostic replies on both CAN networks.** See the [limits of that capture](TECHNICAL.md#field-observations). The new native path still needs a vehicle retest. Active diagnostic operations in the app remain experimental bench features. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
+**USB serial identification, firmware startup and a pin 8 setup acknowledgement were reported on one [physical Mongoose](docs/serial-board.md). A separate serial capture on one 2008 TDV8 received diagnostic replies on both CAN networks.** See the [limits of that capture](TECHNICAL.md#field-observations). A native command-line reader using the same Rust engine reached the engine, gearbox and ABS on that vehicle. Other hardware and software combinations remain experimental. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
 
 [Download the Apple Silicon build](https://github.com/jagajaga/rr-diagnostics/releases/latest) · [Connect an AI client](MCP.md) · [System coverage and sources](COVERAGE.md) · [2008 TDV8 research guide](docs/2008-tdv8.md)
 
@@ -14,7 +14,7 @@ The [2008 TDV8 network report](reports/2008%20TDV8%20network%20diagnostics.md) c
 
 Open **Systems** with the car parked, plug the Mongoose into the Mac, then connect it to the diagnostic socket. Use ignition position II with the engine off. Close other diagnostic tools. Keep Systems in front until identification starts. macOS may ask to allow the accessory.
 
-**Automatic** is on by default for this profile. It checks the cable, waits for power, listens for the VIN, then attempts a [read-only fault scan](TECHNICAL.md#automatic-connection) across both CAN networks. This may wake controllers. You can stop the scan. A missing reply means the system is unknown. The complete sequence has been tested with a scripted adapter and still needs vehicle validation.
+**Automatic** is on by default for this profile. It checks the cable, waits for power, listens for the VIN, then attempts a [read-only fault scan](TECHNICAL.md#automatic-connection) across both CAN networks. This may wake controllers. You can stop the scan. A missing reply means the system is unknown. The Rust scan reached 15 of 20 addresses on one parked vehicle. The full sequence in this version of the signed app still needs an independent vehicle retest.
 
 Recordings stay under ~/Library/Application Support/RRDiagnostics/Recordings. Open **Session → Saved scans** to find them. Each folder may contain CAN.log, Responses.log and Journal.txt. These files can include the VIN and are readable by your Mac account. Use Archives for an encrypted copy. A saved log stays on disk until you remove it.
 

@@ -146,7 +146,7 @@ Use `request_session` with `{"action":"fault29"}` for the [isolated bench fault 
 
 ## Request 29-bit emissions
 
-Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac presents a fixed plan of up to 22 requests, rechecks support and any [pressure and airflow scales](docs/obd29-mcp.md#pressure-and-airflow-scales), then separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). For repeated readings use [29-bit OBD telemetry](#request-29-bit-obd-telemetry).
+Use `request_session` with `{"action":"obd29"}` on an isolated test bus. The Mac presents a fixed plan of up to 23 requests, rechecks support and any [pressure and airflow scales](docs/obd29-mcp.md#pressure-and-airflow-scales), then separately asks whether to share the result. See the [request and result checks](docs/obd29-mcp.md). For repeated readings use [29-bit OBD telemetry](#request-29-bit-obd-telemetry).
 
 ## Request 29-bit readiness
 

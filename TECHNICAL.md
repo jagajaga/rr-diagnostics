@@ -235,7 +235,7 @@ For direct USB the active layout must expose bulk OUT 01 and IN 82 on the same i
 | Record 29-bit OBD telemetry | [Repeated Mode 01 reads](docs/obd29.md#record-repeated-readings) at 18DB33F1 | Up to 36 data and scale windows plus six mask windows, up to eight sources |
 | Check OBD protocol | Raw HS 0501, 11-bit then conditional 29-bit | USB serial, PID 00 only. Record each response window including silence |
 | Read HS software IDs | Raw HS 0501, 29-bit | USB serial, 2008 3.6 TDV8 only. Cluster F190 before three F188 requests |
-| Read 29-bit emissions | [Support and live values](docs/obd29.md) on raw 0501 to 18DB33F1 | Up to 22 requests with [scale rechecks](docs/obd29.md#pressure-and-airflow), eight 18DAF1xx addresses, no flow control |
+| Read 29-bit emissions | [Support and live values](docs/obd29.md) on raw 0501 to 18DB33F1 | Up to 23 requests with [scale rechecks](docs/obd29.md#pressure-and-airflow), eight 18DAF1xx addresses, no flow control |
 | Read 29-bit OBD faults | [Stored, pending and permanent](docs/fault29.md) on raw 0501 to 18DB33F1 | Physical flow control for validated first frames only |
 | Read 29-bit calibration IDs | [Service 09](#29-bit-emissions-software) on raw 0501 to 18DB33F1 | Rechecked identifiers and support masks, no VIN query |
 | Read OBD calibration IDs | [Service 09](#obd-calibration-identifiers) on 0601 to 7DF. Support, advertised identifiers and verification numbers, ID recheck. | 7E8 and 7E9, up to four requests |
@@ -453,16 +453,19 @@ The [software peer](src/wire/tests/vin_tests.rs) tests request order and interru
 
 ### Field observations
 
-One parked 2008 3.6 TDV8 was read over USB serial with a board 5 adapter, USB revision 0110 and installed firmware 1.1.16.0. A separate bounded serial reader recorded 29-bit traffic on both networks. The native app and helper were checked separately with software peers and offline recordings. The physical checks did not certify the adapter pin routing or electrical silence. The private logs are excluded from this repository.
+One parked 2008 3.6 TDV8 was read over USB serial with a board 5 adapter, USB revision 0110 and installed firmware 1.1.16.0. A native command-line reader using the Rust scan engine recorded 29-bit traffic on both networks. A scan in the earlier Mac app stopped short. The updated signed UI needs its own full vehicle retest. The physical checks did not certify the adapter pin routing or electrical silence. The private logs are excluded from this repository.
 
 | Evidence | Limit |
 | --- | --- |
 | The HS 2B and 60 and MS 80 candidates returned the same VIN and positive fault replies. | Addresses are candidates. A VIN match cannot prove a particular module is original. |
 | MS C0 returned a fault list after refusing the VIN request. | Address-only evidence. The quick scan skips the fault request in this situation. |
 | A repeated fault list and snapshot index surrounded a suspension snapshot read. Three addresses returned extended data. | These are diagnostic records. They cannot restore settings or firmware. |
-| The cluster answered VIN and hardware ID reads and suspension answered a fault request. No diagnostic reply from HS 10 or 20 was seen with specific, family and wildcard receive filters. | No engine or ABS diagnosis. Filter comparison alone cannot establish cause, module state, alternate routing or ignition state. |
+| The earlier silent HS 10 and 20 routes later responded. HS 10, 18 and 20 all returned software IDs and fault lists via 29-bit ISO-TP on pins 6/14 at 500 kbit/s. | A previous timeout does not establish a bad ECU or the wrong identifier width. |
+| A later scan of 20 addresses returned 15 positive lists under status mask AF. Nine also returned matching VINs. | Six lists have address evidence only. Five silent addresses remain unknown. |
 
-The three VIN routes returned a 27-byte ISO-TP payload. After the positive service and DID came 17 VIN characters and exactly seven zeros. The raw log retains all four frames. The decoder accepts this variant only on those three routes for a recognized MY07–09 profile, after complete reassembly. The usual 20-byte form remains supported. The diagnostic source, response length and trailing bytes are checked separately.
+On the 2008 3.6 TDV8 the automatic survey checks the compiled routes after broadcast identification. It accepts a complete 17-character VIN with exactly seven trailing zeros after ISO-TP reassembly. The usual 20-byte form remains supported. A blank transfer case VIN or the known lighting VIN prefix can leave a fault list attributed only to an address. Neither grants a matching identity. The engine can report repeated identifiers with different statuses. Keep both records and preserve zero identifiers in the raw log without presenting them as P0000.
+
+The engineering reader in src/bin/rr-collect.rs is separate from the app. Its inventory mode rechecks the VIN on a selected route, asks for the snapshot index, reads valid listed entries and checks the index again. A refusal or an empty list supplies no snapshot. Captures contain personal vehicle data. Keep them private.
 
 ### Investigating a silent controller
 

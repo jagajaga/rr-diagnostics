@@ -6,6 +6,7 @@ pub mod bridge;
 mod sdd;
 pub use sdd::*;
 mod mongoose;
+pub use mongoose::inventory_capture;
 pub use mongoose::{AutoPower, AutoReading, automatic_power, automatic_read, three_faults};
 pub use mongoose::{
     UsbTraceReview, activity_capture, inspect_usb_trace, protocol_capture, strategy_capture,

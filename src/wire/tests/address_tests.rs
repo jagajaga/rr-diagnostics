@@ -1081,3 +1081,98 @@ fn three_faults_match_cluster_then_exact_routes() {
         }
     }
 }
+
+#[test]
+fn powered_diesel_continues_after_padded_pbm_and_ambiguous_engine_records() {
+    let mut peer = Peer::new(2008);
+    let pcm = hex("5902ff0000002d0000002d0101016c0202026c0303032d03030368");
+    assert!(!crate::capture::archive::valid_faults(&pcm));
+    for (i, w) in peer.windows.iter_mut().enumerate() {
+        if i == 5 {
+            let mut empty = vec![0x62, 0xf1, 0x90];
+            empty.extend([32; 17]);
+            empty.extend([0; 7]);
+            w.read(VIN, &empty, false);
+        } else if i == 14 {
+            let mut prefix = vec![0x62, 0xf1, 0x90, 83, 65, 76, 76];
+            prefix.resize(27, 0);
+            w.read(VIN, &prefix, false);
+        } else if i < 2 || i >= 4 {
+            w.read(VIN, &padded_vin(), i == 0);
+        }
+        if i >= 2 {
+            w.read(FAULTS, if i == 3 { &pcm } else { EMPTY }, false);
+        }
+    }
+    let scan = peer.control.clone();
+    let (note, log) = listen::automatic_addresses(&mut peer, &scan, "SALLMAM738A123456", || true);
+    let a = crate::analyze(log);
+    assert_eq!(a.address_results.len(), 20, "{note}");
+    assert_eq!(a.address_results[1].records, Some(6));
+    assert_eq!(
+        a.faults.iter().map(|f| f.code.as_str()).collect::<Vec<_>>(),
+        ["P0101-01", "P0202-02", "P0303-03", "P0303-03"]
+    );
+    assert_eq!(a.padded_vins, 18);
+    assert_eq!(a.address_results[12].identity, "partial");
+    assert_eq!(a.address_results[3].identity, "blank");
+    assert!(peer.windows.is_empty());
+    assert!(!crate::capture::address::pcm_records(
+        2008,
+        "3.6 TDV8",
+        "hs0 18DAF118",
+        &pcm
+    ));
+    assert!(!crate::capture::address::pcm_records(
+        2008,
+        "3.6 TDV8",
+        "hs0 18DAF110",
+        &hex("5902ff00000040")
+    ));
+}
+
+#[test]
+fn inventory_exact_index_and_parts() {
+    for mismatch in [true, false] {
+        let mut peer = Peer::new(2008);
+        let mut win = peer.windows.remove(1).unwrap();
+        win.read(VIN, &padded_vin(), false);
+        if !mismatch {
+            let index = &[0x59, 3, 0x12, 0x3a, 0x22, 0x10];
+            win.read([2, 0x19, 3, 0, 0, 0, 0, 0], index, false);
+            win.read(
+                [6, 0x19, 4, 0x12, 0x3a, 0x22, 0x10, 0],
+                &[0x59, 4, 0x12, 0x3a, 0x22, 0x2d, 0x10, 1, 0xdd, 0x02, 48],
+                false,
+            );
+            win.read([2, 0x19, 3, 0, 0, 0, 0, 0], index, false);
+            for id in [0x11, 0x91, 0x12, 0x13, 0x88, 0x24] {
+                win.read([3, 0x22, 0xf1, id, 0, 0, 0, 0], UNSUPPORTED, false);
+            }
+        }
+        peer.windows.clear();
+        peer.windows.push_back(win);
+        let c = peer.control.clone();
+        let req = targeted::Request {
+            vin: if mismatch {
+                "SALLMAM738A999999"
+            } else {
+                "SALLMAM738A123456"
+            }
+            .to_owned(),
+            route: survey::plan(2008)[1],
+            year: 2008,
+        };
+        let v = inventory::inventory(&mut peer, &c, || Ok(()), &req);
+        assert!(peer.windows.is_empty());
+        assert!(
+            v.note.contains(if mismatch {
+                "VIN mismatch"
+            } else {
+                "Received 1 of 1"
+            }),
+            "{}",
+            v.note
+        );
+    }
+}

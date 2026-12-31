@@ -10,10 +10,10 @@ const INVALID: &str =
     "Select a clean diagnostic recording with one matching VIN reply from the module.";
 pub(crate) struct Request {
     pub(super) route: Route,
-    pub(super) vin: String,
+    pub(crate) vin: String,
     pub(super) year: u16,
 }
-pub(super) fn plan_read(log: &str, source: &str) -> Result<Request, String> {
+pub(crate) fn plan_read(log: &str, source: &str) -> Result<Request, String> {
     if log.len() > 8 * 1024 * 1024 || source.len() > 16 {
         return Err(INVALID.into());
     }

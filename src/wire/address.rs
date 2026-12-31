@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Clone, Copy)]
 enum Identity {
+    Blank,
     Matched,
     Silent,
     Refused(u8),
@@ -36,13 +37,42 @@ impl<T: Pipe> Link<'_, T> {
         engine: &str,
         vin: &mut Option<String>,
     ) -> Result<Identity, String> {
-        let Some(bytes) = self.checked_query(route, control, Read::Vin, Some(until))? else {
+        let read = if year == 2008
+            && engine == "3.6 TDV8"
+            && (self.automatic
+                || matches!(
+                    route.module,
+                    "PBM" | "PCM" | "VDM" | "SASM" | "RCM" | "TPM" | "TCCM" | "FLM"
+                )) {
+            Read::SurveyVin2008
+        } else {
+            Read::Vin
+        };
+        let Some(bytes) = self.checked_query(route, control, read, Some(until))? else {
             return Ok(match self.inbox.last_negative {
                 None => Identity::Silent,
                 Some(0) => return Err("Invalid zero refusal code".into()),
                 Some(nrc) => Identity::Refused(nrc),
             });
         };
+        if year == 2008
+            && engine == "3.6 TDV8"
+            && route.module == "FLM"
+            && vin.is_some()
+            && crate::capture::partial_lighting_vin(&bytes)
+        {
+            writeln!(self.journal, "FLM returned only a VIN prefix").unwrap();
+            return Ok(Identity::Blank);
+        }
+        if year == 2008
+            && engine == "3.6 TDV8"
+            && route.module == "TCCM"
+            && vin.is_some()
+            && crate::capture::blank_transfer_vin(&bytes)
+        {
+            writeln!(self.journal, "Transfer case returned a blank VIN").unwrap();
+            return Ok(Identity::Blank);
+        }
         let observed = std::str::from_utf8(&bytes[3..]).map_err(|_| "Invalid VIN bytes")?;
         if !observed
             .bytes()
@@ -181,7 +211,7 @@ impl<T: Pipe> Link<'_, T> {
             };
             let matched = match id {
                 Identity::Matched => true,
-                Identity::Silent => false,
+                Identity::Silent | Identity::Blank => false,
                 Identity::Refused(nrc) => {
                     writeln!(self.journal, "VIN refusal · {nrc:02X}").unwrap();
                     false
@@ -204,7 +234,14 @@ impl<T: Pipe> Link<'_, T> {
                     },
                 );
                 if let Some(data) = self.checked_query(route, control, Read::Faults, Some(until))? {
-                    if !crate::capture::archive::valid_faults(&data) {
+                    if !crate::capture::archive::valid_faults(&data)
+                        && !crate::capture::address::pcm_records(
+                            year,
+                            engine,
+                            &route.candidate().source,
+                            &data,
+                        )
+                    {
                         return Err("Ambiguous fault list. Address scan stopped.".into());
                     }
                     control.report(

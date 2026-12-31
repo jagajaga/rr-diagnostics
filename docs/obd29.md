@@ -1,6 +1,6 @@
 # 29-bit emissions discovery
 
-**Isolated bench only.** No V168 cable or L322 has been validated. For a first connection use the [USB-only board check](../MCP.md#optional-board-check-with-any-supported-client) with the vehicle end disconnected. That check sends no emissions request.
+**Isolated bench only.** One board 5 adapter returned emissions data on one 2008 L322 3.6 TDV8. Its PCM did not advertise PID 33. The barometric pressure path has only scripted coverage. For a first connection use the [USB-only board check](../MCP.md#optional-board-check-with-any-supported-client) with the vehicle end disconnected. That check sends no emissions request.
 
 ## Read supported signals
 
@@ -24,6 +24,7 @@ In **USB devices** select **Read 29-bit emissions**, choose the transport and re
 | 1C | Emissions standards | Category byte, including 06 for EOBD |
 | 21 | Distance with malfunction lamp on | km |
 | 23 | Fuel rail pressure relative to atmosphere | kPa gauge |
+| 33 | [Barometric pressure](https://www.pgmfi.org/files/sae_obdii_j1979_200204.pdf#page=113) when advertised | kPa absolute |
 | 42 | Control module voltage | V |
 | 59 | Absolute fuel rail pressure | kPa absolute |
 
@@ -46,7 +47,7 @@ The conversions apply to current data from the two 29-bit Mode 01 operations. No
 
 ## Interpret the recording
 
-There are up to 22 broadcasts and up to 176 single-frame responses. The software allows 1.3 seconds of collection after each adapter transmit acknowledgement. Setup, confirmation, supply checks and cleanup add time. Values arrive sequentially. In **Telemetry**, keep each source separate and compare its timestamps. Open a saved log with **Session → Open responses**.
+There are up to 23 broadcasts and up to 184 single-frame responses. The software allows 1.3 seconds of collection after each adapter transmit acknowledgement. Setup, confirmation, supply checks and cleanup add time. Values arrive sequentially. In **Telemetry**, keep each source separate and compare its timestamps. Open a saved log with **Session → Open responses**.
 
 Read the USB journal before using the data. A repeated mask only confirms consistency of two observed responses. Missing, negative, contradictory or unexpected replies, a partial packet or a failed power check end the read. The driver attempts to release the filter, channel and device on error. Accepted earlier frames may remain available after an interruption. Preserve the journal with the log, since the incoming frames alone cannot establish successful cleanup or trustworthy physical origin.
 
@@ -88,7 +89,7 @@ See SAE J1979 (May 2007) [B2](https://yabb.autonerdz.com/yabbfiles/Attachments/1
 
 With [app requests enabled](../MCP.md), a client can call `request_session` with `{"action":"obd29"}`. Review the request locally, then approve sharing separately after the read. **Stop** allows a request already in progress to finish and prevents the next broadcast. A stop during cleanup also invalidates the result.
 
-The grant requires a clean `obd29` scan header and 2–176 canonical response lines, up to 16,384 bytes total. The validator checks timestamps, source addresses, the PID sequence, each advertised reply and matching final settings and masks. Timestamps may tie within a response window and must advance between windows. The [synthetic test recording](../tests/fixtures/obd29.log) includes two sources and seven samples. Format checks alone cannot prove freshness. The app ties the new recording to the pending request.
+The grant requires a clean `obd29` scan header and 2–184 canonical response lines, up to 16,384 bytes total. The validator checks timestamps, source addresses, the PID sequence, each advertised reply and matching final settings and masks. Timestamps may tie within a response window and must advance between windows. The [synthetic test recording](../tests/fixtures/obd29.log) includes two sources and seven samples. Format checks alone cannot prove freshness. The app ties the new recording to the pending request.
 
 ## Evidence and limits
 

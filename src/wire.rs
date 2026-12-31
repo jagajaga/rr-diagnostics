@@ -5,6 +5,7 @@ pub(crate) mod calibration;
 pub(crate) mod fault29;
 pub(crate) mod freeze;
 pub(crate) mod freeze29;
+pub(crate) mod inventory;
 mod jlr;
 pub(crate) mod listen;
 pub(crate) mod protocol;
@@ -37,7 +38,7 @@ pub(crate) fn auto_power(io: &mut impl Pipe) -> Result<u32, String> {
 pub use monitor::MonitorControl;
 mod address;
 mod archive;
-mod targeted;
+pub(crate) mod targeted;
 pub(crate) fn valid_module_source(a: &crate::Analysis, source: &str) -> bool {
     targeted::from_analysis(a, source).is_ok()
 }

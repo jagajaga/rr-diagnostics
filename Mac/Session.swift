@@ -160,8 +160,8 @@ enum AdapterAction: String, CaseIterable {
         "Send up to 12 Mode 01 requests to 18DB33F1. Check support masks 00, 20 and 40, read advertised PIDs 01, 30, 31, 41, 4D and 4E for emissions readiness, lamp status and counters, then recheck masks in reverse. Up to eight 18DAF1xx responders. No VIN query, clearing or writes."
     case .telemetry29, .obd29:
       let plan = self == .telemetry29
-        ? "Poll supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 23, 42 and 59 in complete rounds. Up to 36 requests including scale checks, plus up to six mask reads. Allow 1.3 s per window and 60 s for polling. Setup and cleanup add time."
-        : "Read supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 1C, 21, 23, 42 and 59 once. Up to 22 single-frame requests."
+        ? "Poll supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 23, 33, 42 and 59 in complete rounds. Up to 36 requests including scale checks, plus up to six mask reads. Allow 1.3 s per window and 60 s for polling. Setup and cleanup add time."
+        : "Read supported PIDs 04, 05, 0B, 0C, 0D, 0F, 10, 1C, 21, 23, 33, 42 and 59 once. Up to 23 single-frame requests."
       return "Send Mode 01 to 18DB33F1. Check advertised masks 00, 20 and 40. Read advertised scales for MAP (4F) and MAF (50) where applicable. "
         + plan + " Recheck scales and masks in reverse. Up to eight 18DAF1xx responders. No VIN query or writes."
     case .monitor:

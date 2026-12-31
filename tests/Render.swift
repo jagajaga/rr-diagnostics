@@ -1572,7 +1572,7 @@ import SwiftUI
       let review = s.adapterReview(a, route: route)
       precondition(review.serial == serial && review.warning.contains(serial ? "USB serial" : "Direct USB"))
       for term in ["18DB33F1", "18DAF1xx", "29-bit", "500 kbit/s", "pins 6 and 14", "Isolated",
-        "MAP (4F)", "MAF (50)", "Recheck scales and masks", "22 single-frame requests"] {
+        "MAP (4F)", "MAF (50)", "Recheck scales and masks", "23 single-frame requests"] {
         precondition(review.warning.contains(term))
       }
       precondition(!review.warning.contains("7DF") && !review.warning.contains("pins 3 and 11"))

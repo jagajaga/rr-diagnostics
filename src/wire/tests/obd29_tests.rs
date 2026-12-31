@@ -154,6 +154,16 @@ impl Peer {
                 }
                 return frames;
             }
+            "baro" => {
+                match pid {
+                    0 => append(0x10, &[6, 0x41, 0, 0, 0x20, 0, 1]),
+                    0x20 => append(0x10, &[6, 0x41, 0x20, 0, 0, 0x20, 0]),
+                    11 => append(0x10, &[3, 0x41, 11, 101]),
+                    0x33 => append(0x10, &[3, 0x41, 0x33, 99]),
+                    _ => panic!("unadvertised PID"),
+                }
+                return frames;
+            }
             "higher range" if pid == 0x20 => {
                 // Advertise a PID outside the read list and no range 40.
                 append(0x10, &[6, 0x41, 0x20, 0x40, 0, 0, 0]);
@@ -171,6 +181,8 @@ impl Peer {
                 let all = matches!(case, "ranges maximum" | "ranges scaled maximum");
                 let data: &[u8] = match pid {
                     0 => &[6, 0x41, 0, 0x18, 0x3b, 0, 0x11],
+                    0x20 if case == "ranges scaled maximum" => &[6, 0x41, pid, 0xa0, 0, 0x20, 1],
+                    0x33 if case == "ranges scaled maximum" => &[3, 0x41, pid, 98],
                     0x20 => &[6, 0x41, pid, 0xa0, 0, 0, 1],
                     0x40 if case == "ranges scaled maximum" => &[6, 0x41, pid, 0x40, 3, 0, 0x80],
                     0x40 => &[6, 0x41, pid, 0x40, 0, 0, 0x80],
@@ -1403,14 +1415,21 @@ fn scale29_maximum_snapshot_response_count() {
     let (note, log, sent) = run("ranges scaled maximum");
     assert_eq!(
         sent,
-        [&SCALE_PLAN[..5], &RANGE_PLAN[3..15], &SCALE_PLAN[7..]].concat(),
+        [
+            &SCALE_PLAN[..5],
+            &RANGE_PLAN[3..13],
+            &[0x33],
+            &RANGE_PLAN[13..15],
+            &SCALE_PLAN[7..]
+        ]
+        .concat(),
         "{note}"
     );
     let tagged = annotated(note, log);
-    assert_eq!(tagged.lines().count(), 177);
+    assert_eq!(tagged.lines().count(), 185);
     assert!(emissions_log(tagged.clone()));
     let a = crate::analyze(tagged.clone());
-    assert_eq!((a.packets.len(), a.samples.len()), (176, 88));
+    assert_eq!((a.packets.len(), a.samples.len()), (184, 96));
     assert!(!emissions_log(format!(
         "{tagged}{}\n",
         tagged.lines().last().unwrap()
@@ -1643,4 +1662,17 @@ fn readiness29_confirmation_stop_and_cleanup() {
         assert!(peer.fake.ops.ends_with(&[14, 7, 5]));
         assert!(!crate::readiness29_log(readiness_tag(note, log)));
     }
+}
+
+#[test]
+fn baro_advertised() {
+    let (note, log, sent) = run("baro");
+    assert_eq!(sent, [0, 0x20, 11, 0x33, 0x20, 0], "{note}");
+    assert!(!note.contains("ncomplete"), "{note}");
+    let a = crate::analyze(log);
+    assert!(
+        a.samples
+            .iter()
+            .any(|r| r.signal == "Barometric pressure kPa" && r.value == 99.)
+    );
 }
