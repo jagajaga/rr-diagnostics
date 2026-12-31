@@ -325,8 +325,19 @@ impl<T: Pipe> Link<'_, T> {
         self.add_filter(bus.channel(), &bus.filter(Some(target)))?;
         self.inbox.rx = Some(target.1);
         control.check()?;
+        // The reference PCM declared the seven trailing zeros as part of
+        // F190. Keep the four frames and validate the profile before polling.
+        let vin_read = if year == 2008
+            && engine == "3.6 TDV8"
+            && module == "PCM"
+            && source == "hs0 18DAF110"
+        {
+            Read::SurveyVin2008
+        } else {
+            Read::Vin
+        };
         let data = self
-            .read_module(bus, target, Read::Vin)?
+            .read_module(bus, target, vin_read)?
             .ok_or("Missing module VIN. Measurement withheld.")?;
         let vin = std::str::from_utf8(&data[3..]).map_err(|_| "Invalid VIN bytes")?;
         if !vin

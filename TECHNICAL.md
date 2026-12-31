@@ -367,6 +367,8 @@ For the 2008 3.6 TDV8, the [offline decoder](src/wire/measurement/freeze.rs) can
 
 ### Manufacturer monitor
 
+For a 2008 3.6 TDV8 on the PCM route hs0 18DAF110 the measurement reader accepts the observed 27-byte F190 form as well as the normal 20-byte form. Only the complete reassembled response with a valid 17-character VIN and seven zero bytes can use the padded path. The profile checks still run before polling. The MY07 V8DIESEL entries 0504 and 0505 describe the two bank airflow measurements in kg/h. A software peer with the private SDD 169 index verified alternating reads, both VIN formats and conversion. The physical PCM has supplied a padded VIN. It has not yet supplied those two airflow readings in this project. They do not measure boost pressure.
+
 This is an isolated bench experiment. The design combines [UDS ReadDataByIdentifier](https://uds.readthedocs.io/en/stable/pages/knowledge_base/service.html), [published live read research](https://github.com/Oleg-mk/jlr-scanner/blob/9b99dc348205b899a6d03372714c91000691da0b/docs/adr/ADR-0022-live-reading-the-same-reads-repeated-at-a-stated-cadence.md), the [compiled survey routes](#two-bus-survey) and [verified SDD 169 snapshot layouts](#recorded-measurements). These sources do not demonstrate that a particular ECU will respond to a live read. The driver never sweeps identifiers.
 
 * A verified private library must name the L322 year group and the exact module. Engine family and displacement filters apply wherever present. A single compiled route must exist. Generic and module-only definitions are ineligible.

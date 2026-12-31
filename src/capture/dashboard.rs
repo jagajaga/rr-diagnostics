@@ -182,7 +182,8 @@ impl Recording {
                 }
             }
         }
-        out.push(format!("{compared} continuous IDs · {matches} bits changed within 1 s of every mark and never elsewhere."));
+        let unit = if matches == 1 { "bit" } else { "bits" };
+        out.push(format!("{compared} continuous IDs · {matches} {unit} changed within 1 s of every mark and never elsewhere."));
         if matches > 0 {
             out.push("First eight matches at most. Bytes and bits start at zero, least significant bit first. Timing alone cannot identify a display signal.".into());
         }

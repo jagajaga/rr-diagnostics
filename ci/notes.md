@@ -2,6 +2,8 @@ Apple Silicon · macOS 14 or newer. Expand the ZIP and move RRDiagnostics.app in
 
 [Setup and MCP connections](https://github.com/jagajaga/rr-diagnostics/blob/main/MCP.md) · [Vehicle coverage](https://github.com/jagajaga/rr-diagnostics/blob/main/COVERAGE.md)
 
+**TDV8 telemetry** · The engine measurement reader handles the padded VIN response observed on the 2008 diesel. Both bank airflow fields passed tests with the SDD 169 catalogue and a simulated controller. Their availability on the vehicle is unverified.
+
 **New in Session** · Choose Record dashboard on the 2008 3.6 TDV8 profile while parked. Mark at least three trip-page changes, then let the three-minute recording finish. Review repeated signal changes in the app, report or an approved MCP session. The recorder requests listen mode. This longer workflow still needs a vehicle trial. It cannot set the clock or write text.
 
 **Open Systems, connect USB, then connect the parked car.** The 2008 3.6 TDV8 profile now starts its read-only scan automatically after power and VIN checks. Use ignition II with the engine off. Close other diagnostic tools. macOS may ask to allow the accessory. No AI setup or USB discovery request is required.

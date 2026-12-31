@@ -38,7 +38,7 @@ impl Pipe for Peer {
                 assert!(self.fake.reads.is_empty());
                 assert_eq!(b[32..], hex("0322f19000000000"));
                 self.fake.send(b)?;
-                if fault == "wrong engine" {
+                if matches!(fault, "wrong engine" | "pcm padded wrong engine") {
                     // Same car family and year, engine 5 = 4.4 V8 AJ.
                     self.fake.vin[7] = b'5';
                 }
@@ -184,6 +184,42 @@ fn selected_did_only_on_both_pcm_address_formats() {
             assert!(packet.bytes.starts_with(&[0x62, 5, 4]));
             assert_eq!(packet.time, 10.25 + 0.25 * i as f64);
         }
+    }
+}
+
+#[test]
+fn pcm_padded_vin_before_airflow_measurements() {
+    for fault in [
+        "pcm padded",
+        "pcm padded bad tail",
+        "pcm padded wrong engine",
+    ] {
+        let (note, log, peer) = run_group(
+            crate::Sdd::test_group_library(),
+            2008,
+            "3.6 TDV8",
+            &[0, 2],
+            &[0x0504, 0x0505],
+            fault,
+        );
+        if fault == "pcm padded" {
+            assert!(!note.contains("Incomplete"), "{note}");
+            assert_eq!(peer.polls, 30);
+            assert!(log.contains("18DAF110#2300000000000000"));
+            let a = crate::analyze(log);
+            assert_eq!((a.padded_vins, a.vins.len(), a.packets.len()), (1, 1, 31));
+            assert_eq!(peer.control.drain().len(), 30);
+        } else {
+            assert!(note.contains("Incomplete"), "{note}");
+            assert_eq!(peer.polls, 0);
+            assert!(peer.control.drain().is_empty());
+        }
+    }
+    for (year, engine, key) in [(2009, "3.6 TDV8", 0), (2010, "5.0 V8 SC", 1)] {
+        let (note, _, peer) = run(year, engine, key, "pcm padded");
+        assert!(note.contains("Incomplete"), "{note}");
+        assert_eq!(peer.polls, 0);
+        assert_eq!(peer.fake.reads.len(), 1);
     }
 }
 
@@ -372,16 +408,25 @@ fn interleave_factory_tdv8_airflow_banks() {
             .unwrap()
             .key
     });
-    let (note, _, peer) = run_group(db, 2008, "3.6 TDV8", &keys, &[0x0504, 0x0505], "");
-    assert!(!note.contains("Incomplete"), "{note}");
-    let samples = peer.control.drain();
-    assert_eq!(samples.len(), 30);
-    for (i, s) in samples.iter().enumerate() {
-        let id = ["0504", "0505"][i % 2];
-        assert!(s.signal.starts_with(&format!("PCM {id} ")));
-        assert!(s.signal.ends_with("kg/h"));
-        assert!((s.value - (310 + 10 * i) as f64 * 0.36).abs() < 1e-8);
-        assert_eq!(s.time, 10.25 + 0.25 * i as f64);
+    for fault in ["", "pcm padded"] {
+        let (note, _, peer) = run_group(
+            db.clone(),
+            2008,
+            "3.6 TDV8",
+            &keys,
+            &[0x0504, 0x0505],
+            fault,
+        );
+        assert!(!note.contains("Incomplete"), "{note}");
+        let samples = peer.control.drain();
+        assert_eq!(samples.len(), 30);
+        for (i, s) in samples.iter().enumerate() {
+            let id = ["0504", "0505"][i % 2];
+            assert!(s.signal.starts_with(&format!("PCM {id} ")));
+            assert!(s.signal.ends_with("kg/h"));
+            assert!((s.value - (310 + 10 * i) as f64 * 0.36).abs() < 1e-8);
+            assert_eq!(s.time, 10.25 + 0.25 * i as f64);
+        }
     }
 }
 

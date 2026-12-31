@@ -1315,7 +1315,12 @@ mod tests {
                     {
                         self.vin[16] = b'7'
                     }
-                    let mut frame = vec![0x10, 20, 0x62, 0xf1, 0x90];
+                    let length = if self.fault.starts_with("pcm padded") {
+                        27
+                    } else {
+                        20
+                    };
+                    let mut frame = vec![0x10, length, 0x62, 0xf1, 0x90];
                     frame.extend(&self.vin[..3]);
                     respond(r, &frame);
                     self.stage = 1;
@@ -1327,6 +1332,10 @@ mod tests {
                     part[0] = 0x22;
                     part[1..].copy_from_slice(&self.vin[10..17]);
                     respond(r, &part);
+                    if self.fault.starts_with("pcm padded") {
+                        let tail = u8::from(self.fault == "pcm padded bad tail");
+                        respond(r, &[0x23, 0, 0, 0, 0, 0, 0, tail]);
+                    }
                     self.stage = 2;
                     if let Some(control) = &self.stop_after_vin {
                         control.stop();
