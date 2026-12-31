@@ -1034,3 +1034,50 @@ fn automatic_foreground_cycle() {
         }
     }
 }
+#[test]
+fn three_faults_match_cluster_then_exact_routes() {
+    for year in [2008, 2010] {
+        let mut p = Peer::new(2008);
+        p.windows.clear();
+        for addr in [0x60u32, 0x10, 0x18, 0x20] {
+            let mut w = Window {
+                bus: CAN,
+                tx: 0x18da00f1 | (addr << 8),
+                rx: 0x18daf100 | addr,
+                ..Default::default()
+            };
+            if addr == 0x60 {
+                let mut vin = identity(year);
+                if year == 2008 {
+                    vin.extend([0; 7]);
+                }
+                w.read(VIN, &vin, false);
+            } else {
+                w.read(
+                    FAULTS,
+                    match addr {
+                        0x10 => ONE,
+                        0x18 => EMPTY,
+                        _ => &[0x7f, 0x19, 0x31],
+                    },
+                    false,
+                );
+            }
+            p.windows.push_back(w);
+            if year != 2008 {
+                break;
+            }
+        }
+        let c = p.control.clone();
+        let r = protocol::three_systems(&mut p, &c, || Ok(()), true);
+        assert!(p.windows.is_empty() && !p.active, "{}", r.note);
+        if year == 2008 {
+            for s in ["1 records", "0 records", "Refused (31)"] {
+                assert!(r.note.contains(s), "{}", r.note);
+            }
+            assert_eq!(crate::analyze(r.log).faults.len(), 1);
+        } else {
+            assert!(r.note.contains("does not match"));
+        }
+    }
+}

@@ -322,7 +322,14 @@ pub fn strategy_capture(
     serial_comparison(confirmed, control, Comparison::Strategy)
 }
 
+pub fn three_faults(
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    serial_comparison(confirmed, control, Comparison::Three)
+}
 enum Comparison {
+    Three,
     Obd,
     Strategy,
     Activity,
@@ -356,6 +363,9 @@ fn serial_comparison(
         let stable = || board::recheck(&target, &device);
         Ok(match action {
             Comparison::Strategy => crate::wire::protocol::strategy(&mut pipe, &control, stable),
+            Comparison::Three => {
+                crate::wire::protocol::three_systems(&mut pipe, &control, stable, true)
+            }
             Comparison::Obd => crate::wire::protocol::run(&mut pipe, &control, stable),
             Comparison::Activity => {
                 crate::wire::listen::activity(&mut pipe, &control, || stable().is_ok())

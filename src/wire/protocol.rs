@@ -336,9 +336,24 @@ pub(crate) fn strategy(
     control: &SurveyControl,
     stable: impl Fn() -> Result<(), String>,
 ) -> crate::VehicleCapture {
+    three_systems(io, control, stable, false)
+}
+
+pub(crate) fn three_systems(
+    io: &mut impl Pipe,
+    control: &SurveyControl,
+    stable: impl Fn() -> Result<(), String>,
+    faults: bool,
+) -> crate::VehicleCapture {
     use jlr::{Read, Target};
     let mut link = link(io);
-    writeln!(link.log, "{SOFTWARE_HEADER}").unwrap();
+    let header = if faults {
+        "# rr-hs-three-v1"
+    } else {
+        SOFTWARE_HEADER
+    };
+    writeln!(link.log, "{header}").unwrap();
+    link.automatic = faults;
     let result = (|| -> Result<(), String> {
         control.check()?;
         stable()?;
@@ -359,7 +374,11 @@ pub(crate) fn strategy(
             link.power()?;
             let target = Target::fixed(addr);
             let did = if i == 0 { 0xf190 } else { 0xf188 };
-            let label = format!("{name} · HS {:X} · 22 {did:04X}", target.0);
+            let label = if faults && i > 0 {
+                format!("{name} · HS {:X} · 19 02 AF", target.0)
+            } else {
+                format!("{name} · HS {:X} · 22 {did:04X}", target.0)
+            };
             control
                 .step
                 .store(i as u32 + 1, std::sync::atomic::Ordering::Release);
@@ -376,6 +395,8 @@ pub(crate) fn strategy(
                 target,
                 if i == 0 {
                     Read::Vin
+                } else if faults {
+                    Read::Faults
                 } else {
                     Read::Measurement(0xf188, 24)
                 },
@@ -384,7 +405,11 @@ pub(crate) fn strategy(
             link.remove_filter(CAN)?;
             control.check()?;
             let outcome = if i == 0 {
-                let v = reply.ok_or("No cluster VIN. Skipped software queries.")?;
+                let v = reply.ok_or(if faults {
+                    "No cluster VIN. Skipped fault queries."
+                } else {
+                    "No cluster VIN. Skipped software queries."
+                })?;
                 let vin = std::str::from_utf8(&v[3..]).map_err(|_| "Invalid cluster VIN")?;
                 if !vin
                     .bytes()
@@ -396,7 +421,11 @@ pub(crate) fn strategy(
                 }
                 "Profile matched".to_owned()
             } else if let Some(data) = reply {
-                format!("F188 returned · {}", crate::gateway::hex(&data[3..]))
+                if faults {
+                    format!("{} records", (data.len() - 3) / 4)
+                } else {
+                    format!("F188 returned · {}", crate::gateway::hex(&data[3..]))
+                }
             } else if let Some(code) = link.inbox.last_negative {
                 format!("Refused ({code:02X})")
             } else {
@@ -410,6 +439,7 @@ pub(crate) fn strategy(
     })();
     let errors = link.close();
     let mut note = match result.and_then(|_| control.check()) {
+        Ok(()) if faults => "Three-system fault read finished.".to_owned(),
         Ok(()) => "Software ID check finished. Missing replies leave status unknown.".to_owned(),
         Err(e) => format!("Incomplete session · {e}"),
     };
