@@ -26,9 +26,10 @@ enum MonitorMode: String, CaseIterable {
 }
 
 enum AdapterAction: String, CaseIterable {
-  case bench, board, startup, pin8, hsWatch, protocolCheck, hsIds, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
+  case bench, board, startup, pin8, hsWatch, dashboard, protocolCheck, hsIds, listen, timeline, identify, vin29, uds, survey, address, inspection, media, obd, obd29, readiness29, fault29, cal29, freeze29, scan, freeze, calibration, monitor, telemetry29, parking, heater, body
   var label: String {
     switch self {
+    case .dashboard: return "Record dashboard"
     case .hsWatch: return "Watch HS traffic"
     case .protocolCheck: return "Check OBD protocol"
     case .hsIds: return "Read HS software IDs"
@@ -78,9 +79,9 @@ enum AdapterAction: String, CaseIterable {
   var identifiesVehicle: Bool { self == .identify || self == .vin29 }
   var usesExtendedObd: Bool { self == .vin29 || self == .telemetry29 || self == .obd29 || self == .readiness29 || self == .fault29 || self == .cal29 || self == .freeze29 }
   var readsObd: Bool { self == .freeze || self == .calibration || (usesExtendedObd && !recordsObd) }
-  var serialDiagnostic: Bool { self == .protocolCheck || self == .hsIds || self == .hsWatch }
+  var serialDiagnostic: Bool { self == .protocolCheck || self == .hsIds || self == .hsWatch || self == .dashboard }
   func supports(_ profile: Profile) -> Bool {
-    self != .hsIds || (profile.year == 2008 && profile.engine == "3.6 TDV8")
+    (self != .hsIds && self != .dashboard) || (profile.year == 2008 && profile.engine == "3.6 TDV8")
   }
   var usesSurveyControl: Bool { serialDiagnostic || self == .identify || readsObd || scansModules }
   var selectable: Bool { self == .listen || self == .uds }
@@ -104,6 +105,8 @@ enum AdapterAction: String, CaseIterable {
   }
   var detail: String {
     switch self {
+    case .dashboard:
+      return "Listen to 29-bit MS-CAN for up to three minutes or 50,000 frames. Mark each time the display changes. No diagnostic requests."
     case .hsWatch:
       return "Listen on HS for 24 seconds. Compare 11-bit traffic before and after a 20-second 29-bit recording. Each row compares two seconds with the first window of that format. No diagnostic requests."
     case .protocolCheck:
@@ -198,6 +201,10 @@ enum AdapterAction: String, CaseIterable {
     return detail
   }
   func warning(_ route: CanRoute, serial: Bool = false, year: UInt16 = 0) -> String {
+    if self == .dashboard {
+      return "USB serial · MS-CAN at 125 kbit/s on pins 3/11. " + detail
+        + "\n\nPark safely and close other tools. This can start the adapter firmware. Listen-only mode is requested. Electrical silence is unverified. The new recording replaces the open view and may include private data."
+    }
     if self == .hsWatch {
       return "USB serial · " + detail
         + "\n\nHS-CAN at 500 kbit/s on pins 6/14. Park safely. Close other tools. This may start the installed adapter firmware and replace the open session. Listen-only mode is requested. Electrical silence is unverified. Logs may contain private data. Traffic cannot establish ignition or module health."
@@ -674,6 +681,18 @@ enum RequestAccess: String, CaseIterable {
   var surveyAction = AdapterAction.survey
   @Published var activeSurvey: SurveyControl?
   @Published var surveyStep = 0
+  @Published var displayMarks: UInt32 = 0
+  var lastMarkStep: Int?
+  var canMarkDisplay: Bool {
+    recordingDashboard && !stopping && (4...87).contains(surveyStep) && displayMarks < 32
+      && surveyStep - (lastMarkStep ?? 0) >= 4
+  }
+  var recordingDashboard: Bool { activeSurvey != nil && surveyAction == .dashboard }
+  func markDisplay() {
+    guard canMarkDisplay, let activeSurvey else { return }
+    let count = activeSurvey.markDisplay()
+    if count > 0 { displayMarks = count; lastMarkStep = surveyStep }
+  }
   @Published var surveyActivity: [String] = []
   @Published var stopping = false
   func stopSurvey() {
@@ -791,6 +810,7 @@ enum RequestAccess: String, CaseIterable {
   @Published private(set) var sharedBoardSummary: String?
   @Published private(set) var boardReview = BoardReviewState.idle
   private var originalLog: String?
+  var hasDashboardLog: Bool { raw && originalLog?.hasPrefix("# rr-dashboard-v1") == true }
   var archiveLog: String? { example ? nil : originalLog }
   var mode01Read: AdapterAction? {
     guard !raw, let operation = capture?.scanOutcome?.operation,
@@ -1344,6 +1364,9 @@ enum RequestAccess: String, CaseIterable {
     runMedia: @escaping SurveyRunner = { year, engine, serial, control in
       mediaCapture(year: year, engine: engine, serial: serial, confirmed: true, control: control)
     },
+    runDashboard: @escaping @Sendable (SurveyControl) -> VehicleCapture = {
+      dashboardCapture(confirmed: true, control: $0)
+    },
     runWatch: @escaping @Sendable (SurveyControl) -> VehicleCapture = {
       activityCapture(confirmed: true, control: $0)
     },
@@ -1358,6 +1381,10 @@ enum RequestAccess: String, CaseIterable {
     }
   ) {
     guard !busy && !adapterActive && (!action.replacesSession || unsavedLog == nil) else { return }
+    if action == .dashboard && (powerPending || importing || closing || route != .ms29 || measurement != nil) {
+      notice = "Wait for the current operation to finish before recording the dashboard."
+      return
+    }
     if action.serialDiagnostic && (!serial || requestID != nil || !action.supports(profile)) {
       notice = "Review the selected profile and USB serial operation in USB devices."
       return
@@ -1414,6 +1441,11 @@ enum RequestAccess: String, CaseIterable {
     }
     let serialControl = action.usesDS2 ? SurveyControl() : nil
     activeDS2 = serialControl
+    if action == .dashboard {
+      page = .reader
+      displayMarks = 0
+      lastMarkStep = nil
+    }
     if survey != nil { surveyAction = action }
     activeSurvey = survey
     surveyActivity = []
@@ -1459,7 +1491,8 @@ enum RequestAccess: String, CaseIterable {
         }
         if let survey {
           if action.serialDiagnostic {
-            let value = action == .hsWatch ? runWatch(survey)
+            let value = action == .dashboard ? runDashboard(survey)
+              : action == .hsWatch ? runWatch(survey)
               : action == .hsIds ? runStrategy(year, engine, survey) : runProtocol(survey)
             return ((header + [value.note]).joined(separator: "\n"), value.log)
           }
@@ -1482,11 +1515,22 @@ enum RequestAccess: String, CaseIterable {
       }.value
       usb = report
       if !log.isEmpty {
-        let rawLog = action == .listen || action == .protocolCheck || action == .hsWatch
+        let rawLog = action == .listen || action == .protocolCheck || action == .hsWatch || action == .dashboard
         var result = await Task.detached { inspectLog(log: log, raw: rawLog) }.value
         let boundRequest = measurement != nil || action.usesDS2 || obdMonitor || action == .address || action == .calibration || action.usesExtendedObd
         if boundRequest, requestID != nil { refreshRequest() }
         var savedLog = log
+        if action == .dashboard {
+          if result.packets.isEmpty {
+            notice = "No dashboard frames received. The previous session is unchanged. See USB devices for details."
+            return
+          }
+          if stopping && !result.truncated {
+            savedLog += "\n# result Incomplete session · Stopped by operator\n"
+            result = await Task.detached { [savedLog] in inspectLog(log: savedLog, raw: true) }.value
+            usb = "Incomplete session · Stopped by operator\n" + report
+          }
+        }
         if action.usesDS2 && (stopping || Self.warning(in: report) != nil) {
           // A stop can race the final USB cleanup or the detached decoder.
           if stopping && !usb.contains("Incomplete session") {
@@ -1663,6 +1707,9 @@ enum RequestAccess: String, CaseIterable {
           notice = "No VIN data. The previous session and selected profile are unchanged. Check USB devices."
           page = .adapter
         }
+        if action == .dashboard {
+          notice = "No dashboard recording. The previous session is unchanged. See USB devices for details."
+        }
         if recording != nil { page = .adapter }
         usb += "\nNo data captured. The open session is unchanged."
       }
@@ -1741,6 +1788,7 @@ enum RequestAccess: String, CaseIterable {
         let str = try Self.captureText(url)
         // The discovery filter also admits normal broadcast traffic.
         let rawMode = rawMode || str.hasPrefix("# rr-obd-probe-v1\n") || str.hasPrefix("# rr-hs-watch-v1\n")
+          || str.hasPrefix("# rr-dashboard-v1\n")
         let db = sdd
         let result = await Task.detached {
           if !rawMode, str.hasPrefix("# rr-scan-v1 "), let db {

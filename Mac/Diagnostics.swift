@@ -549,6 +549,10 @@ extension Analysis {
 
   var calendarLines: [String] {
     var lines = events.filter { $0.hasPrefix("Calendar candidate") }
+    if let dashboardEvidence {
+      lines += ["Dashboard · \(dashboardEvidence.frames) frames · \(dashboardEvidence.markers) marks"]
+      lines += dashboardEvidence.lines
+    }
     if !clockInputs.isEmpty {
       lines += ["I-bus time inputs · \(clockInputs.count) of \(clockInputCount) candidates", ClockInput.caution]
       for input in clockInputs { lines += [input.timing + " · Entry " + input.entry, input.displays] }

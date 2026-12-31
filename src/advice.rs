@@ -339,6 +339,9 @@ pub fn summary(a: &Analysis) -> serde_json::Value {
             "limits": "Raw CAN hypotheses only. Prefer event proximity, then non-read services, then closest time. Times in seconds. marker_delta is request start minus marker time. calendar_delta is calendar step minus final reply time. Readback compares recorded bytes only. No proof of device identity, effect, persistence or clock control. Never replay."
         });
     }
+    if let Some(evidence) = &a.dashboard_evidence {
+        report["dashboard_evidence"] = json!(evidence);
+    }
     if a.clock_input_count > 0 {
         report["ibus_clock_inputs"] = json!({
             "count": a.clock_input_count,

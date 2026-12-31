@@ -467,6 +467,18 @@ On the 2008 3.6 TDV8 the automatic survey checks the compiled routes after broad
 
 The engineering reader in src/bin/rr-collect.rs is separate from the app. Its inventory mode rechecks the VIN on a selected route, asks for the snapshot index, reads valid listed entries and checks the index again. A refusal or an empty list supplies no snapshot. Captures contain personal vehicle data. Keep them private.
 
+### Dashboard recording
+
+On the 2008 3.6 TDV8 profile, **Session → Record dashboard** opens the reference USB serial adapter on MS-CAN at 125 kbit/s on pins 3/11. Only 29-bit traffic is selected. Use it when parked with no other tester connected. The adapter may start its installed firmware. The recorder requests listen mode and limits host commands to adapter setup, status, filtering and cleanup. It makes no ECU requests. The physical adapter's electrical silence has not been measured. The long session has been tested with software peers. Short physical recordings confirmed that this bus carried traffic on one vehicle.
+
+The recorder targets 90 consecutive two-second windows on a common deadline. It stops on cancellation, connection errors or the 50,000-frame bound. At 245 frames/s the expected total is about 44,100 frames. An early stop with traffic leaves a partial file for inspection. Keep recordings private. The app can store them in its local Recordings folder with the journal.
+
+Use one repeatable, visible change. For instance, cycle the trip page at uneven intervals after the initial quiet period. Press **Mark display change** when the change appears. The button waits four window steps between marks. The first and last three windows are reserved. Keep a video or separate notes for the actual text and the clock hands. A mark goes into the file before the next frame processed by the host. Reaction time and USB buffering affect its placement. No mark is sent over CAN.
+
+The # rr-dashboard-v1 recording stores the window totals, ordered marks and completion result as comments. Reopen CAN.log in Session. The reader checks window order, counts, distinct IDs, reported differences, exclusions, timestamps and completion. It requires three or more marks separated by at least six seconds and at least three seconds from either end. It examines sources with consistent payload length and no gaps over 350 ms. Up to eight bits are listed if each changed within one second of every mark and never elsewhere. Byte and bit numbering starts at zero with the least significant bit first. Intermittent signals, local buttons and other buses can escape this comparison. Repeat with a control run to test coincidences.
+
+For ordinary raw candump recordings the reader also checks a relative counter hypothesis on HS 17F5FFF0 and MS 17DC2080. Bytes 1–4 are interpreted as a big-endian counter at about ten ticks per second. A consistent rate is useful for alignment. It cannot identify the dashboard clock, the sender or a setting method. Replaying a recording never starts a hardware session.
+
 ### Investigating a silent controller
 
 **Watch HS traffic** runs locally over USB serial with revision 0110 and the board versions below. It checks power and requests listen mode on HS 500 kbit/s, pins 6/14, with a pass-all filter for each format. It records 2 seconds of standard frames, 20 seconds of extended frames and another 2 seconds of standard frames. The channels open in sequence. Gaps during changes, buffering and loss are possible. The [command guard](src/wire/listen.rs) excludes diagnostic transmissions. Electrical silence requires independent measurement.

@@ -7,6 +7,10 @@ import SwiftUI
     let allChecks = CommandLine.arguments.count == 1 || CommandLine.arguments.contains("--checks")
     if CommandLine.arguments.contains("--width-960") { return try render([960]) }
     if CommandLine.arguments.contains("--width-1380") { return try render([1380]) }
+    if allChecks || CommandLine.arguments.contains("--dashboard") {
+      try testDashboard()
+      if CommandLine.arguments.contains("--dashboard") { return }
+    }
     if allChecks || CommandLine.arguments.contains("--auto") {
       try testAutomatic()
       if CommandLine.arguments.contains("--auto") { return }

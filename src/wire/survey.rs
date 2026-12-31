@@ -14,6 +14,8 @@ pub struct SurveyControl {
     stopped: AtomicBool,
     activity: std::sync::Mutex<Vec<String>>,
     pub(super) step: AtomicU32,
+    // Zero closes the marker gate. Otherwise this is the next marker number.
+    display_next: AtomicU32,
 }
 #[uniffi::export]
 impl SurveyControl {
@@ -23,6 +25,20 @@ impl SurveyControl {
     }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release)
+    }
+    /// Mark an observed display change locally. Returns 1..32 during a dashboard
+    /// recording or zero if closed, stopped or full. A mark precedes the next
+    /// frame processed by the host. USB buffering and human reaction time apply.
+    /// A mark at the end may have no following frame.
+    pub fn mark_display(&self) -> u32 {
+        if self.stopped.load(Ordering::Acquire) {
+            return 0;
+        }
+        self.display_next
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (1..=32).contains(&n).then(|| n + 1)
+            })
+            .unwrap_or(0)
     }
     /// Current route and completed outcomes, never raw packets or VIN bytes.
     pub fn recent_routes(&self) -> Vec<String> {
@@ -40,6 +56,20 @@ impl SurveyControl {
     }
 }
 impl SurveyControl {
+    pub(super) fn begin_display(&self) {
+        self.display_next.store(1, Ordering::Release);
+    }
+    pub(super) fn flush_display(&self, log: &mut String, next: &mut u32, close: bool) {
+        let until = if close {
+            self.display_next.swap(0, Ordering::AcqRel)
+        } else {
+            self.display_next.load(Ordering::Acquire)
+        };
+        while *next < until {
+            writeln!(log, "# display-mark {next}").unwrap();
+            *next += 1;
+        }
+    }
     pub(super) fn activity(&self, line: String) {
         self.activity.lock().unwrap().push(line);
     }

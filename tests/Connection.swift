@@ -2457,3 +2457,69 @@ private final class LoginPeer {
   CarQuit.session = nil
   print("Automatic · USB, supply, background, scan, reconnect, stop, private files, quit and disk failure passed")
 }
+
+@MainActor func testDashboard() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let s = Session(loadLibrary: false)
+  s.setupPersonalMode(folder: root)
+  let approval = s.adapterReview(.dashboard, route: .ms29)
+  precondition(approval.serial && approval.warning.contains("No diagnostic requests"))
+  for (route, serial) in [(CanRoute.hs29, true), (.ms29, false)] {
+    s.runAdapter(.dashboard, route: route, serial: serial, runDashboard: { _ in fatalError() })
+    precondition(!s.busy && !s.notice.isEmpty)
+    s.notice = ""
+  }
+  var lines = ["# rr-dashboard-v1"]
+  var marked = 0
+  for i in 1...90 {
+    lines.append("# window \(i)/90 · 29-bit")
+    for j in (i - 1) * 490 ..< i * 490 {
+      if [3675, 10413, 30135].contains(j) {
+        marked += 1
+        lines.append("# display-mark \(marked)")
+      }
+      let id = String(1234567 + j % 19)
+      let signal = j % 19 == 0 ? marked % 2 : j % 2
+      lines.append("(\(Double(j) / 245.0)) ms0 0\(id)#FA0\(signal)000000000000")
+    }
+    let diff = i == 1 ? "First window for this format" : "added 0 [] · absent 0 []"
+    lines.append("# observed \(i)/90 · 29-bit · 490 frames · 19 IDs · 0 excluded · " + diff)
+  }
+  lines.append("# result Dashboard recording complete · 90 windows · MS-CAN")
+  let log = lines.joined(separator: "\n") + "\n"
+  func settle() {
+    let end = Date().addingTimeInterval(12)
+    while s.busy && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    precondition(!s.busy && !s.adapterActive)
+  }
+  func start() {
+    s.runAdapter(.dashboard, route: .ms29, serial: true, describeAdapter: { "Test peer" },
+      runDashboard: { _ in VehicleCapture(note: "Test", log: log) })
+    precondition(s.recordingDashboard && s.page == .reader && !s.canMarkDisplay)
+  }
+  start()
+  s.surveyStep = 12
+  precondition(s.canMarkDisplay)
+  s.lastMarkStep = 9
+  precondition(!s.canMarkDisplay)
+  s.surveyStep = 13
+  precondition(s.canMarkDisplay)
+  s.surveyStep = 88
+  precondition(!s.canMarkDisplay)
+  settle()
+  precondition(s.savedAutomatically && s.raw && s.hasDashboardLog && s.unsavedLog == nil)
+  precondition(s.capture?.dashboardEvidence?.markers == 3 && s.capture?.faults.isEmpty == true)
+  precondition(s.diagnosticReport.contains("byte 1 bit 0"))
+  let saved = s.captureURL!
+  s.discardCapture()
+  s.read(saved)
+  settle()
+  precondition(s.raw && s.capture?.dashboardEvidence?.markers == 3)
+  start()
+  s.stopSurvey()
+  settle()
+  precondition(s.savedAutomatically && s.capture?.truncated == true && s.capture?.dashboardEvidence == nil)
+  precondition(s.capture?.packets.count == 44100)
+  print("Dashboard · local recording, timing, autosave, reload and cancellation verified")
+}

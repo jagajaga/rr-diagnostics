@@ -143,9 +143,10 @@ mod tests {
     }
 }
 
+pub(crate) const DASHBOARD_HEADER: &str = "# rr-dashboard-v1";
 pub(crate) const HEADER: &str = "# rr-hs-watch-v1";
 
-fn changes(
+pub(crate) fn changes(
     ids: &std::collections::BTreeSet<u32>,
     baseline: &std::collections::BTreeSet<u32>,
 ) -> String {
@@ -176,7 +177,32 @@ pub(crate) fn activity(
     control: &SurveyControl,
     stable: impl Fn() -> bool,
 ) -> crate::VehicleCapture {
+    watch_windows(io, control, stable, false, Duration::from_secs(2))
+}
+
+pub(crate) fn dashboard(
+    io: &mut impl Pipe,
+    control: &SurveyControl,
+    stable: impl Fn() -> bool,
+) -> crate::VehicleCapture {
+    watch_windows(io, control, stable, true, Duration::from_secs(2))
+}
+
+pub(super) fn watch_windows(
+    io: &mut impl Pipe,
+    control: &SurveyControl,
+    stable: impl Fn() -> bool,
+    dashboard: bool,
+    interval: Duration,
+) -> crate::VehicleCapture {
     use std::collections::BTreeSet;
+    let (header, plan): (&str, &[(Bus, u32)]) = if dashboard {
+        (DASHBOARD_HEADER, &[(Bus::Ms29, 90)])
+    } else {
+        (HEADER, &[(Bus::Hs11, 1), (Bus::Hs29, 10), (Bus::Hs11, 1)])
+    };
+    let total: u32 = plan.iter().map(|(_, n)| n).sum();
+    let mut next_mark = 1;
     let mut pipe = Listen {
         io,
         stable: || control.check().is_ok() && stable(),
@@ -184,7 +210,7 @@ pub(crate) fn activity(
         standard: false,
     };
     let mut link = link(&mut pipe);
-    writeln!(link.log, "{HEADER}").unwrap();
+    writeln!(link.log, "{header}").unwrap();
     let mut step = 0;
     let result = (|| -> Result<(), String> {
         control.check()?;
@@ -192,7 +218,7 @@ pub(crate) fn activity(
         control.check()?;
         link.ensure_running(&Mode::StartupOnly, board, tick)?;
         let mut first: [Option<BTreeSet<u32>>; 2] = [None, None];
-        for (bus, n) in [(Bus::Hs11, 1), (Bus::Hs29, 10), (Bus::Hs11, 1)] {
+        for &(bus, n) in plan {
             control.check()?;
             link.pipe.standard = !bus.extended();
             link.pipe.opening = false;
@@ -204,8 +230,12 @@ pub(crate) fn activity(
             }
             let capture = (|| -> Result<(), String> {
                 link.start_raw(bus, true)?;
-                link.add_filter(CAN, &bus.filter(None))?;
-                for _ in 0..n {
+                link.add_filter(bus.channel(), &bus.filter(None))?;
+                if dashboard {
+                    control.begin_display();
+                }
+                let start = Instant::now();
+                for i in 1..=n {
                     control.check()?;
                     if !(link.pipe.stable)() {
                         return Err("USB connection changed".into());
@@ -216,14 +246,26 @@ pub(crate) fn activity(
                         .store(step, std::sync::atomic::Ordering::Release);
                     let initial = link.count;
                     let rejected = link.rejected_can;
-                    let prefix = format!("{step}/12 · {bits}-bit");
+                    let prefix = format!("{step}/{total} · {bits}-bit");
                     writeln!(link.log, "# window {prefix}").unwrap();
-                    let end = Instant::now() + Duration::from_secs(2);
+                    // Dashboard windows share one deadline to avoid accumulating
+                    // the USB identity check and log formatting times over 90 passes.
+                    let end = if dashboard {
+                        start + interval * i
+                    } else {
+                        Instant::now() + interval
+                    };
+                    if dashboard && Instant::now() >= end {
+                        return Err("Missed dashboard recording window".into());
+                    }
                     while Instant::now() < end {
                         control.check()?;
                         if let Some(frame) =
                             link.next(end.min(Instant::now() + Duration::from_millis(100)))?
                         {
+                            if dashboard {
+                                control.flush_display(&mut link.log, &mut next_mark, false);
+                            }
                             link.ingest(&frame)?;
                         }
                     }
@@ -247,6 +289,10 @@ pub(crate) fn activity(
                 }
                 Ok(())
             })();
+            if dashboard {
+                // Close before teardown, even on a USB error or cancellation.
+                control.flush_display(&mut link.log, &mut next_mark, true);
+            }
             if link.pipe.opening {
                 let errors = link.close();
                 if !errors.is_empty() {
@@ -262,6 +308,7 @@ pub(crate) fn activity(
         Ok(())
     })();
     let mut note=match result{
+        Ok(()) if dashboard && link.count > 0 => format!("Dashboard recording complete · {total} windows · MS-CAN"),
         Ok(()) if link.count>0=>"HS traffic recorded. Changes are relative to the first two seconds of each format. Ignition and module status unknown.".to_owned(),
         Ok(())=>"Incomplete session · No frames recorded. Check the adapter and bus.".to_owned(),
         Err(e)=>format!("Incomplete session · {e}"),

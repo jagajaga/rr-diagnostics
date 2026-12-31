@@ -785,6 +785,27 @@ import SwiftUI
       }
       print("Archive · synthetic package check passed")
     }
+    if let view = ProcessInfo.processInfo.environment["RR_VERIFY_DASHBOARD"] {
+      session.page = .reader
+      if view == "progress" {
+        session.surveyAction = .dashboard
+        session.activeSurvey = SurveyControl()
+        session.busy = true
+        session.adapterActive = true
+        session.surveyStep = 45
+        session.displayMarks = 2
+        session.surveyActivity = (42...44).reversed().map {
+          "Sample · \($0)/90 · 29-bit · 487 frames · 19 IDs · 0 excluded"
+        }
+      } else {
+        let log = try Session.captureText(URL(fileURLWithPath: view))
+        let analysis = inspectLog(log: log, raw: true)
+        guard let evidence = analysis.dashboardEvidence, evidence.frames == analysis.packets.count,
+          !analysis.truncated, analysis.faults.isEmpty else { exit(1) }
+        session.adopt(analysis, rawMode: true, url: URL(fileURLWithPath: view), synthetic: true, sourceText: log)
+        guard session.diagnosticReport.contains("Dashboard ·") else { exit(1) }
+      }
+    }
     if let view = ProcessInfo.processInfo.environment["RR_VERIFY_AUTOMATIC"] {
       session.car = CarConnection(enabled: true)
       if view == "power" { session.car.phase = .power }

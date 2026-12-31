@@ -35,6 +35,7 @@ check_package() {
   fi
 }
 RR_DIAGNOSTICS_SCREENSHOTS="$PWD/out" check_package
+RR_VERIFY_DASHBOARD=progress check_package
 RR_IBUS_CLOCK_FIXTURE="$PWD/tests/fixtures/ibus-clock.csv" check_package
 for screen in Systems "Fault codes"; do
   RR_SCREEN="$screen" RR_SURVEY_FIXTURE="$PWD/tests/survey.log" check_package

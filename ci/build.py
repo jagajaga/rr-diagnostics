@@ -15,7 +15,7 @@ SERIAL = [
 ]
 FILTERS = [
     "mongoose::", "wire::tests", "wire::measurement::", "capture::calibration::",
-    "capture::module_read::", "capture::display::tests::", "capture::exchanges::",
+    "capture::module_read::", "capture::dashboard::", "capture::display::tests::", "capture::exchanges::",
     "capture::timeline::", "suspension::", "capture::events::", "capture::readiness::",
     "wire::cal29::", "wire::fault29::", "capture::ds2_result::", "capture::heater_",
     "sdd::", "configuration::",

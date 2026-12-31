@@ -265,6 +265,10 @@ On an approved raw CAN session, check `diagnose_session.observed_exchanges` alon
 
 The [synthetic recording](tests/fixtures/exchanges.csv) includes a marker, a calendar shift, matching readback and a negative reply. None of its addresses or identifiers establishes a clock function. Compare independent observations, repeat with an unchanged control and check whether any visible correction persists. Timing and byte equality cannot identify a controller, establish causation or authorize replay.
 
+### Dashboard timing
+
+On an approved raw session or a file opened with `--raw`, `diagnose_session.dashboard_evidence` can include `frames`, `markers` and `lines`. The latter describe a relative counter or bit changes near repeated local marks. No matching evidence means the field is omitted. See [Dashboard recording](TECHNICAL.md#dashboard-recording) for the controls and limits. These marks are local to the dashboard format. They do not supply label text or authorize vehicle access. Other MCP tools on a shared session can still inspect the raw packets.
+
 ### Compare labels on the driver display
 
 For a shared timeline, saved raw CAN clip or candump log, record which text you independently saw between the gauges and when. Use a synchronized video or notes with the recording’s timestamp scale. Supply an empty label for a control period when none of the labels was visible. Repeat a label after another one. This synthetic example uses three short labels.

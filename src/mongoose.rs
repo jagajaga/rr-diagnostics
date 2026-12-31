@@ -333,6 +333,7 @@ enum Comparison {
     Obd,
     Strategy,
     Activity,
+    Dashboard,
 }
 
 #[uniffi::export]
@@ -341,6 +342,15 @@ pub fn activity_capture(
     control: std::sync::Arc<crate::SurveyControl>,
 ) -> VehicleCapture {
     serial_comparison(confirmed, control, Comparison::Activity)
+}
+
+/// Receive only. Dashboard marks are local annotations, never bus commands.
+#[uniffi::export]
+pub fn dashboard_capture(
+    confirmed: bool,
+    control: std::sync::Arc<crate::SurveyControl>,
+) -> VehicleCapture {
+    serial_comparison(confirmed, control, Comparison::Dashboard)
 }
 
 fn serial_comparison(
@@ -367,6 +377,9 @@ fn serial_comparison(
                 crate::wire::protocol::three_systems(&mut pipe, &control, stable, true)
             }
             Comparison::Obd => crate::wire::protocol::run(&mut pipe, &control, stable),
+            Comparison::Dashboard => {
+                crate::wire::listen::dashboard(&mut pipe, &control, || stable().is_ok())
+            }
             Comparison::Activity => {
                 crate::wire::listen::activity(&mut pipe, &control, || stable().is_ok())
             }

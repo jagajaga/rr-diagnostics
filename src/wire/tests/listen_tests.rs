@@ -306,3 +306,105 @@ fn activity_watch_serial_windows() {
     assert!(!a.truncated && a.faults.is_empty() && a.vins.is_empty());
     assert_eq!(c.recent_routes().len(), 3);
 }
+
+#[test]
+fn dashboard_receive_only_with_markers() {
+    // Shorten the interval only. Exercise all 90 windows and the same adapter
+    // packets, frame limits, marker lifecycle and cleanup as a parked capture.
+    let mut fake = Fake::default();
+    let control = SurveyControl::default();
+    assert_eq!(control.mark_display(), 0);
+    let at = std::cell::Cell::new(false);
+    let result = listen::watch_windows(
+        &mut fake,
+        &control,
+        || {
+            // The marker gate opens only once the filter has been acknowledged.
+            if !at.get() && control.mark_display() == 1 {
+                at.set(true);
+                for i in 2..=32 {
+                    assert_eq!(control.mark_display(), i);
+                }
+                assert_eq!(control.mark_display(), 0);
+            }
+            true
+        },
+        true,
+        Duration::from_millis(40),
+    );
+    assert!(at.get());
+    assert_eq!(control.mark_display(), 0);
+    assert_eq!(control.progress(), 90);
+    assert_eq!(fake.ops, [0x109, 12, 6, 18, 13, 14, 7]);
+    let sent = &fake.requests[2..];
+    assert!(sent.iter().all(|p| word(p, 4) == MS));
+    assert_eq!(long(&sent[0], 16), 0x10000100);
+    assert_eq!(long(&sent[0], 20), 125000);
+    assert_eq!(&sent[1][16..], &[1, 0, 0, 0, 3, 0, 0, 0, 11, 0, 0, 0]);
+    assert_eq!(&sent[2][16..], hex("00000000000101040000000000000000"));
+    assert!(
+        result
+            .note
+            .starts_with("Dashboard recording complete · 90 windows · MS-CAN\n"),
+        "{}",
+        result.note
+    );
+    let log = &result.log;
+    assert!(log.starts_with("# rr-dashboard-v1\n# window 1/90 · 29-bit\n"));
+    let marks: String = (1..=32).map(|i| format!("# display-mark {i}\n")).collect();
+    assert!(log.contains(&format!("{marks}(")));
+    assert_eq!(log.matches("# display-mark ").count(), 32);
+    assert_eq!(log.matches("# observed ").count(), 90);
+    assert!(log.contains("# result Dashboard recording complete · 90 windows · MS-CAN\n"));
+    assert!(control.recent_routes()[0].starts_with("90/90"));
+}
+
+#[test]
+fn dashboard_stop_retains_frames_and_closes_marker_gate() {
+    let control = SurveyControl::default();
+    let mut fake = Fake::default();
+    let result = listen::watch_windows(
+        &mut fake,
+        &control,
+        || {
+            if control.progress() == 1 {
+                assert_eq!(control.mark_display(), 1);
+                control.stop();
+                assert_eq!(control.mark_display(), 0);
+            }
+            true
+        },
+        true,
+        Duration::from_millis(40),
+    );
+    assert!(result.note.starts_with("Incomplete session"));
+    assert!(result.log.contains(" ms0 18DAF110#ABABABABABABABAB\n"));
+    assert!(result.log.contains("# display-mark 1\n# result Incomplete"));
+    assert!(fake.ops.ends_with(&[14, 7]));
+    assert!(!fake.ops.contains(&8));
+    assert_eq!(control.mark_display(), 0);
+}
+
+#[test]
+fn dashboard_requires_approval_and_rejects_bad_data() {
+    let unconfirmed = crate::mongoose::dashboard_capture(false, Default::default());
+    assert!(unconfirmed.log.is_empty() && unconfirmed.note.contains("confirmation"));
+    for fault in ["malformed", "wrong bus", "disconnect"] {
+        let control = SurveyControl::default();
+        let mut peer = Peer {
+            fault,
+            ..Default::default()
+        };
+        let result = listen::dashboard(&mut peer, &control, || {
+            fault != "disconnect" || control.progress() == 0 && control.mark_display() == 0
+        });
+        assert!(
+            result.note.starts_with("Incomplete session"),
+            "{}",
+            result.note
+        );
+        assert!(result.log.contains("# result Incomplete session"));
+        assert!(!peer.fake.ops.contains(&8) && peer.fake.ops.ends_with(&[14, 7]));
+        assert_eq!(control.mark_display(), 0);
+    }
+}

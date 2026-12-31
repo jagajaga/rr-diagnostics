@@ -103,7 +103,11 @@ struct Desk: View {
             Button(s.stopping ? "Stopping…" : "Read · Stop") { s.stopRead() }
               .disabled(s.stopping)
           }
-          if s.activeSurvey != nil && s.page != .adapter
+          if s.recordingDashboard {
+            if s.page != .reader { Button("Show recording") { s.page = .reader } }
+            Button(s.stopping ? "Stopping…" : "Stop recording") { s.stopSurvey() }
+              .disabled(s.stopping)
+          } else if s.activeSurvey != nil && s.page != .adapter
             && !(s.page == .assistant && s.request.map { s.runningRequest($0.id) } == true)
           {
             Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopSurvey() }
@@ -143,7 +147,9 @@ struct Desk: View {
               })
           case .signals: TelemetryView(s: s)
           case .faults: FaultsView(s: s)
-          case .reader: reader
+          case .reader:
+            if s.recordingDashboard { DashboardProgress(s: s) }
+            else { reader }
           case .archives: ArchivesView(s: s, preview: archivePreview)
           case .explore: Explorer(s: s)
           case .library: library
@@ -236,6 +242,12 @@ struct Desk: View {
         } else {
           Button("Open responses…") { s.open() }.disabled(s.busy)
           Button("Open raw CAN…") { s.open(rawMode: true) }.disabled(s.busy)
+          if s.personalProfile {
+            Button("Record dashboard") {
+              s.runAdapter(.dashboard, route: .ms29, serial: true)
+            }.disabled(s.busy || s.adapterActive || s.importing)
+              .help(AdapterAction.dashboard.warning(.ms29, serial: true))
+          }
         }
         Spacer()
         if let folder = s.recordingDirectory, FileManager.default.fileExists(atPath: folder.path) {
@@ -276,7 +288,7 @@ struct Desk: View {
         if a.truncated {
           Text(
             a.clipStatus == nil
-              ? "Stopped at 100,000 lines. Export is partial."
+              ? "Incomplete recording. Only the available data can be exported."
               : "Incomplete clip. Verify the session report."
           ).foregroundStyle(amber)
         }
@@ -303,6 +315,12 @@ struct Desk: View {
         let diagnostics = Dictionary(uniqueKeysWithValues: a.udsSources.map { ($0.source, $0) })
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 10) {
+            if let dashboard = a.dashboardEvidence {
+              DashboardFindings(evidence: dashboard)
+            } else if s.hasDashboardLog {
+              Text("Dashboard comparison unavailable. Check for missing frames, interrupted windows or misplaced marks.")
+                .foregroundStyle(amber).fixedSize(horizontal: false, vertical: true)
+            }
             if let coverage = s.fault29Coverage { Fault29Evidence(coverage: coverage) }
             if a.isReadinessRead { ReadinessEvidence(analysis: a, filter: filter) }
             if a.isCalibrationRead {
@@ -389,6 +407,11 @@ struct Desk: View {
             "Open responses for ISO-TP, KWP, DS2, I-bus or paired pin 8 recordings. Choose raw CAN for candump traffic or a logger CSV (epoch,seq,ms,id,dlc,data)."
           ).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
             .fixedSize(horizontal: false, vertical: true)
+          if s.personalProfile {
+            Text("Record dashboard listens to MS-CAN for three minutes while parked. Close other diagnostic tools first.")
+              .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
+              .fixedSize(horizontal: false, vertical: true)
+          }
           Button("Inspect a USB adapter") { s.page = .adapter }
         }.frame(maxWidth: .infinity)
         Spacer()
@@ -572,7 +595,7 @@ struct Desk: View {
         }
         HStack {
           Picker("Operation", selection: $action) {
-            ForEach(AdapterAction.allCases, id: \.self) { item in Text(item.label).tag(item) }
+            ForEach(AdapterAction.allCases.filter { $0 != .dashboard }, id: \.self) { item in Text(item.label).tag(item) }
           }.labelsHidden().fixedSize()
           if action.serialDiagnostic {
             Text("USB serial").tagText()
@@ -683,7 +706,7 @@ struct Desk: View {
         if s.activeDS2 != nil {
           Button(s.stopping ? "Stopping…" : "Stop after request") { s.stopDS2() }.disabled(
             s.stopping)
-        } else if s.activeSurvey != nil && (s.surveyAction != action || action.serialDiagnostic || (action.readsObd && !action.identifiesVehicle)) {
+        } else if s.activeSurvey != nil && !s.recordingDashboard && (s.surveyAction != action || action.serialDiagnostic || (action.readsObd && !action.identifiesVehicle)) {
           HStack {
             Text(s.surveyAction.label)
             if s.surveyAction == .hsWatch {
@@ -1213,5 +1236,74 @@ struct DS2ReferencePanel: View {
       Button("Open reference…") { s.open() }.disabled(s.busy || s.unsavedLog != nil)
       Link("Recording format ↗", destination: action.referenceGuide)
     }
+  }
+}
+
+private struct DashboardProgress: View {
+  @ObservedObject var s: Session
+  private var remaining: String {
+    let seconds = 2 * max(0, 91 - max(1, s.surveyStep))
+    return String(format: "%d:%02d remaining", seconds / 60, seconds % 60)
+  }
+  private var hint: String {
+    if s.stopping { return "Finishing the partial recording…" }
+    if s.surveyStep == 0 { return "Checking the USB serial adapter…" }
+    if s.surveyStep <= 3 { return "Leave the display unchanged for the first few seconds." }
+    if s.surveyStep > 87 || s.displayMarks >= 32 { return "Leave the display unchanged until recording finishes." }
+    if !s.canMarkDisplay { return "Mark saved. Wait for the button before the next change." }
+    if s.displayMarks >= 3 { return "Let the recording finish. You can mark more changes if needed." }
+    return "Change the trip page while parked. Mark the moment the new page appears."
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 20) {
+      HStack {
+        Label("Dashboard recording", systemImage: "waveform").font(.title2.bold())
+        Spacer()
+        Text("MS-CAN  ·  29 BIT").tagText()
+      }
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Text("Window \(s.surveyStep) of 90").monospacedDigit()
+          Spacer()
+          Text(remaining).foregroundStyle(.secondary).monospacedDigit()
+        }
+        ProgressView(value: Double(max(0, s.surveyStep - 1)), total: 90).tint(mint)
+      }
+      Divider()
+      HStack(spacing: 12) {
+        Button { s.markDisplay() } label: {
+          Label("Mark display change", systemImage: "flag.fill").padding(.horizontal, 6)
+        }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!s.canMarkDisplay)
+        Text(s.displayMarks < 3 ? "\(s.displayMarks) of 3 marks" : "\(s.displayMarks) marks saved").font(.headline).monospacedDigit()
+          .foregroundStyle(s.displayMarks >= 3 ? mint : .secondary)
+      }
+      Text(hint).font(.body).fixedSize(horizontal: false, vertical: true)
+      Divider()
+      Text("Recent traffic").font(.headline)
+      if s.surveyActivity.isEmpty {
+        Text("Waiting for the first complete window…").foregroundStyle(.secondary)
+      } else {
+        SurveyActivity(lines: s.surveyActivity)
+      }
+      Spacer(minLength: 0)
+      Text("Marks stay in the local log. Stopping early saves a partial recording without a comparison.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }.card()
+  }
+}
+
+private struct DashboardFindings: View {
+  let evidence: DashboardEvidence
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Label("Dashboard timing", systemImage: "waveform").font(.headline)
+        Spacer()
+        Text("\(evidence.markers) marks").tagText()
+      }
+      ForEach(evidence.lines.indices, id: \.self) { i in
+        Text(evidence.lines[i]).font(.callout).fixedSize(horizontal: false, vertical: true)
+      }
+    }.textSelection(.enabled).card()
   }
 }

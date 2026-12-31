@@ -14,6 +14,8 @@ pub use events::{
     CanEventMatch, CanEventObservation, CanEventReview, CanEventWindow, match_events,
     review_can_events,
 };
+pub(crate) mod dashboard;
+pub use dashboard::DashboardEvidence;
 mod display;
 pub use display::{match_display, match_ibus_display};
 mod exchanges;
@@ -82,6 +84,7 @@ pub struct Analysis {
     pub exchanges: Vec<ObservedExchange>,
     pub exchange_count: u32,
     pub calendar_steps: Vec<CalendarStep>,
+    pub dashboard_evidence: Option<DashboardEvidence>,
     pub calendar_candidates: Vec<CalendarCandidate>,
     pub scan_outcome: Option<ScanOutcome>,
     pub markers: Vec<EventMarker>,
@@ -923,7 +926,11 @@ fn scan_log(log: &str, operation: &str) -> bool {
 pub fn inspect_log(log: String, raw: bool) -> Analysis {
     let raw_session = matches!(
         log.lines().next(),
-        Some(crate::wire::protocol::HEADER | crate::wire::listen::HEADER)
+        Some(
+            crate::wire::protocol::HEADER
+                | crate::wire::listen::HEADER
+                | crate::wire::listen::DASHBOARD_HEADER
+        )
     );
     let id_check = log.lines().next() == Some(crate::wire::protocol::SOFTWARE_HEADER);
     if raw_session && !raw {
@@ -1255,6 +1262,9 @@ pub fn inspect_log(log: String, raw: bool) -> Analysis {
         exchanges::detect(&mut out);
         broadcast::detect(&mut out);
         heater_can::detect(&log, &mut out);
+        if !out.truncated && out.damaged == 0 && out.skipped == 0 && out.sequence_gaps == 0 {
+            out.dashboard_evidence = dashboard::dashboard_evidence(&log);
+        }
     }
     out
 }
