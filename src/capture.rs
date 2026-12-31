@@ -367,7 +367,13 @@ fn decode(
         [0x59, 2, mask, rest @ ..] if rest.len() % 4 == 0 => Some(format!(
             "UDS mask {mask:02X}  {}",
             rest.chunks_exact(4)
-                .map(|d| format!("{}-{:02X} [{:02X}]", dtc(d), d[2], d[3]))
+                .map(|d| {
+                    if source == "hs0 18DAF110" && d[..3] == [0; 3] {
+                        format!("Zero identifier [{:02X}]", d[3])
+                    } else {
+                        format!("{}-{:02X} [{:02X}]", dtc(d), d[2], d[3])
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         )),

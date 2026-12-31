@@ -2039,13 +2039,23 @@ fn extended_record_rejects_spliced_or_unconfirmed_replies() {
         assert!(!r.matched && !r.issue.is_empty(), "{bad}");
         assert!(r.occurrences.is_none() && r.cycles_since_last.is_none() && r.test_now.is_none());
         assert_eq!(r.raw, "010C020B03C804021080");
-        assert_eq!(
-            a.faults.len(),
-            a.packets
-                .iter()
-                .filter(|p| p.bytes.starts_with(&[0x59, 2]))
-                .count()
-        );
+        let lists: Vec<_> = a
+            .packets
+            .iter()
+            .filter(|p| p.bytes.starts_with(&[0x59, 2]))
+            .collect();
+        if bad.contains("5902AF00000009") {
+            assert_eq!(lists.len(), 2);
+            assert!(lists.iter().all(|p| p.bytes == [0x59, 2, 0xaf, 0, 0, 0, 9]));
+            assert!(a.faults.is_empty());
+            assert!(lists.iter().all(|p| {
+                p.description
+                    .as_deref()
+                    .is_some_and(|s| s.contains("Zero identifier [09]") && !s.contains("P0000"))
+            }));
+        } else {
+            assert_eq!(a.faults.len(), lists.len());
+        }
     }
 }
 
