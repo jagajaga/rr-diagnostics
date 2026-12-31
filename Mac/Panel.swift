@@ -214,9 +214,11 @@ struct Desk: View {
         }.buttonStyle(.plain)
       }
       Spacer()
-      Label(s.adapterActive ? "USB in use" : "Adapter idle", systemImage: "cable.connector")
+      Label(s.adapterActive ? "USB in use" :
+        s.car.enabled && s.personalProfile && s.page == .systems && (s.capture == nil || s.car.revision == s.captureRevision)
+          ? s.carStatus : "Adapter idle", systemImage: "cable.connector")
         .fontWeight(.medium)
-      Text("Hardware unverified").foregroundStyle(.secondary).font(.callout)
+      Text("Experimental · Read only").foregroundStyle(.secondary).font(.callout)
     }.padding(19).frame(width: 218).background(Color(red: 0.092, green: 0.114, blue: 0.124))
   }
   var reader: some View {
@@ -236,6 +238,9 @@ struct Desk: View {
           Button("Open raw CAN…") { s.open(rawMode: true) }.disabled(s.busy)
         }
         Spacer()
+        if let folder = s.recordingDirectory, FileManager.default.fileExists(atPath: folder.path) {
+          Button("Saved scans") { NSWorkspace.shared.open(folder) }
+        }
         if let a = s.capture { Button("Export session") { s.exportTrace(a) } }
       }
       if let a = s.capture {
@@ -703,7 +708,7 @@ struct Desk: View {
         Text(s.usb).font(.body.monospaced()).textSelection(.enabled).frame(
           maxWidth: .infinity, alignment: .leading)
       }.card()
-      Text("Review device details and VINs before sharing. Save captures before quitting.")
+      Text("Review device details and VINs before sharing.")
         .foregroundStyle(amber)
     }
   }

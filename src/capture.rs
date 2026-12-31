@@ -1,4 +1,5 @@
 mod broadcast;
+pub(crate) use broadcast::diesel_identity;
 pub use broadcast::{
     BlockDifference, BroadcastComparison, ConfigurationBroadcast, compare_broadcasts,
 };

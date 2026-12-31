@@ -894,7 +894,7 @@ struct ConnectionView: View {
               Button("Copy CAN request") { copyRequest(setup.listenPrompt) }
             }
           }
-          Text("No automatic scans or ECU writes").foregroundStyle(amber)
+          Text("AI requests need approval. No ECU writes.").foregroundStyle(amber)
         }.card()
       }
     }.alert(

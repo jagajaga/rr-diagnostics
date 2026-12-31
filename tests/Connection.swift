@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ServiceManagement
 
@@ -2359,4 +2360,100 @@ private final class LoginPeer {
   precondition(!form.complete && form.compare(analysis).issue != nil)
   precondition(s.raw && revision == s.captureRevision && !s.canShare && !s.adapterActive)
   print("Clock and display · native event comparison and stale results checked")
+}
+
+@MainActor func testAutomatic() throws {
+  let name = "rr-auto-" + UUID().uuidString
+  let defaults = UserDefaults(suiteName: name)!
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+  defer {
+    defaults.removePersistentDomain(forName: name)
+    try? FileManager.default.removeItem(at: root)
+  }
+  let s = Session(loadLibrary: false, requestDefaults: defaults)
+  s.setupPersonalMode(folder: root)
+  precondition(s.car.enabled && s.personalProfile && s.transportSerial && !s.listening)
+  let replies = try String(contentsOfFile: "tests/fixtures/address.log", encoding: .utf8)
+  let raw = "# rr-hs-watch-v1\n(1.0) hs0 17D1FFF0#0100010253414C4C\n"
+  func settle() {
+    let end = Date().addingTimeInterval(4)
+    while (s.powerPending || s.busy) && Date() < end {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    precondition(!s.powerPending && !s.busy && !s.adapterActive)
+  }
+  func poll(_ power: UInt32?, _ canRead: Bool = false, presence: Bool = false, retry: Bool = false) {
+    s.pollCar(now: max(Date(), s.nextPowerCheck).addingTimeInterval(5), foreground: { true }, probe: { only in
+      precondition(presence == only)
+      return AutoPower(connected: power != nil, ready: power == 12400, millivolts: power ?? 0, issue: "")
+    }, read: { _, _ in
+      precondition(canRead)
+      return AutoReading(raw: raw, log: retry ? "" : replies, note: retry ? "No repeated VIN" : "Test complete", retry: retry)
+    })
+    settle()
+  }
+  s.pollCar(foreground: { false }, probe: { _ in fatalError() })
+  precondition(!s.powerPending)
+  poll(nil)
+  poll(0)
+  precondition(s.car.phase == .power)
+  poll(12400)
+  poll(6000)
+  poll(12400)
+  precondition(s.car.phase == .checking)
+  poll(12400, true)
+  precondition(s.car.phase == .finished && s.car.latched && s.unsavedLog == nil && s.savedAutomatically)
+  precondition(s.capture?.addressResults.count == 20 && s.updateHold == nil && s.request == nil)
+  let file = s.captureURL!
+  let folder = file.deletingLastPathComponent()
+  let stored = try Session.captureText(file)
+  let passive = try Session.captureText(folder.appendingPathComponent("CAN.log"))
+  let journal = try Session.captureText(folder.appendingPathComponent("Journal.txt"))
+  precondition(stored == replies && passive == raw && journal.contains("Test complete"))
+  for url in [folder,file] {
+    let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as! NSNumber
+    precondition(mode.intValue == (url == folder ? 0o700 : 0o600))
+  }
+  poll(12400, presence: true)
+  poll(nil, presence: true)
+  poll(12400)
+  poll(12400, true, retry: true)
+  precondition(s.car.phase == .waiting && s.raw && s.savedAutomatically)
+  poll(12400)
+  poll(12400, true)
+  precondition(s.car.phase == .finished && s.captureURL != file && FileManager.default.fileExists(atPath: file.path))
+  s.toggleAutomatic(false)
+  let next = Session(loadLibrary: false, requestDefaults: defaults)
+  next.setupPersonalMode(folder: root)
+  precondition(!next.car.enabled)
+  s.toggleAutomatic(true)
+  s.read(file)
+  settle()
+  precondition(!s.mayConnect)
+  s.backToLive()
+  precondition(s.mayConnect && s.capture == nil && FileManager.default.fileExists(atPath: file.path))
+  poll(12400)
+  s.pollCar(now: s.nextPowerCheck.addingTimeInterval(2), foreground: { true },
+    probe: { _ in AutoPower(connected:true, ready:true, millivolts:12400, issue:"") },
+    read: { _, _ in
+      Thread.sleep(forTimeInterval: 0.1)
+      return AutoReading(raw: raw, log: "", note: "Cancelled", retry: true)
+    })
+  let end = Date().addingTimeInterval(2)
+  while s.powerPending && end > Date() { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+  precondition(s.adapterActive)
+  s.stopSurvey()
+  settle()
+  precondition(s.car.latched && s.car.phase == .problem && s.savedAutomatically)
+  s.discardCapture()
+  s.recordingDirectory = file
+  s.adopt(analyze(log: replies), rawMode: false, log: replies)
+  precondition(s.captureURL == nil && s.unsavedLog == replies && !s.notice.isEmpty && !s.mayConnect)
+  CarQuit.session = s
+  precondition(CarQuit().applicationShouldTerminate(NSApp) == .terminateCancel)
+  precondition(!s.closing && s.page == .reader)
+  s.discardCapture()
+  precondition(CarQuit().applicationShouldTerminate(NSApp) == .terminateNow)
+  CarQuit.session = nil
+  print("Automatic · USB, supply, background, scan, reconnect, stop, private files, quit and disk failure passed")
 }

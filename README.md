@@ -1,6 +1,6 @@
 # RR Diagnostics for Range Rover L322
 
-Native SwiftUI diagnostics for Apple Silicon with a Rust capture reader, experimental MongoosePro JLR driver and MCP server. GPL-3.0-only. **Systems** opens with an empty session. The default profile is a 2008 3.6 TDV8. Select another model year and engine in the sidebar.
+Native SwiftUI diagnostics for Apple Silicon with a Rust capture reader, experimental MongoosePro JLR driver and MCP server. GPL-3.0-only. **Systems** opens ready to connect to a 2008 3.6 TDV8. Select another model year and engine in the sidebar.
 
 **USB serial identification, firmware startup and a pin 8 setup acknowledgement were reported on one [physical Mongoose](docs/serial-board.md). A separate serial capture on one 2008 TDV8 received diagnostic replies on both CAN networks.** See the [limits of that capture](TECHNICAL.md#field-observations). The new native path still needs a vehicle retest. Active diagnostic operations in the app remain experimental bench features. The app contains no simulated modules, generated telemetry or ECU write controls. The screenshots use external, synthetic test recordings.
 
@@ -10,13 +10,23 @@ The [2008 TDV8 network report](reports/2008%20TDV8%20network%20diagnostics.md) c
 
 ![RR Diagnostics showing a synthetic capture](docs/session.png)
 
+## Connect a 2008 3.6 TDV8
+
+Open **Systems** with the car parked, plug the Mongoose into the Mac, then connect it to the diagnostic socket. Use ignition position II with the engine off. Close other diagnostic tools. Keep Systems in front until identification starts. macOS may ask to allow the accessory.
+
+**Automatic** is on by default for this profile. It checks the cable, waits for power, listens for the VIN, then attempts a [read-only fault scan](TECHNICAL.md#automatic-connection) across both CAN networks. This may wake controllers. You can stop the scan. A missing reply means the system is unknown. The complete sequence has been tested with a scripted adapter and still needs vehicle validation.
+
+Recordings stay under ~/Library/Application Support/RRDiagnostics/Recordings. Open **Session → Saved scans** to find them. Each folder may contain CAN.log, Responses.log and Journal.txt. These files can include the VIN and are readable by your Mac account. Use Archives for an encrypted copy. A saved log stays on disk until you remove it.
+
+For manual testing, turn Automatic off. The app remembers that choice. Other profiles and test equipment use the existing manual tools.
+
 ## Install
 
 On Apple Silicon with macOS 14 or newer, [download the latest release](https://github.com/jagajaga/rr-diagnostics/releases/latest/download/RRDiagnostics-arm64.zip), expand the ZIP and drag RRDiagnostics.app into Applications. Launch it there before setting up the AI client. Versions up to 0.3.71 require this one-time manual upgrade. Run the client setup again if it was pointing to a copy in Downloads or AppTranslocation.
 
 Choose **RR Diagnostics → Check for Updates…** to install a newer [signed release](docs/updates.md) from the app. **Automatically Check for Updates** enables daily checks. You decide when to install. Finish active operations, end shared AI requests and save any unsaved recording first.
 
-Before connecting the adapter, [check the running app and helper](MCP.md#check-the-open-app-before-inserting-the-cable) from your AI client. After updating, restart both apps. Keep both ends unplugged until your chat confirms the Mac has saved its [starting USB list](MCP.md#prepare-a-usb-watch). Then connect the USB end alone.
+AI setup is optional. For a separate disconnected adapter check, use the [MCP guide](MCP.md#check-the-open-app-before-inserting-the-cable).
 
 ## Investigate a silent controller
 
@@ -172,7 +182,7 @@ Use **USB devices → Open USBPcap…** for [existing Mongoose captures](docs/us
 
 ## Experimental adapter tests
 
-Start in **USB devices**. Check the ID and descriptors before proceeding. SDD V168 does not identify a USB revision. Only a single matching 18E1:0104 device can run these tests. Each operation requires confirmation. Close other diagnostic software first.
+For manual bench tests, turn off **Automatic** in Systems and open **USB devices**. Check the ID and descriptors before proceeding. SDD V168 does not identify a USB revision. Only a single matching 18E1:0104 device can run these tests. Each operation requires confirmation. Close other diagnostic software first.
 
 1. With the vehicle disconnected, choose **Read board identity** over **USB serial** if a matching macOS callout is listed, or **Direct USB** for the raw nusb path. The separate **USB self-check** is direct only. Save each output. A successful handshake establishes only USB communication. For a separate, local test, keep the vehicle end disconnected and choose **Check firmware startup**. Review the transport before confirming. The test stops at a running firmware reply. [Expected results and limits](docs/serial-board.md#check-firmware-startup).
 2. For qualified bench testing, use an independently monitored, isolated bus. HS uses 500 kbit/s on pins 6/14 and MS uses 125 kbit/s on 3/11. The app checks board type 5, firmware 1.1.16.0 and bootloader 1.1.8.0. **Record CAN traffic** requests listen mode for four seconds on the selected bus and width. Electrical silence is unverified. **Discover UDS responders** sends VIN requests to a limited list of candidate addresses. Only a recognized L322 VIN matching the address format permits a fault request to that responder. Review every destination before confirming.

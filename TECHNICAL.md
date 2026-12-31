@@ -1,5 +1,16 @@
 # Technical scope and evidence
 
+## Automatic connection
+
+The foreground [Systems workflow](Mac/Automatic.swift) is enabled by default for the 2008 3.6 TDV8. A saved file, another operation or a pending AI request prevents it from taking over the session. Manual adapter functions are separate. The MCP server cannot start this sequence.
+
+- One matching 18E1:0104 revision 0110 board must pass configuration, serial callout and board version checks. The app can start the installed firmware. It never downloads firmware to the board. The automatic path uses USB serial without direct interface claims.
+- Require two separate connector samples within 11.5–15.5 V before starting. These are conservative software limits for this workflow. The app cannot verify ignition, battery health, vehicle speed or that the vehicle is parked.
+- The [listener](src/wire/listen.rs) requests 16 seconds of HS 29-bit reception and rejects observed 18DA or 18DB traffic. It cannot exclude hidden traffic or confirm electrical silence. The repeated HS VIN must match the year and engine. Only missing passive identification allows further listening, with at most three windows. There is no automatic retry of the fault scan.
+- Keep the same serial connection. Check cleanup, board identity, running tick and connector indication again. Use the fixed [address plan](#scan-faults-by-address), compare the opening diagnostic VIN with the broadcast before fault reads and stop on conflicting VINs. The only diagnostic payloads are VIN reads, fault lists and ISO-TP flow control. Profile detection does not authenticate a specific owner.
+- A completed or stopped attempt waits for USB removal or a deliberate rescan. Stop and ordinary Quit request cleanup. The app publishes verified local files in owner-only session folders. A failed disk write preserves the primary open log in memory. An unexpected process crash can lose an in-progress scan.
+- [Scripted adapter coverage](src/wire/tests/address_tests.rs) includes a complete passive window, busy and silent addresses, conflicting identity and another tester. [Mac tests](tests/Connection.swift) cover connection state, privacy, reconnect, cancellation and disk failure. No live validation of the combined path yet.
+
 ## Design
 
 [IDS/SDD training](https://www.jlridssddmongoose.com/index.php?attachment_id=28&dispatch=attachments.getfile) describes a vehicle communications interface, J2534 pass-through, diagnostic sessions, vehicle identity, DTC collection, symptoms and guided applications. [Working with SDD](https://www.jlridssddmongoose.com/index.php?attachment_id=48&dispatch=attachments.getfile) covers the session workflow. A J2534 API contract does not define the USB wire protocol or the OEM data behind applications. Clearing memory can destroy evidence used by a guided diagnostic session. Preserve a baseline first.

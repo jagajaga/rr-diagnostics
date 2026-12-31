@@ -517,6 +517,28 @@ enum RequestAccess: String, CaseIterable {
 
 @MainActor final class Session: ObservableObject {
   let options = profiles()
+  @Published var car = CarConnection()
+  var recordingDirectory: URL?
+  var powerPending = false
+  var nextPowerCheck = Date.distantPast
+  var automaticWatch: SurveyControl?
+  var closing = false
+  var savedAutomatically: Bool {
+    guard let folder = recordingDirectory, let url = captureURL else { return false }
+    return url.deletingLastPathComponent().deletingLastPathComponent().path == folder.path
+  }
+  func setupPersonalMode(folder: URL? = nil) {
+    recordingDirectory = folder ?? libraryURL.deletingLastPathComponent()
+      .appendingPathComponent("Recordings", isDirectory: true)
+    car.enabled = !requestDefaults.bool(forKey: "DisableAutomaticTDV8")
+    transportSerial = true
+  }
+  func toggleAutomatic(_ enabled: Bool) {
+    requestDefaults.set(!enabled, forKey: "DisableAutomaticTDV8")
+    if automaticWatch != nil { stopSurvey() }
+    car = CarConnection(enabled: enabled)
+    nextPowerCheck = .distantPast
+  }
   @Published var configuration = ConfigurationReview()
   @Published var heights = HeightSheet()
   @Published var configurationSource = ConfigurationTab.summary
@@ -649,12 +671,13 @@ enum RequestAccess: String, CaseIterable {
     activeDS2?.stop()
     stopping = true
   }
-  private(set) var surveyAction = AdapterAction.survey
+  var surveyAction = AdapterAction.survey
   @Published var activeSurvey: SurveyControl?
   @Published var surveyStep = 0
   @Published var surveyActivity: [String] = []
   @Published var stopping = false
   func stopSurvey() {
+    automaticWatch?.stop()
     activeSurvey?.stop()
     stopping = true
   }
@@ -1112,7 +1135,11 @@ enum RequestAccess: String, CaseIterable {
   func tick() {
     if listening { refreshRequest() }
     if let control = activeTimeline { timelineProgress = control.progress() }
-    if let control = activeSurvey {
+    if let watch = automaticWatch, watch.progress() < 17 {
+      surveyStep = Int(watch.progress())
+      surveyActivity = watch.recentRoutes()
+    } else if let control = activeSurvey {
+      if automaticWatch != nil { car.phase = .reading }
       surveyStep = Int(control.progress())
       let routes = control.recentRoutes()
       if routes != surveyActivity { surveyActivity = routes }
@@ -1496,7 +1523,7 @@ enum RequestAccess: String, CaseIterable {
           usb = "Repeated VIN fragments · \(block.vehicle) candidate · \(block.coverage)\n"
             + "See Configuration for details. Selected profile unchanged.\n" + usb
         }
-        adopt(result, rawMode: rawLog, log: savedLog)
+        adopt(result, rawMode: rawLog, log: savedLog, journal: usb)
         sessionJournal = usb
         if action.identifiesVehicle {
           // A log opened from disk must never change the selected profile.
@@ -1643,7 +1670,7 @@ enum RequestAccess: String, CaseIterable {
   }
   func adopt(
     _ result: Analysis, rawMode: Bool, url: URL? = nil, log: String? = nil, synthetic: Bool = false,
-    sourceText: String? = nil
+    sourceText: String? = nil, passive: String = "", journal: String = ""
   ) {
     if let request, requestedCapture != nil || request.timeline { decline(request.id) }
     clearSearchVIN()
@@ -1672,7 +1699,17 @@ enum RequestAccess: String, CaseIterable {
     selectedSource = counts.keys.sorted().first ?? ""
     captureURL = url
     unsavedLog = log
-    input = url?.lastPathComponent ?? (rawMode ? "Raw CAN · unsaved" : "Responses · unsaved")
+    if let folder = recordingDirectory, let log, !log.isEmpty, !synthetic, url == nil {
+      do {
+        let saved = try RecordFiles.session(in: folder, raw: rawMode ? log : passive,
+          responses: rawMode ? "" : log, journal: journal)
+        captureURL = saved.appendingPathComponent(rawMode ? "CAN.log" : "Responses.log")
+        unsavedLog = nil
+      } catch {
+        notice = "Could not save this session automatically. The open recording is still in memory. " + error.localizedDescription
+      }
+    }
+    input = captureURL?.lastPathComponent ?? (rawMode ? "Raw CAN · unsaved" : "Responses · unsaved")
     capture = result
     captureRevision = UUID()
   }

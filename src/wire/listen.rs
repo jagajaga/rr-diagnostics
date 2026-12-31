@@ -277,3 +277,137 @@ pub(crate) fn activity(
         log: link.log,
     }
 }
+
+// The foreground Mac workflow uses a fresh passive observation on this
+// serial connection only. A replay, imported VIN or AI session cannot start it.
+pub(crate) fn automatic(
+    io: &mut impl Pipe,
+    watch: &SurveyControl,
+    scan: &SurveyControl,
+    stable: impl Fn() -> bool,
+) -> crate::AutoReading {
+    let mut pipe = Listen {
+        io,
+        stable: || watch.check().is_ok() && stable(),
+        opening: false,
+        standard: false,
+    };
+    let mut observer = link(&mut pipe);
+    observer.automatic = true;
+    writeln!(observer.log, "{HEADER}").unwrap();
+    let result = (|| -> Result<(), String> {
+        watch.check()?;
+        let (board, tick) = observer.identify(&Mode::StartupOnly)?;
+        observer.ensure_running(&Mode::StartupOnly, board, tick)?;
+        observer.power()?;
+        if !observer.rx.is_empty() {
+            return Err("Unexpected serial data before listening".into());
+        }
+        observer.listen_ids = Some(Default::default());
+        observer.start_raw(Bus::Hs29, true)?;
+        observer.add_filter(CAN, &Bus::Hs29.filter(None))?;
+        for i in 1..=16 {
+            watch.step.store(i, std::sync::atomic::Ordering::Release);
+            let end = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < end {
+                watch.check()?;
+                if let Some(frame) =
+                    observer.next(end.min(Instant::now() + Duration::from_millis(100)))?
+                {
+                    observer.ingest(&frame)?;
+                }
+            }
+            if !stable() {
+                return Err("USB connection changed".into());
+            }
+            let ids = observer.listen_ids.as_ref().unwrap();
+            watch.activity(format!(
+                "{} frames · {} identifiers",
+                observer.count,
+                ids.len()
+            ));
+            if ids.iter().any(|id| matches!(id >> 16, 0x18da | 0x18db)) {
+                return Err("Diagnostic traffic already present. Close other testers.".into());
+            }
+        }
+        Ok(())
+    })();
+    let failures = if observer.pipe.opening {
+        observer.close()
+    } else {
+        vec![]
+    };
+    let mut raw = std::mem::take(&mut observer.log);
+    let status = if !failures.is_empty() {
+        Err(format!("Cleanup uncertain · {}", failures.join(" · ")))
+    } else {
+        result.and_then(|_| watch.check())
+    };
+    if let Err(e) = status {
+        writeln!(raw, "# result Incomplete session · {e}").unwrap();
+        return crate::AutoReading {
+            raw,
+            log: String::new(),
+            note: e,
+            retry: false,
+        };
+    }
+    let a = crate::inspect_log(raw.clone(), true);
+    let Some(vin) = crate::capture::diesel_identity(&a) else {
+        return crate::AutoReading {
+            raw,
+            log: String::new(),
+            note: "Waiting for a repeated 2008 TDV8 VIN. Check ignition.".into(),
+            retry: true,
+        };
+    };
+    watch.step.store(17, std::sync::atomic::Ordering::Release);
+    let (note, log) = automatic_addresses(io, scan, &vin, stable);
+    crate::AutoReading {
+        raw,
+        log,
+        note,
+        retry: false,
+    }
+}
+
+pub(super) fn automatic_addresses(
+    io: &mut impl Pipe,
+    scan: &SurveyControl,
+    vin: &str,
+    stable: impl Fn() -> bool,
+) -> (String, String) {
+    // All reads remain on the same exclusive callout. Recheck the board
+    // and power after closing listen mode, before addressing any module.
+    let mut reader = link(io);
+    reader.automatic = true;
+    let result = (|| -> Result<(), String> {
+        scan.check()?;
+        if !stable() {
+            return Err("USB connection changed".into());
+        }
+        let (board, tick) = reader.identify(&Mode::StartupOnly)?;
+        if !board.reference_match() || board.state != 1 || tick == 0 {
+            return Err("Adapter state changed after listening".into());
+        }
+        reader.power()?;
+        if !reader.rx.is_empty() || !stable() {
+            return Err("Adapter changed after listening".into());
+        }
+        reader.address_scan(2008, "3.6 TDV8", scan, Some(vin))
+    })();
+    let failures = reader.close();
+    let mut note = match result.and_then(|_| scan.check()) {
+        Ok(()) if stable() => "Address scan finished".to_owned(),
+        Ok(()) => "Incomplete session · USB connection changed".to_owned(),
+        Err(e) => format!("Incomplete session · {e}"),
+    };
+    write!(note, " · {} received frames", reader.count).unwrap();
+    if !failures.is_empty() {
+        write!(note, " Cleanup incomplete · {}", failures.join(", ")).unwrap();
+    }
+    reader.supply.report(&mut note);
+    note.push_str(&reader.journal);
+    let log = crate::annotate_scan(reader.log, note.clone(), "address".into(), 2008);
+    (note, log)
+}

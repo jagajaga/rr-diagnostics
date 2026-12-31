@@ -563,6 +563,9 @@ mod tests {
     }
 }
 
+pub(super) fn present() -> Result<bool, String> {
+    Ok(scan()?.iter().any(|(i, _)| i.candidate))
+}
 pub(super) fn unique_board() -> Result<nusb::DeviceInfo, String> {
     let mut candidates = scan()?.into_iter().filter(|(item, _)| item.candidate);
     let Some((item, info)) = candidates.next() else {

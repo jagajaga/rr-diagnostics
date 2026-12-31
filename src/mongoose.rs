@@ -801,3 +801,74 @@ mod tests {
         assert_ne!(identity(0x18e1, 0x0107), identity(0x18e1, 0x0104))
     }
 }
+
+#[derive(uniffi::Record)]
+pub struct AutoPower {
+    pub connected: bool,
+    pub ready: bool,
+    pub millivolts: u32,
+    pub issue: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct AutoReading {
+    pub raw: String,
+    pub log: String,
+    pub note: String,
+    pub retry: bool,
+}
+
+fn with_serial_board<R>(
+    read: impl FnOnce(&mut serial::Cdc, &dyn Fn() -> bool) -> R,
+) -> Result<R, String> {
+    let _lock = ACTIVE.try_lock().map_err(|_| "Another session is active")?;
+    let (target, device, _) = board::inspect(true)?;
+    if target.release != 0x0110 {
+        return Err("Automatic connection requires USB revision 0110".into());
+    }
+    let mut pipe = serial::open(target.port.as_deref().ok_or("Missing USB callout")?)?;
+    board::recheck(&target, &device)?;
+    Ok(read(&mut pipe, &|| {
+        board::recheck(&target, &device).is_ok()
+    }))
+}
+
+#[uniffi::export]
+pub fn automatic_power(presence_only: bool) -> AutoPower {
+    let mut state = AutoPower {
+        connected: false,
+        ready: false,
+        millivolts: 0,
+        issue: String::new(),
+    };
+    let probe = (|| -> Result<(), String> {
+        state.connected = collection::present()?;
+        if !state.connected || presence_only {
+            return Ok(());
+        }
+        let mv = with_serial_board(|pipe, _| crate::wire::auto_power(pipe))??;
+        state.millivolts = mv;
+        state.ready = crate::wire::auto_range(mv);
+        Ok(())
+    })();
+    if let Err(e) = probe {
+        state.issue = e;
+    }
+    state
+}
+
+#[uniffi::export]
+pub fn automatic_read(
+    watch: std::sync::Arc<crate::SurveyControl>,
+    scan: std::sync::Arc<crate::SurveyControl>,
+) -> AutoReading {
+    with_serial_board(|pipe, stable| {
+        crate::wire::listen::automatic(pipe, watch.as_ref(), scan.as_ref(), stable)
+    })
+    .unwrap_or_else(|note| AutoReading {
+        note,
+        raw: String::new(),
+        log: String::new(),
+        retry: false,
+    })
+}

@@ -8,6 +8,6 @@ classes=$(mktemp -d)
 trap 'rm -r "$classes"' EXIT
 "$JAVA_HOME/bin/javac" -proc:none -cp "$PERSIST_JARS/*" -d "$classes" tests/Persist.java
 swiftc -parse-as-library -target arm64-apple-macos14.0 -I out out/Bindings.swift \
-    Mac/{Panel,Session,Connector,Measurements,Diagnostics,Configuration,Snapshots,RecordArchive,RecordFiles,Archives}.swift tests/Persist.swift \
+    Mac/{Panel,Session,Automatic,Connector,Measurements,Diagnostics,Configuration,Snapshots,RecordArchive,RecordFiles,Archives}.swift tests/Persist.swift \
     target/release/librrdiagnostics.a -framework IOKit -framework CoreFoundation -o "$classes/test"
 "$classes/test" "$helper" "$JAVA_HOME/bin/java" "$classes:$PERSIST_JARS/*"

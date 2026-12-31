@@ -64,6 +64,7 @@ impl<T: Pipe> Link<'_, T> {
         year: u16,
         engine: &str,
         control: &SurveyControl,
+        expected: Option<&str>,
     ) -> Result<(), String> {
         let routes = plan(year);
         let [pbm, pcm, ..] = routes.as_slice() else {
@@ -132,6 +133,9 @@ impl<T: Pipe> Link<'_, T> {
                 "Cluster and suspension VINs match · 2008 3.6 TDV8"
             )
             .unwrap();
+        }
+        if expected.is_some() && vin.as_deref() != expected {
+            return Err("Diagnostic VIN differs from the broadcast. No faults requested.".into());
         }
         let mut current = pbm.bus;
         let mut answered = 0;

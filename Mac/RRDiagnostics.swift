@@ -785,6 +785,20 @@ import SwiftUI
       }
       print("Archive · synthetic package check passed")
     }
+    if let view = ProcessInfo.processInfo.environment["RR_VERIFY_AUTOMATIC"] {
+      session.car = CarConnection(enabled: true)
+      if view == "power" { session.car.phase = .power }
+      if view == "scan" {
+        session.car.phase = .reading
+        session.car.volts = 12420
+        session.automaticWatch = SurveyControl()
+        session.activeSurvey = SurveyControl()
+        session.busy = true
+        session.adapterActive = true
+        session.surveyStep = 12
+        session.surveyActivity = ["Sample · Checking address", "Sample · VIN matched", "Sample · No reply"]
+      }
+    }
     if ProcessInfo.processInfo.environment["RR_VERIFY_PROTOCOL"] == "1" {
       session.page = .adapter
       session.choose(session.options.first { $0.year == 2008 && $0.engine == "3.6 TDV8" }!)
@@ -846,21 +860,28 @@ import SwiftUI
 }
 
 struct RRDiagnostics: App {
+  @NSApplicationDelegateAdaptor(CarQuit.self) private var quit
   private let session: Session
   private let updates: ReleaseUpdates
 
   init() {
     let model = Session()
+    model.setupPersonalMode()
     model.restoreRequestAccess()
+    model.page = .systems
+    CarQuit.session = model
     session = model
     updates = ReleaseUpdates(session: model)
   }
 
   var body: some Scene {
     Window("RR Diagnostics  /  L322", id: "desk") {
-      Desk(s: session).onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) {
+      Desk(s: session).onDisappear {
+        if session.automaticWatch != nil { session.stopSurvey() }
+      }.onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) {
         _ in
         session.tick()
+        if NSApp.isActive && NSApp.keyWindow?.isVisible == true { session.pollCar() }
         updates.resumeIfReady()
       }
     }.defaultSize(width: 1120, height: 740)

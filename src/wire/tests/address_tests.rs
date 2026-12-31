@@ -834,8 +834,7 @@ fn backup_vin_peer(cluster: &[u8], suspension: Option<&[u8]>) -> Peer {
     p
 }
 
-#[test]
-fn address_scan_2008_dual_vin_after_busy_uses_each_route_once() {
+fn diesel_peer() -> Peer {
     let vin = padded_vin();
     let mut p = backup_vin_peer(&vin, Some(&vin));
     for w in p.windows.iter_mut().skip(4) {
@@ -855,6 +854,12 @@ fn address_scan_2008_dual_vin_after_busy_uses_each_route_once() {
         };
         w.read(FAULTS, &response, w.rx == 0x18daf1c0);
     }
+    p
+}
+
+#[test]
+fn address_scan_2008_dual_vin_after_busy_uses_each_route_once() {
+    let mut p = diesel_peer();
     let mode = p.mode();
     let (note, log) = exchange(&mut p, mode);
     assert!(
@@ -908,5 +913,124 @@ fn address_scan_2008_both_backup_vins_must_match_before_faults() {
         let mut p = backup_vin_peer(a, b);
         p.windows.truncate(if b.is_none() { 3 } else { 4 });
         p.run(false);
+    }
+}
+
+#[test]
+fn automatic_cable_waits_for_power_and_matching_car() {
+    let mut bare = Fake {
+        power_lost: true,
+        ..Default::default()
+    };
+    assert_eq!(auto_power(&mut bare).unwrap(), 0);
+    assert!(!bare.ops.contains(&6) && !bare.ops.contains(&8));
+    for (mv, ok) in [
+        (0, false),
+        (11499, false),
+        (11500, true),
+        (15500, true),
+        (15501, false),
+        (36264, false),
+    ] {
+        assert_eq!(auto_range(mv), ok);
+    }
+    let mut wrong = Fake {
+        fw_bad: true,
+        ..Default::default()
+    };
+    assert!(auto_power(&mut wrong).is_err());
+    assert!(!wrong.ops.contains(&12));
+    let mut p = diesel_peer();
+    let (note, _) = listen::automatic_addresses(
+        &mut p,
+        &SurveyControl::default(),
+        "SALLMAM738A999999",
+        || true,
+    );
+    assert!(note.contains("differs from the broadcast"), "{note}");
+    assert_eq!(p.windows.len(), 20);
+    assert!(!p.active && p.fake.ops.ends_with(&[14, 7]));
+    let mut fake = Fake::default();
+    let cancel = SurveyControl::default();
+    cancel.stop();
+    let r = listen::automatic(&mut fake, &cancel, &SurveyControl::default(), || true);
+    assert!(r.log.is_empty() && fake.ops.is_empty() && !r.retry);
+}
+
+struct Drive {
+    peer: Peer,
+    passive: bool,
+    competitor: bool,
+}
+impl Pipe for Drive {
+    fn needs_echo(&self) -> bool {
+        false
+    }
+    fn send(&mut self, b: &[u8]) -> Result<(), String> {
+        if !self.passive {
+            return self.peer.send(b);
+        }
+        let op = word(b, 8);
+        assert!(matches!(op, 0x109 | 12 | 6 | 18 | 13 | 14 | 7));
+        if op == 6 {
+            assert_eq!(long(b, 16), 0x10000100);
+        }
+        self.peer.fake.send(b)?;
+        if op == 13 && !self.competitor {
+            let mut r: Vec<u8> = self.peer.fake.queue.drain(..).flatten().collect();
+            r.truncate(28);
+            let mut data = [0u8; 196];
+            data[3..20].copy_from_slice(b"SALLMAM738A123456");
+            for i in 0..60 {
+                let mut bytes = [0; 8];
+                let pos = i % 28;
+                bytes[0] = pos as u8 + 1;
+                bytes[1..].copy_from_slice(&data[pos * 7..pos * 7 + 7]);
+                let mut row = Fake::incoming(CAN, 0x17d1fff0, &bytes);
+                row[20..24].copy_from_slice(&(250000u32 * i as u32).to_le_bytes());
+                r.extend(row);
+            }
+            self.peer.fake.queue.push_back(r);
+        }
+        if op == 7 {
+            self.passive = false;
+        }
+        Ok(())
+    }
+    fn receive(&mut self, t: Duration) -> Result<Option<Vec<u8>>, String> {
+        let v = self.peer.receive(t)?;
+        if v.is_none() && self.passive {
+            std::thread::sleep(t);
+        }
+        Ok(v)
+    }
+}
+#[test]
+fn automatic_foreground_cycle() {
+    for competitor in [true, false] {
+        let mut d = Drive {
+            peer: diesel_peer(),
+            passive: true,
+            competitor,
+        };
+        let watch = SurveyControl::default();
+        let scan = SurveyControl::default();
+        let r = listen::automatic(&mut d, &watch, &scan, || true);
+        assert!(!d.passive && !r.retry && !d.peer.fake.ops.iter().any(|op| matches!(op, 3 | 5)));
+        if competitor {
+            assert!(
+                r.log.is_empty() && r.note.contains("other testers"),
+                "{}",
+                r.note
+            );
+            assert!(d.peer.windows.len() > 20);
+        } else {
+            assert_eq!(watch.progress(), 17, "{}", r.note);
+            assert_eq!(scan.progress(), 20, "{}", r.note);
+            assert!(crate::address_log(r.log.clone()), "{}", r.note);
+            let a = crate::analyze(r.log);
+            assert_eq!(a.faults.len(), 6);
+            assert!(d.peer.windows.is_empty());
+        }
     }
 }

@@ -18,6 +18,22 @@ pub use obd29::{emissions_log, telemetry29_log};
 mod pin8;
 pub(crate) use pin8::ds2_order_valid;
 mod power;
+
+// Conservative limits for unattended reads only. This is connector sense,
+// never proof of ignition, battery condition or a vehicle-safe voltage.
+pub(crate) fn auto_range(mv: u32) -> bool {
+    (11500..=15500).contains(&mv)
+}
+pub(crate) fn auto_power(io: &mut impl Pipe) -> Result<u32, String> {
+    let mut device = link(io);
+    let (board, tick) = device.identify(&Mode::StartupOnly)?;
+    device.ensure_running(&Mode::StartupOnly, board, tick)?;
+    let mv = device.sense()?;
+    if !device.rx.is_empty() {
+        return Err("Unexpected serial data during power check".into());
+    }
+    Ok(mv)
+}
 pub use monitor::MonitorControl;
 mod address;
 mod archive;
@@ -186,6 +202,7 @@ struct Link<'a, T: Pipe> {
     opened: bool,
     filters: Vec<u32>,
     supply: power::Supply,
+    automatic: bool,
     tx: Transmission,
     single_frame: Option<freeze::Window>,
     calibration: Option<calibration::Guard>,
@@ -593,7 +610,9 @@ impl<T: Pipe> Link<'_, T> {
             Mode::Parts(request, control) => self.read_parts(request, &control)?,
             Mode::Fault(request, control, kind) => self.read_fault(request, &control, kind)?,
             Mode::VinSearch(control) => self.find_vehicle(&control)?,
-            Mode::Address(year, engine, control) => self.address_scan(year, &engine, &control)?,
+            Mode::Address(year, engine, control) => {
+                self.address_scan(year, &engine, &control, None)?
+            }
             Mode::Survey(year, engine, control) => {
                 self.survey(year, &engine, &control, Scan::Quick)?
             }
@@ -920,6 +939,7 @@ fn link<T: Pipe>(io: &mut T) -> Link<'_, T> {
         opened: false,
         filters: vec![],
         supply: Default::default(),
+        automatic: false,
         tx: Transmission::Idle,
         single_frame: None,
         calibration: None,

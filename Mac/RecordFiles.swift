@@ -28,6 +28,18 @@ enum RecordFiles {
     return try publish(files, in: directory, id: id, archive: false)
   }
 
+  // Publish only after every byte has been verified. A single directory
+  // keeps the passive and diagnostic portions of a connection together.
+  static func session(in directory: URL, raw: String, responses: String, journal: String) throws -> URL {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    let files = [("CAN.log", raw), ("Responses.log", responses), ("Journal.txt", journal)]
+      .filter { !$0.1.isEmpty }.map { ($0.0, Data($0.1.utf8)) }
+    guard !raw.isEmpty || !responses.isEmpty, files.allSatisfy({ $0.1.count <= memberLimit })
+    else { throw CocoaError(.fileWriteInvalidFileName) }
+    return try publish(files, in: directory, id: UUID(), archive: false)
+  }
+
   private static func failure() -> POSIXError {
     POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
   }

@@ -709,17 +709,32 @@ private struct SessionBar: View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 10) {
         if let a = s.capture {
-          Text(s.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
+          if s.savedAutomatically, let url = s.captureURL {
+            Button("Saved on this Mac") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+              .help("Show recording in Finder")
+          } else {
+            Text(s.fileName).font(.headline).lineLimit(1).truncationMode(.middle)
+          }
           Text(s.raw ? "RAW CAN" : "RESPONSES").tagText()
           Spacer()
           if s.unsavedLog != nil { Button("Save log…") { s.saveLog() } }
           Button("Report…") { s.save(s.diagnosticReport, "RR-Diagnostics.txt") }.disabled(
             a.packets.isEmpty && s.sessionJournal.isEmpty)
+          if s.personalProfile && s.car.enabled && s.unsavedLog == nil && s.request == nil {
+            if s.captureRevision == s.car.revision {
+              Button("Scan again") { s.retryCar() }.disabled(s.powerPending)
+            } else {
+              Button("Back to live") { s.backToLive() }.disabled(s.powerPending)
+            }
+          }
           Button("Session") { s.page = .reader }
         } else {
           Button("Open responses…") { s.open() }
           Button("Open raw CAN…") { s.open(rawMode: true) }
           Spacer()
+          if s.personalProfile && s.recordingDirectory != nil && !s.car.enabled {
+            Button("Enable automatic connection") { s.toggleAutomatic(true) }
+          }
           Button("USB devices") { s.page = .adapter }
         }
       }.disabled(s.busy)
@@ -827,6 +842,13 @@ struct SystemsView: View {
   let openAdapter: (AdapterAction) -> Void
   @State private var search = ""
   var body: some View {
+    if s.automaticHome {
+      ConnectionHome(s: s)
+    } else {
+      results
+    }
+  }
+  private var results: some View {
     VStack(alignment: .leading, spacing: 14) {
       SessionBar(s: s)
       if let a = s.capture, a.isReadinessRead {

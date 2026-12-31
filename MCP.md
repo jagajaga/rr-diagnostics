@@ -1,5 +1,7 @@
 # Connecting an AI client
 
+The native automatic scan works without an MCP client or USB discovery grant. For analysis after that scan, use **Ask in app** and request the current session. Review the capture before sharing. The AI client cannot turn on automatic scanning, supply a VIN to it or issue arbitrary commands. Finish pending requests before returning to Systems.
+
 ## First cable check with Claude-Persist for macOS
 
 1. Move RRDiagnostics.app to Applications and open **AI connection → Claude-Persist**. Keep **Ask in app** selected. Turn on **Allow USB identification on request**. Close Claude Code before changing its settings.

@@ -186,6 +186,17 @@ fn collect(a: &Analysis) -> BTreeMap<&str, Block> {
     blocks
 }
 
+/// Only used with the current connection's own raw recording. No VIN is
+/// accepted from the UI, a saved capture or an MCP request.
+pub(crate) fn diesel_identity(a: &Analysis) -> Option<String> {
+    if a.skipped != 0 || a.sequence_gaps != 0 {
+        return None;
+    }
+    let blocks = collect(a);
+    let (vin, profile) = blocks.get("hs0 17D1FFF0")?.identity()?;
+    (blocks.len() == 1 && profile.year == 2008 && profile.engine == "3.6 TDV8").then_some(vin)
+}
+
 pub(super) fn detect(a: &mut Analysis) {
     let blocks = collect(a);
     let mut results = Vec::new();

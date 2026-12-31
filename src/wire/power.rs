@@ -41,11 +41,20 @@ impl Supply {
 }
 
 impl<T: Pipe> Link<'_, T> {
-    pub(super) fn power(&mut self) -> Result<(), String> {
+    pub(super) fn sense(&mut self) -> Result<u32, String> {
         let v = self.command(DEVICE, 12, &3u32.to_le_bytes())?;
         if v.len() != 28 || long(&v, 20) != 3 {
             return Err("Missing vehicle power indication · invalid connector reply".into());
         }
-        self.supply.observe(long(&v, 24))
+        Ok(long(&v, 24))
+    }
+    pub(super) fn power(&mut self) -> Result<(), String> {
+        let mv = self.sense()?;
+        if self.automatic && !super::auto_range(mv) {
+            return Err(format!(
+                "Automatic scan stopped · connector indication {mv} mV"
+            ));
+        }
+        self.supply.observe(mv)
     }
 }
