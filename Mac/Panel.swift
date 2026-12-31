@@ -408,7 +408,7 @@ struct Desk: View {
           ).multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
             .fixedSize(horizontal: false, vertical: true)
           if s.personalProfile {
-            Text("Record dashboard listens to MS-CAN for three minutes while parked. Close other diagnostic tools first.")
+            Text("Record dashboard listens to MS-CAN for three minutes while parked. Minute timing runs automatically. Close other diagnostic tools first.")
               .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 430)
               .fixedSize(horizontal: false, vertical: true)
           }
@@ -1250,9 +1250,10 @@ private struct DashboardProgress: View {
     if s.surveyStep == 0 { return "Checking the USB serial adapter…" }
     if s.surveyStep <= 3 { return "Leave the display unchanged for the first few seconds." }
     if s.surveyStep > 87 || s.displayMarks >= 32 { return "Leave the display unchanged until recording finishes." }
+    if s.displayMarks == 0 { return "Minute timing needs no marks. To compare display changes too, mark each change you see while parked." }
     if !s.canMarkDisplay { return "Mark saved. Wait for the button before the next change." }
     if s.displayMarks >= 3 { return "Let the recording finish. You can mark more changes if needed." }
-    return "Change the trip page while parked. Mark the moment the new page appears."
+    return "Keep using the same control. Vary the pauses and try to return to the first display."
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 20) {
@@ -1274,7 +1275,7 @@ private struct DashboardProgress: View {
         Button { s.markDisplay() } label: {
           Label("Mark display change", systemImage: "flag.fill").padding(.horizontal, 6)
         }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!s.canMarkDisplay)
-        Text(s.displayMarks < 3 ? "\(s.displayMarks) of 3 marks" : "\(s.displayMarks) marks saved").font(.headline).monospacedDigit()
+        Text(s.displayMarks == 0 ? "Optional" : s.displayMarks < 3 ? "\(s.displayMarks) of 3 marks" : "\(s.displayMarks) marks saved").font(.headline).monospacedDigit()
           .foregroundStyle(s.displayMarks >= 3 ? mint : .secondary)
       }
       Text(hint).font(.body).fixedSize(horizontal: false, vertical: true)

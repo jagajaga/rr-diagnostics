@@ -47,6 +47,8 @@ A change only locates a difference between the two recordings. It cannot identif
 
 On one car, nine separate HS captures contained 60 frames at extended ID 17D1FFF0. Across them, all 28 numbered slots appeared and 20 repeated consistently. The first three slots contained the VIN at zero-based offsets 3–19 after removing the slot numbers. The VIN matched three directed diagnostic responses. A short MS capture at 13DC2080 included slots 24–28 and 1–3. All eight matched HS byte for byte. No single HS clip contained an entire cycle and no MS slot repeated within that short capture.
 
+Five later HS recordings contained 273 frames of the same block, including five complete ordered cycles. Two additional MS recordings gave 32 frames covering 27 unique slots, with only slot 24 missing. The first visit supplied slot 24. Across visits all 196 comparable bytes agreed between HS and MS. This is a comparison over time. The short MS clips still lack an uninterrupted cycle and the data cannot serve as a restore image.
+
 The reader checks each exact source separately. It requires the same first three slots at least twice, another repeated slot and a recognized 2008 3.6 TDV8 profile. It never uses the MS fragments to fill HS gaps. These observations cannot authenticate a vehicle, prove settings or confirm that any particular ECU is responding. They never authorize a diagnostic operation.
 
 **USB devices → Watch HS traffic** requests 20 seconds of HS 29-bit reception between two short 11-bit windows. At the observed rate of one slot every 250 ms, a cycle takes about seven seconds. Missed frames or changed conditions may prevent identification. Check the repeat counts in **Configuration → Raw CAN**. Keep the unredacted recording private.

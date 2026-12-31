@@ -2511,6 +2511,7 @@ private final class LoginPeer {
   precondition(s.savedAutomatically && s.raw && s.hasDashboardLog && s.unsavedLog == nil)
   precondition(s.capture?.dashboardEvidence?.markers == 3 && s.capture?.faults.isEmpty == true)
   precondition(s.diagnosticReport.contains("byte 1 bit 0"))
+  precondition(s.diagnosticReport.contains("Minute search · 19 IDs checked · 0 fields"))
   let saved = s.captureURL!
   s.discardCapture()
   s.read(saved)

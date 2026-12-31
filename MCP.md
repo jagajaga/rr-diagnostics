@@ -267,7 +267,7 @@ The [synthetic recording](tests/fixtures/exchanges.csv) includes a marker, a cal
 
 ### Dashboard timing
 
-On an approved raw session or a file opened with `--raw`, `diagnose_session.dashboard_evidence` can include `frames`, `markers` and `lines`. The latter describe a relative counter or bit changes near repeated local marks. No matching evidence means the field is omitted. See [Dashboard recording](TECHNICAL.md#dashboard-recording) for the controls and limits. These marks are local to the dashboard format. They do not supply label text or authorize vehicle access. Other MCP tools on a shared session can still inspect the raw packets.
+On an approved raw session or a file opened with `--raw`, `diagnose_session.dashboard_evidence` can include `frames`, `markers` and `lines`. The lines describe relative counters, possible minute fields, individual bits changing once per minute and repeated changes near local marks. A complete dashboard recording gets the minute search even at zero marks. Use the independent readings in `compare_clock` to check byte-aligned candidates. That separate tool does not verify arbitrary bit offsets. No matching evidence means the field is omitted. See [Dashboard recording](TECHNICAL.md#dashboard-recording) for the controls and limits. These marks are local to the dashboard format. They do not supply label text or authorize vehicle access. Other MCP tools on a shared session can still inspect the raw packets.
 
 ### Compare labels on the driver display
 

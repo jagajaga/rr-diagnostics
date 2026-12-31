@@ -1,6 +1,7 @@
 //! Offline timing evidence. Marker times use the next adapter frame, so USB
 //! buffering and operator reaction time can move the apparent edge. No frame
 //! is interpreted as a display command or as the current time of day.
+mod minute;
 use crate::wire::listen;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,7 +124,20 @@ impl Recording {
         Some(())
     }
 
+    fn continuous(&self, samples: &[Sample], max_gap: f64) -> bool {
+        let first = &samples[0];
+        first.time - self.first <= max_gap
+            && self.last - samples.last().unwrap().time <= max_gap
+            && samples
+                .windows(2)
+                .all(|w| w[1].size == first.size && w[1].time - w[0].time <= max_gap)
+    }
+
     fn compare(&self, out: &mut Vec<String>) {
+        if self.marks.is_empty() {
+            out.push("No display changes marked. Page comparison skipped.".into());
+            return;
+        }
         if self.marks.len() < 3
             || self.marks[0] - self.first < 3.
             || self.last - self.marks.last().unwrap() < 3.
@@ -137,20 +151,25 @@ impl Recording {
         }
         let mut compared = 0;
         let mut matches = 0;
+        let mut extra = Vec::new();
+        let coverage = self
+            .sources
+            .values()
+            .any(|rows| self.continuous(rows, 0.35));
         for (source, samples) in &self.sources {
-            let first = &samples[0];
-            // Exclude gaps, changing DLC and sparse bursts. No inference
-            // about bits on sources that are silent outside the event.
-            if first.time - self.first > 0.35
-                || self.last - samples.last().unwrap().time > 0.35
-                || samples
-                    .windows(2)
-                    .any(|w| w[1].size != first.size || w[1].time - w[0].time > 0.35)
-            {
+            if !self.continuous(samples, 0.35) {
+                // A separate steady sender must cover the quiet intervals.
+                if coverage && self.only_at_marks(samples) && extra.len() < 4 {
+                    extra.push(format!(
+                        "{source} · {} frames only near the marks, present at every mark",
+                        samples.len()
+                    ));
+                }
                 continue;
             }
             compared += 1;
             let mut near = vec![0u64; self.marks.len()];
+            let mut multiple = 0;
             let mut elsewhere = 0;
             let mut idx = 0;
             for pair in samples.windows(2) {
@@ -160,9 +179,52 @@ impl Recording {
                 }
                 let changed = u64::from_le_bytes(pair[1].data) ^ u64::from_le_bytes(pair[0].data);
                 if idx < near.len() && t >= self.marks[idx] - 1. {
+                    multiple |= near[idx] & changed;
                     near[idx] |= changed;
                 } else {
                     elsewhere |= changed;
+                }
+            }
+            // Compare stable states on either side of the event windows.
+            // A sequence such as 0,1,2,0 has no single bit in every edge.
+            if extra.len() < 4 {
+                let mut state = vec![u64::from_le_bytes(samples[0].data)];
+                for mark in &self.marks {
+                    let after = samples.partition_point(|s| s.time <= mark + 1.);
+                    state.push(u64::from_le_bytes(samples[after].data));
+                }
+                let deltas: Vec<_> = state
+                    .windows(2)
+                    .map(|w| (w[1] ^ w[0]) & !elsewhere)
+                    .collect();
+
+                let mut seen = BTreeSet::new();
+                // Require a return, and reject one-off state bits. A bit must
+                // have changed at least twice to support a cycle.
+                let repeated = deltas
+                    .iter()
+                    .fold((0, 0), |(once, twice), d| (once | d, twice | (once & d)))
+                    .1;
+                for v in &state {
+                    seen.insert(v & repeated);
+                }
+                if seen.len() >= 3
+                    && seen.len() < state.len()
+                    && deltas.iter().all(|d| d & repeated != 0)
+                    && deltas.iter().fold(repeated, |m, d| m & d) == 0
+                {
+                    let bytes = repeated
+                        .to_le_bytes()
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, m)| **m != 0)
+                        .map(|(i, m)| format!("byte {i} mask {m:02X}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    extra.push(format!(
+                        "{source} · {} stable patterns with a return · {bytes}",
+                        seen.len()
+                    ));
                 }
             }
             let mut bits = near
@@ -173,8 +235,14 @@ impl Recording {
                 bits &= bits - 1;
                 matches += 1;
                 if matches <= 8 {
+                    let shape = if multiple & (1u64 << bit) == 0 {
+                        let start = (u64::from_le_bytes(samples[0].data) >> bit) & 1;
+                        format!("one edge per mark, starts at {start}")
+                    } else {
+                        "multiple edges at one or more marks".to_owned()
+                    };
                     out.push(format!(
-                        "{source} · byte {} bit {} · changed only near all {} marks",
+                        "{source} · byte {} bit {} · changed only near all {} marks · {shape}",
                         bit / 8,
                         bit % 8,
                         self.marks.len()
@@ -184,9 +252,25 @@ impl Recording {
         }
         let unit = if matches == 1 { "bit" } else { "bits" };
         out.push(format!("{compared} continuous IDs · {matches} {unit} changed within 1 s of every mark and never elsewhere."));
-        if matches > 0 {
-            out.push("First eight matches at most. Bytes and bits start at zero, least significant bit first. Timing alone cannot identify a display signal.".into());
+        if matches > 0 || !extra.is_empty() {
+            out.extend(extra);
+            out.push("Up to eight bits and four other patterns shown. Bytes and bits start at zero, least significant bit first. Timing alone cannot identify a display signal.".into());
         }
+    }
+
+    fn only_at_marks(&self, samples: &[Sample]) -> bool {
+        let mut rest = samples;
+        for mark in &self.marks {
+            if rest.is_empty() || rest[0].time < mark - 1. {
+                return false;
+            }
+            let n = rest.partition_point(|s| s.time <= mark + 1.);
+            if n == 0 {
+                return false;
+            }
+            rest = &rest[n..];
+        }
+        rest.is_empty()
     }
 }
 
@@ -252,6 +336,7 @@ pub fn dashboard_evidence(log: &str) -> Option<DashboardEvidence> {
         }
     }
     if dashboard {
+        r.minute_search(&mut evidence.lines);
         r.compare(&mut evidence.lines);
     }
     (!evidence.lines.is_empty()).then_some(evidence)
@@ -304,6 +389,15 @@ mod tests {
         let lines = result["lines"].to_string();
         assert!(lines.contains("ms0 01234567 · byte 1 bit 1"), "{lines}");
         assert!(!lines.contains("byte 1 bit 0") && !lines.contains("FA03"));
+        assert!(lines.contains("one edge per mark, starts at 0"));
+        let pulse = log.replace("(15.2) ms0 01234567#FA02", "(15.2) ms0 01234567#FA00");
+        assert!(
+            dashboard_evidence(&pulse)
+                .unwrap()
+                .lines
+                .join(" ")
+                .contains("multiple edges")
+        );
         let wrong_mode = crate::analyze(log);
         assert!(wrong_mode.dashboard_evidence.is_none() && wrong_mode.truncated);
         assert!(
@@ -311,6 +405,78 @@ mod tests {
                 .get("dashboard_evidence")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn compares_a_cycle_without_a_common_bit_and_rejects_background_noise() {
+        let mut r = Recording::default();
+        for j in 0..1800 {
+            let code = [0u8, 1, 2, 0][(j + 400) / 600] | ((j % 2) as u8) << 6;
+            r.push(
+                &format!("({}.{}) ms0 01234567#{code:02X}", j / 10, j % 10),
+                true,
+            )
+            .unwrap();
+        }
+        r.marks = vec![20., 80., 140.];
+        let mut lines = vec![];
+        r.compare(&mut lines);
+        let text = lines.join(" ");
+        assert!(
+            text.contains("3 stable patterns with a return · byte 0 mask 03")
+                && text.contains("0 bits changed"),
+            "{text}"
+        );
+        r.sources.values_mut().next().unwrap()[400].data[0] ^= 1;
+        lines.clear();
+        r.compare(&mut lines);
+        assert!(!lines.join(" ").contains("stable patterns"));
+    }
+
+    #[test]
+    fn requires_a_quiet_background_and_an_independent_steady_source_for_bursts() {
+        for (events, steady, expected) in [
+            (vec![15., 43., 123.], true, true),
+            (vec![15., 43., 123.], false, false),
+            (vec![15., 43., 123., 125.], true, false),
+            (vec![15., 123.], true, false),
+        ] {
+            let mut r = Recording::default();
+            let log = recording(&[151, 429, 1228]);
+            let mut body = log.lines();
+            body.next();
+            r.marked(body).unwrap();
+            if !steady {
+                r.sources.clear();
+            }
+            r.sources.insert(
+                "ms0 01234568".into(),
+                events
+                    .into_iter()
+                    .map(|time| Sample {
+                        time,
+                        data: [0; 8],
+                        size: 1,
+                    })
+                    .collect(),
+            );
+            let mut lines = vec![];
+            r.compare(&mut lines);
+            assert_eq!(lines.join(" ").contains("frames only near"), expected);
+        }
+    }
+
+    #[test]
+    fn no_marks_needed_for_minute_search_in_mcp() {
+        let log = recording(&[]);
+        let r = crate::inspect_log(log.clone(), true);
+        let lines = crate::summary(&r)["dashboard_evidence"]["lines"].to_string();
+        assert!(
+            lines.contains("Minute search · 1 ID checked")
+                && lines.contains("Page comparison skipped."),
+            "{lines}"
+        );
+        assert!(dashboard_evidence(&log.replace("90 windows", "89 windows")).is_none());
     }
 
     #[test]

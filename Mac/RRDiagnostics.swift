@@ -787,13 +787,13 @@ import SwiftUI
     }
     if let view = ProcessInfo.processInfo.environment["RR_VERIFY_DASHBOARD"] {
       session.page = .reader
-      if view == "progress" {
+      if view == "progress" || view == "quiet" {
         session.surveyAction = .dashboard
         session.activeSurvey = SurveyControl()
         session.busy = true
         session.adapterActive = true
         session.surveyStep = 45
-        session.displayMarks = 2
+        session.displayMarks = view == "quiet" ? 0 : 2
         session.surveyActivity = (42...44).reversed().map {
           "Sample · \($0)/90 · 29-bit · 487 frames · 19 IDs · 0 excluded"
         }
